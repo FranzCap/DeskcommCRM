@@ -750,16 +750,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Tags de referência para isolamento do kit
-        # O test:db confere o baseline contra o update.sh da última release
-        # (v1.128.0) e da v1.63.0 (issue #1909). Como o repositório foi criado
-        # virgem e independente (sem ser fork pelo GitHub), o checkout raso não tem
-        # tags e o git fetch do script não as acha em origin. Buscar as duas tags
-        # de referência do upstream permite que o rev-parse local as encontre sem
-        # criar tags manuais nem releases falsas no repositório.
-        run: |
-          git fetch --depth=1 https://github.com/melgarafael/DeskcommCRM.git refs/tags/v1.63.0:refs/tags/v1.63.0 refs/tags/v1.128.0:refs/tags/v1.128.0 || true
-
       # Os dois runners da VPS rodam como o MESMO usuário, e as duas majors
       # começam no mesmo instante: com o HOME comum, o pnpm/action-setup
       # instalaria o pnpm em `~/setup-pnpm` e o cache restauraria `~/.npm` e o
@@ -789,7 +779,6 @@ jobs:
         # consultas/hora por IP — o executor próprio é um IP só.
         env:
           GH_TOKEN: ${{ github.token }}
-          CONFERENCIA_KIT_RELEASE: v1.128.0
         run: pnpm test:db
 
       # O `update.sh` do cliente roda sobre um banco COM DADOS, e nenhum gate
