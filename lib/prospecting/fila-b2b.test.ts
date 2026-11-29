@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import { describe, expect, it, vi } from "vitest";
 import {
   PRIORIDADE_POR_ORIGEM,
   calcularProximoEnvioNaJanela,
@@ -14,6 +15,35 @@ import {
   sortearTamanhoLote,
   validarOrigemParaTenant,
 } from "./fila-b2b-regras";
+
+// Dublês para a suíte de integração da rota
+const mockAutorizaCron = vi.fn();
+const mockResolveAuthDual = vi.fn();
+const mockEnfileirarItemFilaB2B = vi.fn();
+const mockAudit = vi.fn(async (_entry?: unknown) => {});
+
+vi.mock("@/lib/auth/cron-auth", () => ({
+  autorizaCron: (req: NextRequest) => mockAutorizaCron(req),
+}));
+
+vi.mock("@/lib/api/auth-dual", () => ({
+  resolveAuthDual: (req: NextRequest, options: unknown) => mockResolveAuthDual(req, options),
+}));
+
+vi.mock("@/lib/prospecting/fila-b2b-store", () => ({
+  enfileirarItemFilaB2B: (pool: unknown, item: unknown) => mockEnfileirarItemFilaB2B(pool, item),
+  revogarBaseLegalPorOptOut: vi.fn(async () => ({ revoked: true, cancelledItemsCount: 1 })),
+}));
+
+vi.mock("@/lib/audit", () => ({
+  audit: (entry: unknown) => mockAudit(entry),
+}));
+
+vi.mock("@/lib/agent-engine/db/request-pool", () => ({
+  getRequestPool: vi.fn(() => ({ query: vi.fn() })),
+}));
+
+import { POST } from "@/app/api/v1/prospecting/queue/ingest/route";
 
 describe("Fila B2B unificada — regras de negócio, cadência, LGPD e sabotagem", () => {
   it("prioriza site_gerado (10) > hunter_b2b (5) > superadmin_pendente (4)", () => {
@@ -109,5 +139,314 @@ describe("Fila B2B unificada — regras de negócio, cadência, LGPD e sabotagem
     expect(migration).toContain("-- manifest:");
     expect(migration).toContain("ENABLE ROW LEVEL SECURITY");
     expect(migration).toContain("tenant_id = 2 OR origin = 'site_gerado'");
+  });
+});
+
+describe("Rota de Ingestão POST /api/v1/prospecting/queue/ingest — integração, segurança e auditoria", () => {
+  const ORG_A = "11111111-1111-4111-a111-111111111111";
+  const ORG_B = "22222222-2222-4222-a222-222222222222";
+  const ORG_C = "33333333-3333-4333-a333-333333333333";
+
+  it("1. Bearer dsk_ resolve organizationId do token e ingere com sucesso", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValue({
+      ok: true,
+      organizationId: ORG_A,
+      apiTokenId: "token-uuid-1",
+      role: "agent",
+      actor: { type: "user", id: "user-1" },
+      via: "token",
+    });
+    mockEnfileirarItemFilaB2B.mockResolvedValue({ created: true });
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid_secret_123" },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-100",
+            origin: "hunter_b2b",
+            reference: "search-1",
+          },
+        ],
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    expect(json.data).toBeDefined();
+    expect(json.data.created).toBe(1);
+    expect(json.data.skipped).toBe(0);
+    expect(mockResolveAuthDual).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ resource: "prospecting", role: "agent", scope: "mcp:write" }),
+    );
+  });
+
+  it("2. Cron secret exige cabeçalho x-organization-id confiável com UUID válido", async () => {
+    mockAutorizaCron.mockReturnValue(true);
+
+    // Sem cabeçalho
+    const reqSemHeader = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer secret-cron" },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-101",
+            origin: "hunter_b2b",
+            reference: "search-1",
+          },
+        ],
+      }),
+    });
+    const resSemHeader = await POST(reqSemHeader);
+    expect(resSemHeader.status).toBe(400);
+    const jsonSem = await resSemHeader.json();
+    expect(jsonSem.error.message).toContain("x-organization-id é obrigatório de fonte confiável");
+
+    // Com cabeçalho inválido (não UUID)
+    const reqInvalido = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer secret-cron",
+        "x-organization-id": "org-nao-uuid",
+      },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-101",
+            origin: "hunter_b2b",
+            reference: "search-1",
+          },
+        ],
+      }),
+    });
+    const resInvalido = await POST(reqInvalido);
+    expect(resInvalido.status).toBe(400);
+    const jsonInv = await resInvalido.json();
+    expect(jsonInv.error.message).toContain("x-organization-id inválido");
+
+    // Com cabeçalho UUID confiável
+    mockEnfileirarItemFilaB2B.mockResolvedValue({ created: true });
+    const reqValido = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer secret-cron",
+        "x-organization-id": ORG_A,
+      },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-101",
+            origin: "site_gerado",
+            reference: "render-101",
+          },
+        ],
+      }),
+    });
+    const resValido = await POST(reqValido);
+    expect(resValido.status).toBe(200);
+    const jsonVal = await resValido.json();
+    expect(jsonVal.data.created).toBe(1);
+  });
+
+  it("3. organizationId divergente do token autenticado é sumariamente rejeitado", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValue({
+      ok: true,
+      organizationId: ORG_A,
+      apiTokenId: "token-uuid-1",
+      role: "agent",
+    });
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid_secret" },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_B, // DIVERGENTE DO TOKEN
+            tenantId: 2,
+            leadId: "lead-sabotado",
+            origin: "site_gerado",
+            reference: "ref-1",
+          },
+        ],
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    expect(json.data.created).toBe(0);
+    expect(json.data.skipped).toBe(1);
+    expect(json.data.results[0].reason).toBe("organization_id_mismatch_with_auth");
+    expect(json.data.results[0].created).toBe(false);
+  });
+
+  it("4. organizationId do body não pode prevalecer sobre a autorização", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValue({
+      ok: true,
+      organizationId: ORG_A,
+      apiTokenId: "token-uuid-1",
+    });
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid_secret" },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_C,
+            tenantId: 2,
+            leadId: "lead-ataque",
+            origin: "hunter_b2b",
+            reference: "ref-1",
+          },
+        ],
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    expect(json.data.created).toBe(0);
+    expect(json.data.skipped).toBe(1);
+    expect(mockEnfileirarItemFilaB2B).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ leadId: "lead-ataque" }),
+    );
+  });
+
+  it("5. Duplicidade / Idempotência: reenvio da mesma chave é reportado sem criar duplicata", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValue({
+      ok: true,
+      organizationId: ORG_A,
+      apiTokenId: "token-uuid-1",
+    });
+    mockEnfileirarItemFilaB2B.mockResolvedValue({
+      created: false,
+      reason: "idempotency_conflict_or_duplicate",
+    });
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid_secret" },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-duplicado",
+            origin: "hunter_b2b",
+            reference: "ref-1",
+          },
+        ],
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+    expect(json.data.created).toBe(0);
+    expect(json.data.skipped).toBe(1);
+    expect(json.data.results[0].created).toBe(false);
+    expect(json.data.results[0].reason).toBe("idempotency_conflict_or_duplicate");
+  });
+
+  it("6. Optout / Bloqueio LGPD: superadmin_pendente com aguardando_resposta é barrado antes do store", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValue({
+      ok: true,
+      organizationId: ORG_A,
+      apiTokenId: "token-uuid-1",
+    });
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid_secret" },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-pendente-aguardando",
+            origin: "superadmin_pendente",
+            superadminPendenteSignificado: "aguardando_resposta",
+            reference: "superadmin-1",
+          },
+        ],
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+    expect(json.data.created).toBe(0);
+    expect(json.data.skipped).toBe(1);
+    expect(json.data.results[0].reason).toBe("superadmin_pendente_aguardando_resposta");
+  });
+
+  it("7. request_id, api_audit_log e metadados de auditoria são devidamente emitidos", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValue({
+      ok: true,
+      organizationId: ORG_A,
+      apiTokenId: "token-externo-99",
+    });
+    mockEnfileirarItemFilaB2B.mockResolvedValue({ created: true });
+    mockAudit.mockClear();
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid_secret" },
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-audit-test",
+            origin: "site_gerado",
+            reference: "ref-audit-1",
+          },
+        ],
+      }),
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    expect(json.data).toBeDefined();
+    const requestIdHeader = res.headers.get("x-request-id");
+    expect(requestIdHeader).toBeDefined();
+    expect(requestIdHeader).toBeTruthy();
+
+    expect(mockAudit).toHaveBeenCalledTimes(1);
+    expect(mockAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "prospecting.changed",
+        organizationId: ORG_A,
+        actorApiTokenId: "token-externo-99",
+        resourceType: "prospecting_queue_items",
+        requestId: requestIdHeader,
+        metadata: {
+          origem_modo: "externo",
+          created: 1,
+          skipped: 0,
+          total_solicitado: 1,
+        },
+      }),
+    );
   });
 });
