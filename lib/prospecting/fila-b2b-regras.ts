@@ -1,0 +1,174 @@
+/**
+ * Regras puras da Fila B2B unificada de prospecção (PRD 2026-11-28).
+ *
+ * Centraliza prioridades, isolamento por tenant, semântica de superadmin_pendente,
+ * cadência anti-ban (lotes, jitter em segundos, janela America/Sao_Paulo) e
+ * redação de PII para logs.
+ */
+
+export type OrigemFilaB2B = "site_gerado" | "hunter_b2b" | "superadmin_pendente";
+
+export const PRIORIDADE_POR_ORIGEM: Record<OrigemFilaB2B, number> = {
+  site_gerado: 10,
+  hunter_b2b: 5,
+  superadmin_pendente: 4,
+};
+
+export interface ChannelKnobsJanela {
+  window_start_hour?: number | null;
+  window_end_hour?: number | null;
+  allow_sunday?: boolean | null;
+}
+
+export function validarOrigemParaTenant(tenantId: number, origin: OrigemFilaB2B): boolean {
+  if (tenantId === 2) return true;
+  return origin === "site_gerado";
+}
+
+/**
+ * Na FraLib, `pendente_wpp` em `leads` significa "aguardando disparo/abordagem inicial",
+ * mas em `superadmin_leads` pode significar "aguardando resposta do lead".
+ * Só entra na fila de disparo ativo se explicitamente confirmado como `nao_contatado`.
+ */
+export function podeIngerirSuperadminPendente(
+  significadoConfirmado: "nao_contatado" | "aguardando_resposta",
+): boolean {
+  return significadoConfirmado === "nao_contatado";
+}
+
+export function gerarIdempotencyKey(
+  tenantId: number,
+  origin: OrigemFilaB2B,
+  leadId: string,
+  finalidade = "abordagem_inicial",
+): string {
+  return `${tenantId}:${origin}:${leadId}:${finalidade}`;
+}
+
+export function sortearInteiroInclusivo(min: number, max: number, rng: () => number = Math.random): number {
+  const lo = Math.ceil(min);
+  const hi = Math.floor(max);
+  return Math.floor(rng() * (hi - lo + 1)) + lo;
+}
+
+/** Intervalo entre mensagens: 180 a 240 segundos, evitando múltiplos exatos de 60s. */
+export function sortearIntervaloMensagemSegundos(rng: () => number = Math.random): number {
+  let s = sortearInteiroInclusivo(180, 240, rng);
+  if (s % 60 === 0) s = s === 240 ? 237 : s + 7;
+  return s;
+}
+
+/** Pausa entre lotes: 600 a 900 segundos (10 a 15 minutos), nunca exata em minutos cheios. */
+export function sortearPausaLoteSegundos(rng: () => number = Math.random): number {
+  let s = sortearInteiroInclusivo(600, 900, rng);
+  if (s % 60 === 0) s = s === 900 ? 893 : s + 11;
+  return s;
+}
+
+/**
+ * Garante que o próximo envio nunca caia no mesmo minuto (MM) nem no mesmo segundo (SS)
+ * do envio/janela anterior, adicionando um deslocamento humano em segundos.
+ */
+export function garantirMinutoESegundoDiferentes(
+  candidato: Date,
+  anterior?: Date | null,
+  rng: () => number = Math.random,
+): Date {
+  if (!anterior) return candidato;
+  let atual = new Date(candidato.getTime());
+  const antMin = anterior.getUTCMinutes();
+  const antSec = anterior.getUTCSeconds();
+  for (let i = 0; i < 10; i++) {
+    if (atual.getUTCMinutes() !== antMin && atual.getUTCSeconds() !== antSec) {
+      return atual;
+    }
+    const delta = sortearInteiroInclusivo(17, 53, rng);
+    atual = new Date(atual.getTime() + delta * 1000);
+  }
+  return atual;
+}
+
+/** Primeiro lote = 3 mensagens; segundo lote em diante = 2 ou 3 mensagens. */
+export function sortearTamanhoLote(batchNumber: number, rng: () => number = Math.random): number {
+  if (batchNumber <= 1) return 3;
+  return sortearInteiroInclusivo(2, 3, rng);
+}
+
+function partesEmSaoPaulo(data: Date): { weekday: number; hour: number; minute: number; second: number } {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Sao_Paulo",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = fmt.formatToParts(data);
+  const map: Record<string, string> = {};
+  for (const p of parts) map[p.type] = p.value;
+  const weekdayMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  return {
+    weekday: weekdayMap[map.weekday ?? "Mon"] ?? 1,
+    hour: Number(map.hour ?? 0) % 24,
+    minute: Number(map.minute ?? 0),
+    second: Number(map.second ?? 0),
+  };
+}
+
+export function janelaEnvioAbertaSaoPaulo(agora: Date, knobs?: ChannelKnobsJanela): boolean {
+  const { weekday, hour } = partesEmSaoPaulo(agora);
+  const allowSunday = knobs?.allow_sunday ?? false;
+  if (weekday === 0 && !allowSunday) return false;
+  const start = knobs?.window_start_hour ?? 8;
+  const end = knobs?.window_end_hour ?? 19;
+  return hour >= start && hour < end;
+}
+
+/**
+ * Calcula `next_send_at` somando `delaySegundos` e garantindo que o horário
+ * resultante caia dentro da janela 08:00–19:00 America/Sao_Paulo (seg–sáb).
+ */
+export function calcularProximoEnvioNaJanela(
+  agora: Date,
+  delaySegundos: number,
+  knobs?: ChannelKnobsJanela,
+): Date {
+  let candidato = new Date(agora.getTime() + delaySegundos * 1000);
+  const start = knobs?.window_start_hour ?? 8;
+  const allowSunday = knobs?.allow_sunday ?? false;
+
+  for (let i = 0; i < 48; i++) {
+    if (janelaEnvioAbertaSaoPaulo(candidato, knobs)) {
+      return candidato;
+    }
+    const { weekday, hour } = partesEmSaoPaulo(candidato);
+    if (weekday === 0 && !allowSunday) {
+      // Avança 24h mantendo aproximação e ajusta para início da janela
+      candidato = new Date(candidato.getTime() + 12 * 3600 * 1000);
+      continue;
+    }
+    if (hour < start) {
+      const diffHoras = start - hour;
+      candidato = new Date(candidato.getTime() + diffHoras * 3600 * 1000);
+      continue;
+    }
+    // Passou do fim da janela (>= 19h): avança para a manhã seguinte
+    candidato = new Date(candidato.getTime() + 13 * 3600 * 1000);
+  }
+  return candidato;
+}
+
+export function redigirTelefoneParaLog(phone: string | null | undefined): string {
+  if (!phone) return "***";
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length <= 4) return `***${digits}`;
+  return `***${digits.slice(-4)}`;
+}
