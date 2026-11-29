@@ -19,8 +19,14 @@ import {
 // Dublês para a suíte de integração da rota
 const mockAutorizaCron = vi.fn();
 const mockResolveAuthDual = vi.fn();
+const mockRequireSupportWrite = vi.fn(async () => null);
+const mockTetoDeEscritaDoToken = vi.fn(async () => null);
 const mockEnfileirarItemFilaB2B = vi.fn();
 const mockAudit = vi.fn(async (_entry?: unknown) => {});
+
+vi.mock("@/lib/impersonate/support", () => ({
+  requireSupportWrite: () => mockRequireSupportWrite(),
+}));
 
 vi.mock("@/lib/auth/cron-auth", () => ({
   autorizaCron: (req: NextRequest) => mockAutorizaCron(req),
@@ -28,6 +34,8 @@ vi.mock("@/lib/auth/cron-auth", () => ({
 
 vi.mock("@/lib/api/auth-dual", () => ({
   resolveAuthDual: (req: NextRequest, options: unknown) => mockResolveAuthDual(req, options),
+  tetoDeEscritaDoToken: (authz: unknown, recurso: string, reqId: string) =>
+    mockTetoDeEscritaDoToken(authz, recurso, reqId),
 }));
 
 vi.mock("@/lib/prospecting/fila-b2b-store", () => ({
@@ -479,5 +487,46 @@ describe("Rota de Ingestão POST /api/v1/prospecting/queue/ingest — integraç�
         },
       }),
     );
+  });
+
+  it("8. Cerca de suporte: bloqueia ingestão quando requireSupportWrite acusa modo readonly", async () => {
+    mockRequireSupportWrite.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "support_readonly" }), { status: 403 }),
+    );
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid" },
+      body: JSON.stringify({ items: [] }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    const json = await res.json();
+    expect(json.error).toBe("support_readonly");
+  });
+
+  it("9. Cerca de teto de escrita: bloqueia ingestão quando tetoDeEscritaDoToken devolve 429", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValueOnce({
+      ok: true,
+      via: "token",
+      organizationId: ORG_A,
+      apiTokenId: "token-uuid-1",
+    });
+    mockTetoDeEscritaDoToken.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "rate_limited" }), { status: 429 }),
+    );
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      headers: { authorization: "Bearer dsk_valid" },
+      body: JSON.stringify({ items: [] }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(429);
+    const json = await res.json();
+    expect(json.error).toBe("rate_limited");
   });
 });

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { autorizaCron } from "@/lib/auth/cron-auth";
-import { resolveAuthDual } from "@/lib/api/auth-dual";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { requireSupportWrite } from "@/lib/impersonate/support";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
@@ -37,73 +38,58 @@ const ingestBodySchema = z.object({
  * - Modo B (Integração Externa / API): cabeçalho `Authorization: Bearer dsk_...` via resolveAuthDual
  *   Resolve organizationId da linha do token no banco via portão oficial da arquitetura.
  */
-async function autenticarIngestao(
-  req: NextRequest,
-  requestId: string,
-): Promise<
-  | { ok: true; modo: "interno"; organizationId: string; apiTokenId?: string }
-  | { ok: true; modo: "externo"; organizationId: string; apiTokenId?: string }
-  | { ok: false; response: Response }
-> {
+export async function POST(req: NextRequest) {
+  const support = await requireSupportWrite();
+  if (support) return support;
+
+  const requestId = randomUUID();
+
+  let organizationId: string;
+  let actorApiTokenId: string | null = null;
+  let modo: "interno" | "externo";
+
   if (autorizaCron(req)) {
     const trustedOrgHeader = req.headers.get("x-organization-id") ?? req.headers.get("x-trusted-organization-id");
     if (!trustedOrgHeader) {
-      return {
-        ok: false,
-        response: fail(
-          "missing_trusted_org",
-          "No modo interno (cron secret), o cabeçalho x-organization-id é obrigatório de fonte confiável.",
-          400,
-          { requestId },
-        ),
-      };
+      return fail(
+        "missing_trusted_org",
+        "No modo interno (cron secret), o cabeçalho x-organization-id é obrigatório de fonte confiável.",
+        400,
+        { requestId },
+      );
     }
     const uuidRx = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuidRx.test(trustedOrgHeader)) {
-      return {
-        ok: false,
-        response: fail("invalid_trusted_org", "Cabeçalho x-organization-id inválido.", 400, { requestId }),
-      };
+      return fail("invalid_trusted_org", "Cabeçalho x-organization-id inválido.", 400, { requestId });
     }
-    return { ok: true, modo: "interno", organizationId: trustedOrgHeader.toLowerCase() };
-  }
+    organizationId = trustedOrgHeader.toLowerCase();
+    modo = "interno";
+  } else {
+    const authz = await resolveAuthDual(req, {
+      requestId,
+      resource: "prospecting",
+      role: "agent",
+      scope: "mcp:write",
+    });
+    if (!authz.ok) {
+      return authz.response;
+    }
 
-  const authz = await resolveAuthDual(req, {
-    requestId,
-    resource: "prospecting",
-    role: "agent",
-    scope: "mcp:write",
-  });
+    const teto = await tetoDeEscritaDoToken(authz, "prospecting", requestId);
+    if (teto) return teto;
 
-  if (!authz.ok) {
-    return { ok: false, response: authz.response };
-  }
-
-  if (authz.via === "session") {
-    return {
-      ok: false,
-      response: fail(
+    if (authz.via === "session") {
+      return fail(
         "forbidden",
         "Ingestão permitida somente por token dsk_ ou cron interno.",
         403,
         { requestId },
-      ),
-    };
-  }
+      );
+    }
 
-  return {
-    ok: true,
-    modo: "externo",
-    organizationId: authz.organizationId.toLowerCase(),
-    apiTokenId: authz.apiTokenId,
-  };
-}
-
-export async function POST(req: NextRequest) {
-  const requestId = randomUUID();
-  const auth = await autenticarIngestao(req, requestId);
-  if (!auth.ok) {
-    return auth.response;
+    organizationId = authz.organizationId.toLowerCase();
+    actorApiTokenId = authz.apiTokenId ?? null;
+    modo = "externo";
   }
 
   const rawBody = await req.json().catch(() => null);
@@ -122,7 +108,7 @@ export async function POST(req: NextRequest) {
 
   for (const item of parsed.data.items) {
     // A organização do item DEVE coincidir com a organização autenticada (token ou header confiável)
-    if (item.organizationId.toLowerCase() !== auth.organizationId.toLowerCase()) {
+    if (item.organizationId.toLowerCase() !== organizationId) {
       skipped++;
       results.push({
         leadId: item.leadId,
@@ -164,12 +150,12 @@ export async function POST(req: NextRequest) {
   if (created > 0) {
     void audit({
       action: "prospecting.changed",
-      organizationId: auth.organizationId,
-      actorApiTokenId: auth.modo === "externo" ? auth.apiTokenId : null,
+      organizationId,
+      actorApiTokenId,
       resourceType: "prospecting_queue_items",
       requestId,
       metadata: {
-        origem_modo: auth.modo,
+        origem_modo: modo,
         created,
         skipped,
         total_solicitado: parsed.data.items.length,

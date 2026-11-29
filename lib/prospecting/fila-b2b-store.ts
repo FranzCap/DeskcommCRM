@@ -4,6 +4,7 @@ import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assertServiceBoundarySupabase, readServiceBoundarySupabase } from "@/lib/atendimento/origem";
 import { assertProspectingDelivery, type ProspectingDelivery } from "./guard";
+import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import {
   PRIORIDADE_POR_ORIGEM,
@@ -623,6 +624,18 @@ export async function processarItemFilaB2BNoTick(
     }
   } catch (err) {
     if (item) {
+      if (err instanceof OrgNaoOperanteError) {
+        // Organização parada: a porta de saída lança ANTES de qualquer envio.
+        // O item volta a 'pending' sem contar tentativa nem registrar 'failed',
+        // para que possa ser enviado normalmente quando a organização for reativada.
+        await pool.query(
+          `UPDATE public.prospecting_queue_items
+           SET status = 'pending', updated_at = now()
+           WHERE id = $1 AND organization_id = $2`,
+          [item.id, organizationId],
+        ).catch(() => {});
+        throw err;
+      }
       const errMsg = err instanceof Error ? err.message : String(err);
       await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, { erro: errMsg }).catch(() => {});
       logger.error("[fila-b2b] falha no envio real do item", {
