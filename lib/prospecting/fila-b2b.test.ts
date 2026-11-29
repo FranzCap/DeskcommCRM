@@ -19,8 +19,10 @@ import {
 // Dublês para a suíte de integração da rota
 const mockAutorizaCron = vi.fn();
 const mockResolveAuthDual = vi.fn();
-const mockRequireSupportWrite = vi.fn(async () => null);
-const mockTetoDeEscritaDoToken = vi.fn(async () => null);
+const mockRequireSupportWrite = vi.fn(async (): Promise<Response | null> => null);
+const mockTetoDeEscritaDoToken = vi.fn(
+  async (_authz?: unknown, _recurso?: string, _reqId?: string): Promise<Response | null> => null,
+);
 const mockEnfileirarItemFilaB2B = vi.fn();
 const mockAudit = vi.fn(async (_entry?: unknown) => {});
 
