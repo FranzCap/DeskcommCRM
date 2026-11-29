@@ -187,6 +187,37 @@ describe("Rota de Ingestão POST /api/v1/prospecting/queue/ingest — integraç�
     );
   });
 
+  it("1b. Sessão autenticada por cookie (via: 'session') é recusada com 403 (somente dsk_ ou cron)", async () => {
+    mockAutorizaCron.mockReturnValue(false);
+    mockResolveAuthDual.mockResolvedValue({
+      ok: true,
+      organizationId: ORG_A,
+      actor: { type: "user", id: "user-1" },
+      via: "session",
+    });
+
+    const req = new NextRequest("http://localhost/api/v1/prospecting/queue/ingest", {
+      method: "POST",
+      body: JSON.stringify({
+        items: [
+          {
+            organizationId: ORG_A,
+            tenantId: 2,
+            leadId: "lead-100",
+            origin: "hunter_b2b",
+            reference: "search-1",
+          },
+        ],
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    const json = await res.json();
+    expect(json.error.code).toBe("forbidden");
+    expect(json.error.message).toContain("Ingestão permitida somente por token dsk_ ou cron interno.");
+  });
+
   it("2. Cron secret exige cabeçalho x-organization-id confiável com UUID válido", async () => {
     mockAutorizaCron.mockReturnValue(true);
 

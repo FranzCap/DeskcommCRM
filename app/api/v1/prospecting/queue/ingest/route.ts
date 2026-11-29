@@ -68,19 +68,6 @@ async function autenticarIngestao(
     return { ok: true, modo: "interno", organizationId: trustedOrgHeader.toLowerCase() };
   }
 
-  const authHeader = req.headers.get("authorization");
-  if (!authHeader) {
-    return {
-      ok: false,
-      response: fail(
-        "unauthorized",
-        "Credencial ausente. Requer cron secret interno ou Bearer dsk_.",
-        401,
-        { requestId },
-      ),
-    };
-  }
-
   const authz = await resolveAuthDual(req, {
     requestId,
     resource: "prospecting",
@@ -90,6 +77,18 @@ async function autenticarIngestao(
 
   if (!authz.ok) {
     return { ok: false, response: authz.response };
+  }
+
+  if (authz.via === "session") {
+    return {
+      ok: false,
+      response: fail(
+        "forbidden",
+        "Ingestão permitida somente por token dsk_ ou cron interno.",
+        403,
+        { requestId },
+      ),
+    };
   }
 
   return {
