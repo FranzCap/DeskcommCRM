@@ -337,7 +337,7 @@ export async function avancarCadenciaAposEnvio(
 /**
  * Reserva atomicamente o próximo item elegível (prioridade DESC, created_at ASC)
  * usando FOR UPDATE SKIP LOCKED e garantindo base legal ativa (revoked_at IS NULL),
- * ausência de external_id já aceito pelo WAHA e respeito a next_send_at.
+ * ausência de external_id já aceito pelo canal de mensageria e respeito a next_send_at.
  */
 export async function reservarProximoItemFilaB2B(
   pool: pg.Pool,
