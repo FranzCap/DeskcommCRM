@@ -6,6 +6,7 @@ import { assertServiceBoundarySupabase, readServiceBoundarySupabase } from "@/li
 import { assertProspectingDelivery, type ProspectingDelivery } from "./guard";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
+import { marcaDaSaida } from "@/lib/branding/saida";
 import {
   PRIORIDADE_POR_ORIGEM,
   gerarIdempotencyKey,
@@ -563,9 +564,11 @@ export async function processarItemFilaB2BNoTick(
       };
       await assertProspectingDelivery(admin, guard);
 
+      const marca = await marcaDaSaida(organizationId, { semMemo: true });
+
       const corpoMensagem = item.site_url
         ? `Olá! Conforme conversamos, segue o link exclusivo do seu site já publicado: ${item.site_url}\nFicou excelente!`
-        : `Olá! Sou da equipe Deskcomm. Gostaria de apresentar uma oportunidade exclusiva para sua empresa.`;
+        : `Olá! Sou da equipe ${marca.nome}. Gostaria de apresentar uma oportunidade exclusiva para sua empresa.`;
 
       const msg = await sendMessageHandler(
         admin,

@@ -146,9 +146,18 @@ describe("Fila B2B unificada — regras de negócio, cadência, LGPD e sabotagem
     expect(store).toContain("q.external_id IS NULL");
     expect(store).toContain("b.revoked_at IS NULL");
     expect(store).toContain("revogarBaseLegalPorOptOut");
+    expect(store).toContain("marcaDaSaida(organizationId, { semMemo: true })");
     expect(migration).toContain("-- manifest:");
     expect(migration).toContain("ENABLE ROW LEVEL SECURITY");
     expect(migration).toContain("tenant_id = 2 OR origin = 'site_gerado'");
+  });
+
+  it("saída sem DOM: corpo da mensagem usa marcaDaSaida e nunca fixa a marca", () => {
+    const store = fs.readFileSync(path.join(process.cwd(), "lib/prospecting/fila-b2b-store.ts"), "utf8");
+    // Afirma que a montagem da mensagem usa a marca resolvida
+    expect(store).toContain("Olá! Sou da equipe ${marca.nome}.");
+    // Afirma que a marca não foi fixada no store
+    expect(store).not.toMatch(/Sou da equipe [A-Za-z0-9_-]+\./);
   });
 });
 
