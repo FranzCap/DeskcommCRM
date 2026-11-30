@@ -92985,26 +92985,39 @@ ALTER TABLE public.prospecting_queue_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.prospecting_send_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.prospecting_queue_events ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS tenant_isolation_prospecting_legal_bases_all ON public.prospecting_legal_bases;
+DROP POLICY IF EXISTS tenant_isolation_prospecting_queue_items_all ON public.prospecting_queue_items;
+DROP POLICY IF EXISTS tenant_isolation_prospecting_send_batches_all ON public.prospecting_send_batches;
+DROP POLICY IF EXISTS tenant_isolation_prospecting_queue_events_all ON public.prospecting_queue_events;
+
+DROP POLICY IF EXISTS tenant_isolation_prospecting_legal_bases_select ON public.prospecting_legal_bases;
 CREATE POLICY tenant_isolation_prospecting_legal_bases_select ON public.prospecting_legal_bases
   FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+DROP POLICY IF EXISTS tenant_isolation_prospecting_legal_bases_write ON public.prospecting_legal_bases;
 CREATE POLICY tenant_isolation_prospecting_legal_bases_write ON public.prospecting_legal_bases
   FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
   WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
+DROP POLICY IF EXISTS tenant_isolation_prospecting_queue_items_select ON public.prospecting_queue_items;
 CREATE POLICY tenant_isolation_prospecting_queue_items_select ON public.prospecting_queue_items
   FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+DROP POLICY IF EXISTS tenant_isolation_prospecting_queue_items_write ON public.prospecting_queue_items;
 CREATE POLICY tenant_isolation_prospecting_queue_items_write ON public.prospecting_queue_items
   FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
   WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
+DROP POLICY IF EXISTS tenant_isolation_prospecting_send_batches_select ON public.prospecting_send_batches;
 CREATE POLICY tenant_isolation_prospecting_send_batches_select ON public.prospecting_send_batches
   FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+DROP POLICY IF EXISTS tenant_isolation_prospecting_send_batches_write ON public.prospecting_send_batches;
 CREATE POLICY tenant_isolation_prospecting_send_batches_write ON public.prospecting_send_batches
   FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
   WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
+DROP POLICY IF EXISTS tenant_isolation_prospecting_queue_events_select ON public.prospecting_queue_events;
 CREATE POLICY tenant_isolation_prospecting_queue_events_select ON public.prospecting_queue_events
   FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+DROP POLICY IF EXISTS tenant_isolation_prospecting_queue_events_write ON public.prospecting_queue_events;
 CREATE POLICY tenant_isolation_prospecting_queue_events_write ON public.prospecting_queue_events
   FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
   WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
