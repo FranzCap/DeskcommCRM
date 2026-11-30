@@ -93033,3 +93033,5 @@ GRANT SELECT, INSERT, UPDATE ON public.prospecting_legal_bases TO authenticated,
 GRANT SELECT, INSERT, UPDATE ON public.prospecting_queue_items TO authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE ON public.prospecting_send_batches TO authenticated, service_role;
 GRANT SELECT, INSERT ON public.prospecting_queue_events TO authenticated, service_role;
+
+do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;

@@ -121,6 +121,8 @@ beforeAll(() => {
       v_pessoa uuid;
       v_lote uuid;
       v_regra uuid;
+      v_prospect_legal_id uuid;
+      v_prospect_item_id uuid;
     begin
       foreach v_org in array array['${ORG_A}'::uuid, '${ORG_B}'::uuid] loop
         select id into v_sess from public.channel_sessions where organization_id = v_org limit 1;
@@ -740,6 +742,42 @@ beforeAll(() => {
            where a.organization_id = v_org
            limit 1;
         end if;
+
+        -- migration 9514 (#FilaB2BUnificada) -- as quatro tabelas da fila de prospecção.
+        -- Controles positivos legítimos: leitura org-scoped para o usuário da org.
+        if not exists (select 1 from public.prospecting_legal_bases where organization_id = v_org) then
+          insert into public.prospecting_legal_bases
+            (organization_id, tenant_id, lead_id, origin, type, reference)
+          values
+            (v_org, 2, 'lead-rls-inv-' || v_org::text, 'site_gerado', 'legitimo_interesse', 'https://example.com/site')
+          returning id into v_prospect_legal_id;
+        else
+          select id into v_prospect_legal_id from public.prospecting_legal_bases where organization_id = v_org limit 1;
+        end if;
+
+        if not exists (select 1 from public.prospecting_send_batches where organization_id = v_org) then
+          insert into public.prospecting_send_batches
+            (organization_id, channel_session_id, status, batch_number, messages_in_batch, target_batch_size)
+          values
+            (v_org, v_sess::text, 'active', 1, 0, 3);
+        end if;
+
+        if not exists (select 1 from public.prospecting_queue_items where organization_id = v_org) then
+          insert into public.prospecting_queue_items
+            (organization_id, tenant_id, lead_id, origin, priority, status, legal_basis_id, idempotency_key, channel_session_id)
+          values
+            (v_org, 2, 'lead-rls-inv-' || v_org::text, 'site_gerado', 10, 'pending', v_prospect_legal_id, 'idem-rls-inv-' || v_org::text, v_sess::text)
+          returning id into v_prospect_item_id;
+        else
+          select id into v_prospect_item_id from public.prospecting_queue_items where organization_id = v_org limit 1;
+        end if;
+
+        if not exists (select 1 from public.prospecting_queue_events where organization_id = v_org) then
+          insert into public.prospecting_queue_events
+            (organization_id, queue_item_id, event_type, request_id, payload)
+          values
+            (v_org, v_prospect_item_id, 'created', 'req-rls-inv-' || v_org::text, '{"source":"rls-invariant"}'::jsonb);
+        end if;
       end loop;
     end
     $seed$;
@@ -994,6 +1032,11 @@ export const TABLES = [
   // `authenticated` é medida em `tabela-de-valores-negociacao.test.ts`.
   "tabelas_de_valores",
   "tabela_de_valores_itens",
+  // migration 9514 -- as quatro tabelas da fila B2B unificada
+  "prospecting_legal_bases",
+  "prospecting_queue_items",
+  "prospecting_send_batches",
+  "prospecting_queue_events",
   // ⚠️ As quatro tabelas das agências (migrations 9373–9379, #4034) NÃO entram
   // nesta lista, pelo mesmo motivo de `cobranca_assinaturas`: a leitura de
   // `agencia_configuracoes` e `agencia_clientes` só existe para o `admin` direto
