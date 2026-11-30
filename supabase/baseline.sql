@@ -92985,44 +92985,29 @@ ALTER TABLE public.prospecting_queue_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.prospecting_send_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.prospecting_queue_events ENABLE ROW LEVEL SECURITY;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public' AND tablename = 'prospecting_legal_bases' AND policyname = 'tenant_isolation_prospecting_legal_bases_all'
-  ) THEN
-    CREATE POLICY tenant_isolation_prospecting_legal_bases_all ON public.prospecting_legal_bases
-      USING (organization_id IN (SELECT fn_user_org_ids()))
-      WITH CHECK (organization_id IN (SELECT fn_user_org_ids()));
-  END IF;
+CREATE POLICY tenant_isolation_prospecting_legal_bases_select ON public.prospecting_legal_bases
+  FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+CREATE POLICY tenant_isolation_prospecting_legal_bases_write ON public.prospecting_legal_bases
+  FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
+  WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public' AND tablename = 'prospecting_queue_items' AND policyname = 'tenant_isolation_prospecting_queue_items_all'
-  ) THEN
-    CREATE POLICY tenant_isolation_prospecting_queue_items_all ON public.prospecting_queue_items
-      USING (organization_id IN (SELECT fn_user_org_ids()))
-      WITH CHECK (organization_id IN (SELECT fn_user_org_ids()));
-  END IF;
+CREATE POLICY tenant_isolation_prospecting_queue_items_select ON public.prospecting_queue_items
+  FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+CREATE POLICY tenant_isolation_prospecting_queue_items_write ON public.prospecting_queue_items
+  FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
+  WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public' AND tablename = 'prospecting_send_batches' AND policyname = 'tenant_isolation_prospecting_send_batches_all'
-  ) THEN
-    CREATE POLICY tenant_isolation_prospecting_send_batches_all ON public.prospecting_send_batches
-      USING (organization_id IN (SELECT fn_user_org_ids()))
-      WITH CHECK (organization_id IN (SELECT fn_user_org_ids()));
-  END IF;
+CREATE POLICY tenant_isolation_prospecting_send_batches_select ON public.prospecting_send_batches
+  FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+CREATE POLICY tenant_isolation_prospecting_send_batches_write ON public.prospecting_send_batches
+  FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
+  WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public' AND tablename = 'prospecting_queue_events' AND policyname = 'tenant_isolation_prospecting_queue_events_all'
-  ) THEN
-    CREATE POLICY tenant_isolation_prospecting_queue_events_all ON public.prospecting_queue_events
-      USING (organization_id IN (SELECT fn_user_org_ids()))
-      WITH CHECK (organization_id IN (SELECT fn_user_org_ids()));
-  END IF;
-END $$;
+CREATE POLICY tenant_isolation_prospecting_queue_events_select ON public.prospecting_queue_events
+  FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+CREATE POLICY tenant_isolation_prospecting_queue_events_write ON public.prospecting_queue_events
+  FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
+  WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
 REVOKE ALL ON public.prospecting_legal_bases FROM anon, public;
 REVOKE ALL ON public.prospecting_queue_items FROM anon, public;
