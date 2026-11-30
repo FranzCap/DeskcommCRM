@@ -62,6 +62,7 @@ import {
   TETO_DIARIO_DE_MIDIA_POR_NUMERO,
 } from "./midia-da-abordagem";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
+import { processarItemFilaB2BNoTick } from "./fila-b2b-store";
 import {
   withProspectingLock,
   synchronizeSearch,
@@ -1154,6 +1155,16 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
             }
           }
         }
+        // ─── Consumo exclusivo da Fila B2B unificada no tick de prospecção ───────────
+        try {
+          await processarItemFilaB2BNoTick(pool, org, requestId ?? randomUUID());
+        } catch (filaErr) {
+          logger.warn("[prospecting] processamento da fila b2b no tick encontrou erro não-bloqueante", {
+            organization_id: org,
+            error: filaErr instanceof Error ? filaErr.message : String(filaErr),
+          });
+        }
+
         await db.query(
           "update prospecting_campaigns set updated_at=now() where organization_id=$1 and (status='running' or search_status='running' or pausada_pela_janela)",
           [org],
