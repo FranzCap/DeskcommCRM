@@ -221,6 +221,47 @@ export async function recuperarItensPresosEmReserved(
 }
 
 /**
+ * Tira do caminho os itens que não podem ser enviados por falta de conversa ou de canal.
+ * Eles não são reservados, não consomem cadência anti-ban e não tocam em
+ * prospecting_send_batches: saem com status terminal e motivo legível em last_error.
+ */
+export async function bloquearItensSemConversaOuCanal(
+  pool: pg.Pool,
+  organizationId: string,
+  requestId: string,
+): Promise<number> {
+  const res = await pool.query(
+    `WITH alvo AS (
+       UPDATE public.prospecting_queue_items
+       SET status = 'failed',
+           last_error = CASE
+             WHEN conversation_id IS NULL AND channel_session_id IS NULL THEN 'sem_conversa_e_sem_canal'
+             WHEN conversation_id IS NULL THEN 'sem_conversa'
+             ELSE 'sem_canal'
+           END,
+           updated_at = now()
+       WHERE organization_id = $1
+         AND status = 'pending'
+         AND (conversation_id IS NULL OR channel_session_id IS NULL)
+       RETURNING id, last_error
+     )
+     INSERT INTO public.prospecting_queue_events (organization_id, queue_item_id, event_type, request_id, payload)
+     SELECT $1, alvo.id, 'failed', $2, jsonb_build_object('motivo', alvo.last_error)
+     FROM alvo
+     RETURNING queue_item_id`,
+    [organizationId, requestId],
+  );
+  const bloqueados = res.rowCount ?? 0;
+  if (bloqueados > 0) {
+    logger.warn("[fila-b2b] itens bloqueados por falta de conversa ou canal", {
+      organization_id: organizationId,
+      bloqueados,
+    });
+  }
+  return bloqueados;
+}
+
+/**
  * Obtém ou inicializa o lote ativo de cadência anti-ban na tabela prospecting_send_batches.
  */
 export async function obterOuCriarLoteAtivo(
@@ -339,6 +380,8 @@ export async function avancarCadenciaAposEnvio(
  * Reserva atomicamente o próximo item elegível (prioridade DESC, created_at ASC)
  * usando FOR UPDATE SKIP LOCKED e garantindo base legal ativa (revoked_at IS NULL),
  * ausência de external_id já aceito pelo canal de mensageria e respeito a next_send_at.
+ * Itens sem conversa ou sem canal não são reservados: eles não têm como ser enviados
+ * e são bloqueados antes, por bloquearItensSemConversaOuCanal.
  */
 export async function reservarProximoItemFilaB2B(
   pool: pg.Pool,
@@ -356,6 +399,8 @@ export async function reservarProximoItemFilaB2B(
          WHERE q.organization_id = $1
            AND q.status = 'pending'
            AND q.external_id IS NULL
+           AND q.conversation_id IS NOT NULL
+           AND q.channel_session_id IS NOT NULL
            AND b.revoked_at IS NULL
            AND (q.next_send_at IS NULL OR q.next_send_at <= now())
          ORDER BY q.priority DESC, q.created_at ASC
@@ -488,11 +533,11 @@ export async function marcarStatusFilaB2B(
 /**
  * Consome efetivamente o próximo item da Fila B2B dentro da rodada de tickProspecting:
  * 1. Respeita estritamente a janela 08:00–19:00 America/Sao_Paulo (seg–sáb, domingo suspenso);
- * 2. Recupera automaticamente itens presos em 'reserved' (>10min);
+ * 2. Bloqueia itens sem conversa ou sem canal e recupera itens presos em 'reserved' (>10min);
  * 3. Valida cadência anti-ban na tabela prospecting_send_batches (pausas entre mensagens e lotes);
  * 4. Reserva atomicamente via FOR UPDATE SKIP LOCKED;
- * 5. Se houver dados de envio (conversation_id e canal), executa o envio real via sendMessageHandler
- *    com assertServiceBoundarySupabase e assertProspectingDelivery;
+ * 5. Executa o envio real via sendMessageHandler com assertServiceBoundarySupabase e
+ *    assertProspectingDelivery;
  * 6. Registra external_id e status 'sent' ou marca status de falha com evento auditável.
  */
 export async function processarItemFilaB2BNoTick(
@@ -510,7 +555,9 @@ export async function processarItemFilaB2BNoTick(
     return { processed: false, reason: "fora_da_janela_sao_paulo" };
   }
 
-  // 2. Recuperação de itens pendurados em reserved há mais de 10 minutos
+  // 2. Itens sem conversa ou sem canal saem do caminho antes de qualquer reserva,
+  //    e itens pendurados em reserved há mais de 10 minutos são recuperados.
+  await bloquearItensSemConversaOuCanal(pool, organizationId, requestId).catch(() => 0);
   await recuperarItensPresosEmReserved(pool, organizationId, 10).catch(() => 0);
 
   const client = await pool.connect();
@@ -610,21 +657,11 @@ export async function processarItemFilaB2BNoTick(
       });
 
       return { processed: true, queueItemId: item.id, status: "sent" };
-    } else {
-      // Item reservado que ainda aguarda enriquecimento de conversa/canal
-      // Atualiza cadência e agenda próximo tick para não reprocessar no mesmo segundo
-      const intervalo = sortearIntervaloMensagemSegundos();
-      const proximo = calcularProximoEnvioNaJanela(agora, intervalo);
-      await pool.query(
-        `UPDATE public.prospecting_queue_items
-         SET next_send_at = $2, updated_at = now()
-         WHERE id = $1 AND organization_id = $3`,
-        [item.id, proximo.toISOString(), organizationId],
-      );
-      await avancarCadenciaAposEnvio(client, organizationId, channelSessionId, batchState, agora);
-
-      return { processed: true, queueItemId: item.id, status: "reserved" };
     }
+
+    // Rede de segurança: a reserva já exige conversa e canal, então este ponto não
+    // deve ser alcançado. Se for, o item não consome cadência nem empurra next_send_at.
+    return { processed: false, queueItemId: item.id, reason: "sem_conversa_ou_canal" };
   } catch (err) {
     if (item) {
       if (err instanceof OrgNaoOperanteError) {
