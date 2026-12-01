@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { assertServiceBoundarySupabase, readServiceBoundarySupabase } from "@/lib/atendimento/origem";
-import { assertProspectingDelivery, type ProspectingDelivery } from "./guard";
+import {
+  COLUNAS_DO_CONTATO,
+  motivoDoVetoDoContato,
+} from "./guard";
+import { ProspectingError } from "./provider";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { marcaDaSaida } from "@/lib/branding/saida";
@@ -495,6 +499,91 @@ export async function marcarStatusFilaB2B(
  *    com assertServiceBoundarySupabase e assertProspectingDelivery;
  * 6. Registra external_id e status 'sent' ou marca status de falha com evento auditável.
  */
+export async function validarEnvioItemFilaB2B(
+  db: ReturnType<typeof createAdminClient>,
+  item: ReservedQueueItem,
+): Promise<void> {
+  if (!item.campaign_id || !item.contact_id || !item.conversation_id || !item.channel_session_id) {
+    throw new ProspectingError("dados_de_envio_incompletos", 409);
+  }
+
+  const [campaign, contact, conversation, organizacao] = await Promise.all([
+    db
+      .from("prospecting_campaigns")
+      .select("status")
+      .eq("organization_id", item.organization_id)
+      .eq("id", item.campaign_id)
+      .maybeSingle(),
+    db
+      .from("contacts")
+      .select(COLUNAS_DO_CONTATO)
+      .eq("organization_id", item.organization_id)
+      .eq("id", item.contact_id)
+      .maybeSingle(),
+    db
+      .from("conversations")
+      .select("status,last_inbound_at,last_outbound_at,assigned_to_user_id,bot_silenced_until")
+      .eq("organization_id", item.organization_id)
+      .eq("id", item.conversation_id)
+      .eq("contact_id", item.contact_id)
+      .maybeSingle(),
+    db
+      .from("organizations")
+      .select("id,status,suspended_at,redacted_at")
+      .eq("id", item.organization_id)
+      .maybeSingle(),
+  ]);
+
+  if (
+    campaign.error ||
+    contact.error ||
+    conversation.error ||
+    organizacao.error ||
+    !campaign.data ||
+    campaign.data.status !== "running" ||
+    !contact.data ||
+    !conversation.data
+  ) {
+    throw new ProspectingError("campanha_pausada_ou_dados_indisponiveis", 409);
+  }
+
+  if (
+    !organizacao.data ||
+    organizacao.data.status !== "active" ||
+    organizacao.data.suspended_at !== null ||
+    organizacao.data.redacted_at !== null
+  ) {
+    throw new ProspectingError("organizacao_nao_operante", 409);
+  }
+
+  const conv = conversation.data;
+  const statusBloqueados = new Set(["closed", "resolved", "archived", "claimed"]);
+  const silenciadoFuturo =
+    conv.bot_silenced_until === "infinity" ||
+    (conv.bot_silenced_until !== null && new Date(conv.bot_silenced_until) > new Date());
+
+  if (
+    conv.last_inbound_at !== null ||
+    conv.last_outbound_at !== null ||
+    conv.assigned_to_user_id !== null ||
+    statusBloqueados.has(conv.status) ||
+    silenciadoFuturo
+  ) {
+    throw new ProspectingError("conversa_nao_elegivel_para_abordagem_fria", 409);
+  }
+
+  const veto = motivoDoVetoDoContato(contact.data, {
+    vetamIa: new Set<string>(),
+    vetamProspeccao: new Set<string>(),
+  });
+  if (
+    veto &&
+    !(item.origin === "site_gerado" && veto.includes("Sem base legal (LGPD)"))
+  ) {
+    throw new ProspectingError(veto, 409);
+  }
+}
+
 export async function processarItemFilaB2BNoTick(
   pool: pg.Pool,
   organizationId: string,
@@ -552,17 +641,12 @@ export async function processarItemFilaB2BNoTick(
     }
 
     // 5. Execução do envio real
-    if (item.conversation_id && item.channel_session_id) {
+    if (item.campaign_id && item.contact_id && item.conversation_id && item.channel_session_id) {
       const admin = createAdminClient();
       const boundary = await readServiceBoundarySupabase(admin, organizationId, item.conversation_id);
       await assertServiceBoundarySupabase(admin, boundary);
 
-      const guard: ProspectingDelivery = {
-        organizationId,
-        candidateId: item.id,
-        conversationId: item.conversation_id,
-      };
-      await assertProspectingDelivery(admin, guard);
+      await validarEnvioItemFilaB2B(admin, item);
 
       const marca = await marcaDaSaida(organizationId, { semMemo: true });
 
@@ -578,7 +662,6 @@ export async function processarItemFilaB2BNoTick(
           requestId,
           serviceBoundary: boundary ?? undefined,
           internalMessageId: item.id,
-          prospectingDelivery: guard,
         },
         {
           conversation_id: item.conversation_id,
@@ -611,19 +694,15 @@ export async function processarItemFilaB2BNoTick(
 
       return { processed: true, queueItemId: item.id, status: "sent" };
     } else {
-      // Item reservado que ainda aguarda enriquecimento de conversa/canal
-      // Atualiza cadência e agenda próximo tick para não reprocessar no mesmo segundo
-      const intervalo = sortearIntervaloMensagemSegundos();
-      const proximo = calcularProximoEnvioNaJanela(agora, intervalo);
-      await pool.query(
-        `UPDATE public.prospecting_queue_items
-         SET next_send_at = $2, updated_at = now()
-         WHERE id = $1 AND organization_id = $3`,
-        [item.id, proximo.toISOString(), organizationId],
-      );
-      await avancarCadenciaAposEnvio(client, organizationId, channelSessionId, batchState, agora);
-
-      return { processed: true, queueItemId: item.id, status: "reserved" };
+      await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
+        erro: "dados_de_envio_incompletos",
+      });
+      return {
+        processed: true,
+        queueItemId: item.id,
+        status: "failed",
+        reason: "dados_de_envio_incompletos",
+      };
     }
   } catch (err) {
     if (item) {

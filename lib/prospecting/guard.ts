@@ -90,7 +90,7 @@ function etiquetasDaOrganizacao(settings: unknown): EtiquetasQueVetam {
   return { internas: tagsInternasDaOrg(settings), daEquipe: tagsDaEquipeDaOrg(settings) };
 }
 
-const COLUNAS_DO_CONTATO = "is_blocked,force_human,is_anonymized,source,consent,is_personal,ai_opt_out,tags";
+export const COLUNAS_DO_CONTATO = "is_blocked,force_human,is_anonymized,source,consent,is_personal,ai_opt_out,tags";
 
 /** A leitura da organização que a guarda precisa: só as listas de etiqueta. */
 function lerOrganizacao(db: SupabaseClient, organizationId: string) {

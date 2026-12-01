@@ -93033,3 +93033,12 @@ GRANT SELECT, INSERT, UPDATE ON public.prospecting_send_batches TO authenticated
 GRANT SELECT, INSERT ON public.prospecting_queue_events TO authenticated, service_role;
 
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
+
+-- ---------------------------------------------------------------------------
+-- 9516: Configuração da Fila B2B em webhook_sources
+-- ---------------------------------------------------------------------------
+ALTER TABLE public.webhook_sources
+  ADD COLUMN IF NOT EXISTS fila_b2b_tenant_id integer,
+  ADD COLUMN IF NOT EXISTS fila_b2b_campaign_id uuid REFERENCES public.prospecting_campaigns(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS fila_b2b_channel_session_id uuid REFERENCES public.channel_sessions(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS fila_b2b_agent_id uuid REFERENCES public.ai_agents(id) ON DELETE SET NULL;
