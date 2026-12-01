@@ -799,7 +799,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
         contactId: contactIdDoEnvio ?? lead.contactId,
         outcome: "duplicado",
       });
-      await enfileirarSeSiteReady(lead.id, lead.contactId ?? contactId);
+      await enfileirarSeSiteReady(lead.id, lead.contactId ?? contactId ?? null);
       return respondWithLead(lead.id);
     };
 
@@ -905,7 +905,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       contactId: contactIdDoEnvio ?? lead.contactId,
       outcome: "atualizado",
     });
-    await enfileirarSeSiteReady(lead.id, lead.contactId ?? contactId);
+    await enfileirarSeSiteReady(lead.id, lead.contactId ?? contactId ?? null);
     return respondWithLead(lead.id);
   };
 
@@ -1414,7 +1414,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       contactId: contactId ?? cardAberto.contact_id,
       outcome: "atualizado",
     });
-    await enfileirarSeSiteReady(cardAberto.id, contactId);
+    await enfileirarSeSiteReady(cardAberto.id, contactId ?? null);
     return respondWithLead(cardAberto.id);
   }
 
@@ -1621,6 +1621,6 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       : undefined,
   );
 
-  await enfileirarSeSiteReady(String(lead.id), contactId);
+  await enfileirarSeSiteReady(String(lead.id), contactId ?? null);
   return respondWithLead(String(lead.id));
 }

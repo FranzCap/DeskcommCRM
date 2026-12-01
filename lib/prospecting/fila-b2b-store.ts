@@ -573,8 +573,8 @@ export async function validarEnvioItemFilaB2B(
   }
 
   const veto = motivoDoVetoDoContato(contact.data, {
-    vetamIa: new Set<string>(),
-    vetamProspeccao: new Set<string>(),
+    internas: [],
+    daEquipe: [],
   });
   if (
     veto &&
