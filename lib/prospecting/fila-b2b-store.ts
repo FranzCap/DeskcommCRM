@@ -8,7 +8,7 @@ import {
   motivoDoVetoDoContato,
 } from "./guard";
 import { ProspectingError } from "./provider";
-import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
+import { ehOperante, OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { marcaDaSaida } from "@/lib/branding/saida";
 import {
@@ -549,7 +549,7 @@ export async function validarEnvioItemFilaB2B(
 
   if (
     !organizacao.data ||
-    organizacao.data.status !== "active" ||
+    !ehOperante(organizacao.data.status) ||
     organizacao.data.suspended_at !== null ||
     organizacao.data.redacted_at !== null
   ) {
