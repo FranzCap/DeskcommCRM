@@ -3536,6 +3536,7 @@
   "Os dados chegaram, mas o lead não pôde ser criado — confira se o funil e a etapa da fonte ainda existem.": "The data arrived, but the lead couldn't be created — check that the source's pipeline and stage still exist.",
   "Os dados chegaram, mas a régua de campos obrigatórios recusou o negócio: a etapa do funil exige um campo que o formulário não trouxe.": "The data arrived, but the required-fields rule rejected the deal: the pipeline stage requires a field the form didn't send.",
   "Os dados chegaram, mas a criação do negócio falhou por outro motivo — não é nem o funil nem a etapa da fonte.": "The data arrived, but creating the deal failed for another reason — it's not the source's pipeline or stage.",
+  "O evento trazia um tenant diferente do tenant da fila desta fonte (ou nenhum tenant). Nada foi criado: o lead pertence a outro tenant e precisa entrar pela fonte dele.": "The event carried a different tenant than this source's queue tenant (or no tenant). Nothing was created: the lead belongs to another tenant and must come in through its own source.",
   "Virou lead": "Became a lead",
   "Reenvio": "Resend",
   "Não entrou": "Didn't enter",

@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
 import { validarEnvioItemFilaB2B, type ReservedQueueItem } from "./fila-b2b-store";
+import { ProspectingError } from "./provider";
 
 function makeItem(overrides: Partial<ReservedQueueItem> = {}): ReservedQueueItem {
   return {
@@ -26,6 +29,8 @@ function makeMockDb(opts: {
   contact?: Record<string, unknown> | null;
   conversation?: Record<string, unknown> | null;
   orgStatus?: string;
+  /** Linha de `webhook_sources` da campanha (`null` = nenhuma fonte aponta para ela). */
+  fonteFila?: Record<string, unknown> | null;
 } = {}) {
   const {
     campaignStatus = "running",
@@ -46,6 +51,7 @@ function makeMockDb(opts: {
       bot_silenced_until: null,
     },
     orgStatus = "active",
+    fonteFila = null,
   } = opts;
 
   return {
@@ -61,6 +67,7 @@ function makeMockDb(opts: {
           if (table === "organizations") {
             return { data: { id: "org-1", status: orgStatus, suspended_at: null, redacted_at: null }, error: null };
           }
+          if (table === "webhook_sources") return { data: fonteFila, error: null };
           return { data: null, error: null };
         },
         then: (resolve: (v: unknown) => void) => {
@@ -109,5 +116,49 @@ describe("validarEnvioItemFilaB2B", () => {
       },
     });
     await expect(validarEnvioItemFilaB2B(blockedDb, makeItem())).rejects.toThrow();
+  });
+});
+
+describe("validarEnvioItemFilaB2B — filtro de tenant (blindagem Passo 4)", () => {
+  it("aprova item quando o tenant dele é o tenant da campanha", async () => {
+    const db = makeMockDb({ fonteFila: { fila_b2b_tenant_id: 2 } });
+    await expect(validarEnvioItemFilaB2B(db, makeItem({ tenant_id: 2 }))).resolves.toBeUndefined();
+  });
+
+  it("falha com tenant_divergente quando o tenant do item diverge do tenant da campanha", async () => {
+    const db = makeMockDb({ fonteFila: { fila_b2b_tenant_id: 2 } });
+    let erro: unknown;
+    try {
+      await validarEnvioItemFilaB2B(db, makeItem({ tenant_id: 87 }));
+    } catch (e) {
+      erro = e;
+    }
+    expect(erro).toBeInstanceOf(ProspectingError);
+    expect((erro as ProspectingError).message).toBe("tenant_divergente");
+    expect((erro as ProspectingError).status).toBe(409);
+    // Escopo CANDIDATO: um item alheio marca o ITEM, não pausa a campanha
+    // inteira — o tick só pausa para escopo `campanha`.
+    expect((erro as ProspectingError).escopo).toBe("candidato");
+  });
+
+  it("não barra quando nenhuma fonte de fila aponta para a campanha", async () => {
+    const db = makeMockDb({ fonteFila: null });
+    await expect(validarEnvioItemFilaB2B(db, makeItem({ tenant_id: 87 }))).resolves.toBeUndefined();
+  });
+
+  it("não barra quando a fonte da campanha não tem tenant de fila", async () => {
+    const db = makeMockDb({ fonteFila: { fila_b2b_tenant_id: null } });
+    await expect(validarEnvioItemFilaB2B(db, makeItem({ tenant_id: 87 }))).resolves.toBeUndefined();
+  });
+
+  it("casa tenant numérico com tenant em string: a comparação normaliza", async () => {
+    const db = makeMockDb({ fonteFila: { fila_b2b_tenant_id: "2" } });
+    await expect(validarEnvioItemFilaB2B(db, makeItem({ tenant_id: 2 }))).resolves.toBeUndefined();
+  });
+
+  it("sabotagem: o filtro existe no store e falha o item sem pausar a campanha", () => {
+    const store = fs.readFileSync(path.join(process.cwd(), "lib/prospecting/fila-b2b-store.ts"), "utf8");
+    expect(store).toContain('new ProspectingError("tenant_divergente", 409, "candidato")');
+    expect(store).toContain('.eq("fila_b2b_campaign_id", item.campaign_id)');
   });
 });

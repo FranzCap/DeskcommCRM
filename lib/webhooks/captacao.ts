@@ -51,7 +51,11 @@ export type MotivoDaRecusa =
   /** Formulário da Meta: a busca das respostas falhou (token, permissão, tempo). */
   | "lead_ads_busca_falhou"
   /** Formulário da Meta: a fonte dona da página está pausada. */
-  | "lead_ads_fonte_pausada";
+  | "lead_ads_fonte_pausada"
+  /** Blindagem Passo 2: o `tenant_id` do evento diverge do tenant da fila
+   * desta fonte (ou está ausente). O evento foi recusado na porta e nenhum
+   * lead foi criado — o dado não é deste tenant. */
+  | "tenant_divergente";
 
 /** O que a tela mostra para cada motivo, em português de gente. */
 export const MOTIVO_DA_RECUSA_LABEL: Record<MotivoDaRecusa, string> = {
@@ -75,6 +79,8 @@ export const MOTIVO_DA_RECUSA_LABEL: Record<MotivoDaRecusa, string> = {
     "A busca das respostas na Meta não deu certo: o token pode ter vencido, estar sem permissão de leads, ou a Meta não respondeu. Confira o token da página nesta fonte.",
   lead_ads_fonte_pausada:
     "A Meta avisou um lead da página desta fonte, mas a fonte está pausada. Reative-a para os próximos entrarem.",
+  tenant_divergente:
+    "O evento trazia um tenant diferente do tenant da fila desta fonte (ou nenhum tenant). Nada foi criado: o lead pertence a outro tenant e precisa entrar pela fonte dele.",
 };
 
 /**

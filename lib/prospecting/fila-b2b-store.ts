@@ -127,6 +127,35 @@ export async function enfileirarItemFilaB2B(
     }
 
     const initialStatus = legalBasis.revoked_at ? "blocked_lgpd" : "pending";
+
+    // DEDUPE POR (org, lead, campanha) — lição do I9 duplicado: a chave de
+    // idempotência mudou de formato entre a entrega original (`fralib-real-…`)
+    // e o reenvio (`2:site_gerado:…`), e o `ON CONFLICT (idempotency_key)` não
+    // viu que era o mesmo lead na mesma campanha. Um item ainda ATIVO
+    // (pending/reserved — vai ser enviado) para o mesmo lead+campaign barra
+    // o segundo enqueue, qualquer que seja o formato da chave. `failed` e
+    // `sent` NÃO barram: um item falho pode ser reenfileirado depois do
+    // conserto, e um enviado pode ganhar outra abordagem (finalidade
+    // diferente) — esses seguem dedupando só pela chave.
+    if (input.campaignId) {
+      const ativo = await client.query<{ id: string }>(
+        `SELECT id FROM public.prospecting_queue_items
+           WHERE organization_id = $1 AND lead_id = $2 AND campaign_id = $3
+             AND status IN ('pending', 'reserved')
+           LIMIT 1`,
+        [input.organizationId, input.leadId, input.campaignId],
+      );
+      if (ativo.rows.length > 0) {
+        await client.query("COMMIT");
+        return {
+          created: false,
+          queueItemId: null,
+          legalBasisId: legalBasis.id,
+          reason: "duplicate_lead_campaign_active",
+        };
+      }
+    }
+
     const itemRes = await client.query<{ id: string }>(
       `INSERT INTO public.prospecting_queue_items (
          organization_id, tenant_id, lead_id, origin, priority, status,
@@ -507,7 +536,7 @@ export async function validarEnvioItemFilaB2B(
     throw new ProspectingError("dados_de_envio_incompletos", 409);
   }
 
-  const [campaign, contact, conversation, organizacao] = await Promise.all([
+  const [campaign, contact, conversation, organizacao, fonteFila] = await Promise.all([
     db
       .from("prospecting_campaigns")
       .select("status")
@@ -532,6 +561,13 @@ export async function validarEnvioItemFilaB2B(
       .select("id,status,suspended_at,redacted_at")
       .eq("id", item.organization_id)
       .maybeSingle(),
+    // A fonte de fila que aponta para esta campanha — é ela que diz de quem
+    // a campanha é (`fila_b2b_campaign_id` → `fila_b2b_tenant_id`).
+    db
+      .from("webhook_sources")
+      .select("fila_b2b_tenant_id")
+      .eq("fila_b2b_campaign_id", item.campaign_id)
+      .maybeSingle(),
   ]);
 
   if (
@@ -554,6 +590,28 @@ export async function validarEnvioItemFilaB2B(
     organizacao.data.redacted_at !== null
   ) {
     throw new ProspectingError("organizacao_nao_operante", 409);
+  }
+
+  // FILTRO DE TENANT (blindagem Passo 4 — segunda rede, no envio): o item
+  // só sai se o tenant dele for o tenant da campanha. Se a fonte de fila
+  // não existe, não aponta para esta campanha ou não tem tenant de fila,
+  // não há vínculo para conferir e o item segue — a trava da porta (Passo 2)
+  // já recusou o que não tinha destino certo. Se a leitura da fonte falhar,
+  // o filtro também não barra: a segunda rede não pode parar a fila por
+  // erro de leitura; o que ela garante é que um item ALHEIO com vínculo
+  // conhecido nunca seja enviado.
+  //
+  // Divergente → o item FALHA com `tenant_divergente` e NUNCA é enviado. O
+  // escopo é `candidato`: um item alheio marca o ITEM, não pausa a campanha
+  // inteira (o tick só pausa para escopo `campanha`).
+  const tenantDaCampanha =
+    fonteFila && !fonteFila.error ? (fonteFila.data?.fila_b2b_tenant_id ?? null) : null;
+  if (
+    tenantDaCampanha !== null &&
+    tenantDaCampanha !== undefined &&
+    Number(tenantDaCampanha) !== item.tenant_id
+  ) {
+    throw new ProspectingError("tenant_divergente", 409, "candidato");
   }
 
   const conv = conversation.data;

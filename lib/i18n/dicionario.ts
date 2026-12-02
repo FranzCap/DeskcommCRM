@@ -8123,6 +8123,9 @@ export const DICIONARIO: Traducoes = {
   "Os dados chegaram, mas a criação do negócio falhou por outro motivo — não é nem o funil nem a etapa da fonte.": {
     es: "Los datos llegaron, pero la creación del negocio falló por otro motivo: no es el embudo ni la etapa de la fuente.",
   },
+  "O evento trazia um tenant diferente do tenant da fila desta fonte (ou nenhum tenant). Nada foi criado: o lead pertence a outro tenant e precisa entrar pela fonte dele.": {
+    es: "El evento traía un tenant distinto del tenant de la cola de esta fuente (o ningún tenant). No se creó nada: el lead pertenece a otro tenant y debe entrar por su fuente.",
+  },
   "Virou lead": { es: "Se convirtió en lead" },
   Reenvio: { es: "Reenvío" },
   "Não entrou": { es: "No entró" },
