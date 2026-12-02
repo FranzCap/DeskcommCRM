@@ -172,7 +172,7 @@ SCHEDULER_IMAGE=${NS}/deskcomm-scheduler:0.8.0
 SCHEDULER_PULL_POLICY=missing
 VOICE_AGENT_IMAGE=${NS}/deskcomm-voice-agent:0.8.0
 VOICE_AGENT_PULL_POLICY=missing
-WAHA_IMAGE=devlikeapro/waha:latest-2026.7.2
+WAHA_IMAGE=devlikeapro/waha:latest-2026.11.1
 SUPABASE_DB_URL=postgresql://x/y
 NEXT_PUBLIC_APP_URL=https://crm.exemplo.com.br
 INTERNAL_SECRET=segredo
@@ -251,7 +251,7 @@ cat > "$AG/.env" <<ENV
 APP_IMAGE=${NS}/deskcommcrm:0.9.0
 WORKER_IMAGE=${NS}/deskcomm-worker:0.9.0
 SCHEDULER_IMAGE=${NS}/deskcomm-scheduler:0.9.0
-WAHA_IMAGE=devlikeapro/waha:latest-2026.7.2
+WAHA_IMAGE=devlikeapro/waha:latest-2026.11.1
 SUPABASE_DB_URL=postgresql://x/y
 NEXT_PUBLIC_APP_URL=https://crm.exemplo.com.br
 INTERNAL_SECRET=segredo

@@ -153,7 +153,7 @@ export PATH="$WORK/bin:$PATH"
 # clone ainda não tem `.env` nenhum — que é como o install.sh chega ao
 # `source _common.sh` na prática.
 montar_instalacao() {  # montar_instalacao <raiz> <0|1 sem .env> [WAHA_IMAGE]
-  local raiz="$1" sem_env="${2:-0}" waha="${3:-devlikeapro/waha:latest-2026.7.2}" proj="$1/deskcommcrm"
+  local raiz="$1" sem_env="${2:-0}" waha="${3:-devlikeapro/waha:latest-2026.11.1}" proj="$1/deskcommcrm"
   mkdir -p "$proj"
   cp -RL "$REPO_ROOT/hostgator-setup-kit" "$proj/"
   mkdir -p "$proj/supabase"
@@ -322,10 +322,10 @@ rodar_update "$R3C" aarch64 0 "$OUT3C"; RC3C="$RC"
 ENV3C="$R3C/deskcommcrm/.env"
 check "em ARM64 com WAHA amd64 o update.sh sai com 0 (rc=$RC3C)" test "$RC3C" -eq 0
 check "o .env passa a ter o WAHA NOWEB ARM64" \
-  grep -q '^WAHA_IMAGE=devlikeapro/waha:noweb-arm-2026.7.2$' "$ENV3C"
+  grep -q '^WAHA_IMAGE=devlikeapro/waha:noweb-arm-2026.11.1$' "$ENV3C"
 check "e só uma linha de WAHA_IMAGE" test "$(grep -c '^WAHA_IMAGE=' "$ENV3C")" -eq 1
 check "o pull já sai com o WAHA ARM64 no ambiente (o ambiente vence o .env)" \
-  grep -q '^ambiente WAHA_IMAGE=devlikeapro/waha:noweb-arm-2026.7.2$' "$DOCKER_LOG"
+  grep -q '^ambiente WAHA_IMAGE=devlikeapro/waha:noweb-arm-2026.11.1$' "$DOCKER_LOG"
 check "a troca é anunciada numa linha" grep -q 'WAHA trocado para a variante oficial ARM64' "$OUT3C"
 
 R3D="$WORK/caso3d"; mkdir -p "$R3D"
@@ -336,7 +336,7 @@ check "em ARM64 um WAHA escolhido pelo operador fica intacto (rc=$RC3D)" \
   grep -q '^WAHA_IMAGE=devlikeapro/waha-plus:2026.7.2$' "$R3D/deskcommcrm/.env"
 
 check "em x86_64 o WAHA amd64 não muda" \
-  grep -q '^WAHA_IMAGE=devlikeapro/waha:latest-2026.7.2$' "$R3/deskcommcrm/.env"
+  grep -q '^WAHA_IMAGE=devlikeapro/waha:latest-2026.11.1$' "$R3/deskcommcrm/.env"
 
 # ─────────────────────────────────────────────────────────────────────────────
 echo

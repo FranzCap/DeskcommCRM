@@ -1780,9 +1780,12 @@ jobs:
           # Tag PINADA, e a MESMA do `docker-compose.prod.yml`: este job existe
           # para provar o que o self-hoster recebe, e `:latest` deixou de ser
           # isso em 01/09/2026 (o digest do `latest` virou 2026.8.2 enquanto o
-          # pin segue em 2026.7.2). Medido no run 35095923107: com `:latest` o
-          # contêiner NÃO sobe.
-          WAHA_IMAGE: devlikeapro/waha:latest-2026.7.2
+          # pin seguia em 2026.7.2). Medido no run 35095923107: com `:latest` o
+          # contêiner NÃO sobe. Bump 2026-12-02: a 2026.7.2 parou de gerar QR
+          # (sessão presa em STARTING; parte 4 vermelha desde 01/dez sem
+          # mudança de código); a 2026.11.1 sobe o proto NOWEB para
+          # 2.3000.1056179073.
+          WAHA_IMAGE: devlikeapro/waha:latest-2026.11.1
           REDIS_IMAGE: redis:7-alpine
           # O MESMO digest do compose: `:latest` é tag móvel. Medido em
           # 2026-09-16 com `docker buildx imagetools inspect`: o `:latest` de
