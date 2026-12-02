@@ -296,6 +296,16 @@ export async function sendNextCandidate(
     )
   ).rows[0];
   if (!queued) {
+    // A FILA B2B UNIFICADA ainda tem item pendente desta campanha: ela NÃO
+    // terminou. O consumo da fila roda no mesmo tick, depois deste laço, e a
+    // validação do envio exige a campanha `running` — completar aqui faria o
+    // item falhar com `campanha_pausada_ou_dados_indisponiveis`. Sem item
+    // pendente, a campanha terminou de verdade e completa como antes.
+    const { rows: fila } = await db.query<{ tem_pendente: boolean }>(
+      "select exists(select 1 from public.prospecting_queue_items where organization_id=$1 and campaign_id=$2 and status='pending') as tem_pendente",
+      [c.organization_id, c.id],
+    );
+    if (fila[0]?.tem_pendente) return;
     await db.query(
       "update prospecting_campaigns set status='completed',updated_at=now() where organization_id=$1 and id=$2 and status='running'",
       [c.organization_id, c.id],
