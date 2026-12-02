@@ -398,7 +398,7 @@ escrever_env() {  # escrever_env [janela]
     printf 'APP_IMAGE=%s/deskcommcrm:0.8.0\n' "$NS"
     printf 'WORKER_IMAGE=%s/deskcomm-worker:0.8.0\n' "$NS"
     printf 'SCHEDULER_IMAGE=%s/deskcomm-scheduler:0.8.0\n' "$NS"
-    printf 'WAHA_IMAGE=devlikeapro/waha:latest-2026.7.2\n'
+    printf 'WAHA_IMAGE=devlikeapro/waha:latest-2026.11.1\n'
     printf 'SUPABASE_DB_URL=postgresql://x/y\n'
     printf 'NEXT_PUBLIC_APP_URL=https://crm.exemplo.com.br\n'
     printf 'INTERNAL_SECRET=segredo\n'

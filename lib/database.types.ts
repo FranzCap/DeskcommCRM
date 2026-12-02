@@ -14925,6 +14925,10 @@ export type Database = {
       };
       webhook_sources: {
         Row: {
+          fila_b2b_agent_id: string | null
+          fila_b2b_campaign_id: string | null
+          fila_b2b_channel_session_id: string | null
+          fila_b2b_tenant_id: number | null
           authorize_ai_on_capture: boolean;
           created_at: string;
           created_by_user_id: string | null;
@@ -14949,6 +14953,10 @@ export type Database = {
         };
         ComputedFields: never;
         Insert: {
+          fila_b2b_agent_id?: string | null
+          fila_b2b_campaign_id?: string | null
+          fila_b2b_channel_session_id?: string | null
+          fila_b2b_tenant_id?: number | null
           authorize_ai_on_capture?: boolean;
           created_at?: string;
           created_by_user_id?: string | null;
@@ -14972,6 +14980,10 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          fila_b2b_agent_id?: string | null
+          fila_b2b_campaign_id?: string | null
+          fila_b2b_channel_session_id?: string | null
+          fila_b2b_tenant_id?: number | null
           authorize_ai_on_capture?: boolean;
           created_at?: string;
           created_by_user_id?: string | null;

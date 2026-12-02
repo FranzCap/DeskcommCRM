@@ -18,7 +18,7 @@ manifesto_tem_plataforma() {
 ok() { local name="$1"; shift; "$@" >"$TMP/out" 2>&1 || { echo "✗ $name: $(<"$TMP/out")"; exit 1; }; echo "✓ $name"; }
 reject() { local name="$1"; shift; if "$@" >"$TMP/out" 2>&1; then echo "✗ $name aceito"; exit 1; fi; echo "✓ $name"; }
 
-WAHA_IMAGE=devlikeapro/waha:latest-2026.7.2
+WAHA_IMAGE=devlikeapro/waha:latest-2026.11.1
 ok 'release completa em AMD64' preflight_plataforma_atualizacao v1.66.1 linux/amd64
 grep -q 'deskcomm-voice-agent:1.66.1 linux/amd64' "$TMP/probes"
 TEST_MISSING=deskcomm-voice-agent
@@ -36,7 +36,7 @@ ok 'WAHA Plus customizada compatível passa' preflight_plataforma_atualizacao v1
 grep -q 'registry.exemplo/waha-plus:custom linux/arm64' "$TMP/probes"
 WAHA_IMAGE=devlikeapro/waha:latest-2026.7.2
 ok 'WAHA padrão antiga migra só na sonda ARM64' preflight_plataforma_atualizacao v1.66.1 linux/arm64
-grep -q 'devlikeapro/waha:noweb-arm-2026.7.2 linux/arm64' "$TMP/probes"
+grep -q 'devlikeapro/waha:noweb-arm-2026.11.1 linux/arm64' "$TMP/probes"
 test "$WAHA_IMAGE" = devlikeapro/waha:latest-2026.7.2
 reject 'canal móvel não é update versionado' preflight_plataforma_atualizacao stable linux/arm64
 

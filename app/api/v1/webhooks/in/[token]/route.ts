@@ -16,6 +16,8 @@ import { audit } from "@/lib/audit";
 import { checkRateLimit } from "@/lib/ai/dispatcher/rate-limit";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
+import { enfileirarItemFilaB2B } from "@/lib/prospecting/fila-b2b-store";
 import { createLeadHandler, moveLeadHandler, updateLeadHandler } from "@/app/api/v1/leads/_handler";
 import type { HandlerCtx } from "@/lib/api/handlers/types";
 import { emitLeadActivity } from "@/lib/leads/activity-emitter";
@@ -181,7 +183,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
   const admin = createAdminClient();
   const { data: source, error: srcErr } = await admin
     .from("webhook_sources")
-    .select("id, name, organization_id, secret_encrypted, default_pipeline_id, default_stage_id, field_map, form_fields, redirect_to, is_active, authorize_ai_on_capture, update_existing_lead_on_capture, reuse_open_lead_on_capture")
+    .select("id, name, organization_id, secret_encrypted, default_pipeline_id, default_stage_id, field_map, form_fields, redirect_to, is_active, authorize_ai_on_capture, update_existing_lead_on_capture, reuse_open_lead_on_capture, fila_b2b_tenant_id, fila_b2b_campaign_id, fila_b2b_channel_session_id, fila_b2b_agent_id")
     .eq("path_token", token)
     .maybeSingle();
   if (srcErr) return fail("internal_error", srcErr.message, 500, { requestId });
@@ -343,6 +345,79 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       return comIdDaRequisicao(NextResponse.redirect(source.redirect_to as string, 303), requestId);
     }
     return ok({ lead_id: leadId }, { requestId });
+  };
+
+  const enfileirarSeSiteReady = async (leadId: string, leadContactId: string | null): Promise<void> => {
+    const rawSiteUrl = typeof payload.site_url === "string" ? payload.site_url.trim() : "";
+    if (!rawSiteUrl) return;
+    let siteUrlValida: string | null = null;
+    try {
+      const parsed = new URL(rawSiteUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        siteUrlValida = parsed.toString();
+      }
+    } catch {
+      return;
+    }
+    if (!siteUrlValida) return;
+
+    const tenantId = typeof source.fila_b2b_tenant_id === "number" ? source.fila_b2b_tenant_id : null;
+    const campaignId = typeof source.fila_b2b_campaign_id === "string" ? source.fila_b2b_campaign_id : null;
+    const channelSessionId =
+      typeof source.fila_b2b_channel_session_id === "string" ? source.fila_b2b_channel_session_id : null;
+    const agentId = typeof source.fila_b2b_agent_id === "string" ? source.fila_b2b_agent_id : null;
+
+    if (!tenantId || !campaignId || !channelSessionId || !leadContactId) return;
+
+    try {
+      const { data: convExistente } = await admin
+        .from("conversations")
+        .select("id")
+        .eq("organization_id", source.organization_id)
+        .eq("contact_id", leadContactId)
+        .eq("channel_session_id", channelSessionId)
+        .limit(1)
+        .maybeSingle();
+
+      let conversationId = convExistente?.id ?? null;
+      if (!conversationId) {
+        const { data: convNova } = await admin
+          .from("conversations")
+          .insert({
+            organization_id: source.organization_id,
+            contact_id: leadContactId,
+            channel_session_id: channelSessionId,
+            status: "open",
+          })
+          .select("id")
+          .single();
+        conversationId = convNova?.id ?? null;
+      }
+
+      if (!conversationId) return;
+
+      await enfileirarItemFilaB2B(getRequestPool(), {
+        organizationId: source.organization_id,
+        tenantId,
+        leadId,
+        origin: "site_gerado",
+        reference: externalId ?? `fralib_lead_${leadId}`,
+        requestId,
+        campaignId,
+        channelSessionId,
+        agentId,
+        contactId: leadContactId,
+        conversationId,
+        siteUrl: siteUrlValida,
+      });
+    } catch (err) {
+      logger.warn("[webhook.in] falha ao enfileirar site_ready na Fila B2B", {
+        organization_id: source.organization_id,
+        lead_id: leadId,
+        request_id: requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   /**
@@ -724,6 +799,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
         contactId: contactIdDoEnvio ?? lead.contactId,
         outcome: "duplicado",
       });
+      await enfileirarSeSiteReady(lead.id, lead.contactId ?? contactId ?? null);
       return respondWithLead(lead.id);
     };
 
@@ -829,6 +905,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       contactId: contactIdDoEnvio ?? lead.contactId,
       outcome: "atualizado",
     });
+    await enfileirarSeSiteReady(lead.id, lead.contactId ?? contactId ?? null);
     return respondWithLead(lead.id);
   };
 
@@ -1337,6 +1414,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       contactId: contactId ?? cardAberto.contact_id,
       outcome: "atualizado",
     });
+    await enfileirarSeSiteReady(cardAberto.id, contactId ?? null);
     return respondWithLead(cardAberto.id);
   }
 
@@ -1543,5 +1621,6 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       : undefined,
   );
 
+  await enfileirarSeSiteReady(String(lead.id), contactId ?? null);
   return respondWithLead(String(lead.id));
 }
