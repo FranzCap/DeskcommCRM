@@ -8,7 +8,6 @@ import {
   garantirMinutoESegundoDiferentes,
   gerarIdempotencyKey,
   janelaEnvioAbertaSaoPaulo,
-  podeIngerirSuperadminPendente,
   redigirTelefoneParaLog,
   sortearIntervaloMensagemSegundos,
   sortearPausaLoteSegundos,
@@ -56,29 +55,21 @@ vi.mock("@/lib/agent-engine/db/request-pool", () => ({
 import { POST } from "@/app/api/v1/prospecting/queue/ingest/route";
 
 describe("Fila B2B unificada — regras de negócio, cadência, LGPD e sabotagem", () => {
-  it("prioriza site_gerado (10) > hunter_b2b (5) > superadmin_pendente (4)", () => {
+  it("prioriza site_gerado (10) > hunter_b2b (5) — só existem 2 origens", () => {
+    expect(Object.keys(PRIORIDADE_POR_ORIGEM).sort()).toEqual(["hunter_b2b", "site_gerado"]);
     expect(PRIORIDADE_POR_ORIGEM.site_gerado).toBe(10);
     expect(PRIORIDADE_POR_ORIGEM.hunter_b2b).toBe(5);
-    expect(PRIORIDADE_POR_ORIGEM.superadmin_pendente).toBe(4);
     expect(PRIORIDADE_POR_ORIGEM.site_gerado).toBeGreaterThan(PRIORIDADE_POR_ORIGEM.hunter_b2b);
-    expect(PRIORIDADE_POR_ORIGEM.hunter_b2b).toBeGreaterThan(PRIORIDADE_POR_ORIGEM.superadmin_pendente);
   });
 
   it("Tenant 2 aceita todas as origens; demais tenants aceitam somente site_gerado", () => {
     expect(validarOrigemParaTenant(2, "site_gerado")).toBe(true);
     expect(validarOrigemParaTenant(2, "hunter_b2b")).toBe(true);
-    expect(validarOrigemParaTenant(2, "superadmin_pendente")).toBe(true);
 
     for (const tenant of [1, 3, 77, 84, 87]) {
       expect(validarOrigemParaTenant(tenant, "site_gerado")).toBe(true);
       expect(validarOrigemParaTenant(tenant, "hunter_b2b")).toBe(false);
-      expect(validarOrigemParaTenant(tenant, "superadmin_pendente")).toBe(false);
     }
-  });
-
-  it("exclui superadmin_pendente quando pendente_wpp significa aguardando_resposta", () => {
-    expect(podeIngerirSuperadminPendente("aguardando_resposta")).toBe(false);
-    expect(podeIngerirSuperadminPendente("nao_contatado")).toBe(true);
   });
 
   it("gera idempotency_key determinística evitando duplicidade", () => {
@@ -416,7 +407,7 @@ describe("Rota de Ingestão POST /api/v1/prospecting/queue/ingest — integraç�
     expect(json.data.results[0].reason).toBe("idempotency_conflict_or_duplicate");
   });
 
-  it("6. Optout / Bloqueio LGPD: superadmin_pendente com aguardando_resposta é barrado antes do store", async () => {
+  it("6. Origem removida: superadmin_pendente é rejeitada na validação com 400 (não existe mais)", async () => {
     mockAutorizaCron.mockReturnValue(false);
     mockResolveAuthDual.mockResolvedValue({
       ok: true,
@@ -432,9 +423,8 @@ describe("Rota de Ingestão POST /api/v1/prospecting/queue/ingest — integraç�
           {
             organizationId: ORG_A,
             tenantId: 2,
-            leadId: "lead-pendente-aguardando",
+            leadId: "lead-pendente-removido",
             origin: "superadmin_pendente",
-            superadminPendenteSignificado: "aguardando_resposta",
             reference: "superadmin-1",
           },
         ],
@@ -442,10 +432,13 @@ describe("Rota de Ingestão POST /api/v1/prospecting/queue/ingest — integraç�
     });
 
     const res = await POST(req);
+    expect(res.status).toBe(400);
     const json = await res.json();
-    expect(json.data.created).toBe(0);
-    expect(json.data.skipped).toBe(1);
-    expect(json.data.results[0].reason).toBe("superadmin_pendente_aguardando_resposta");
+    expect(json.error.code).toBe("validation_error");
+    expect(mockEnfileirarItemFilaB2B).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ leadId: "lead-pendente-removido" }),
+    );
   });
 
   it("7. request_id, api_audit_log e metadados de auditoria são devidamente emitidos", async () => {

@@ -8,7 +8,6 @@ import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { enfileirarItemFilaB2B } from "@/lib/prospecting/fila-b2b-store";
-import { podeIngerirSuperadminPendente } from "@/lib/prospecting/fila-b2b-regras";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +15,7 @@ const ingestItemSchema = z.object({
   organizationId: z.string().uuid(),
   tenantId: z.number().int().positive(),
   leadId: z.string().min(1),
-  origin: z.enum(["site_gerado", "hunter_b2b", "superadmin_pendente"]),
+  origin: z.enum(["site_gerado", "hunter_b2b"]),
   reference: z.string().min(1),
   campaignId: z.string().uuid().nullable().optional(),
   channelSessionId: z.string().nullable().optional(),
@@ -24,7 +23,6 @@ const ingestItemSchema = z.object({
   contactId: z.string().nullable().optional(),
   conversationId: z.string().nullable().optional(),
   siteUrl: z.string().url().nullable().optional(),
-  superadminPendenteSignificado: z.enum(["nao_contatado", "aguardando_resposta"]).optional(),
 });
 
 const ingestBodySchema = z.object({
@@ -115,20 +113,6 @@ export async function POST(req: NextRequest) {
         origin: item.origin,
         created: false,
         reason: "organization_id_mismatch_with_auth",
-      });
-      continue;
-    }
-
-    if (
-      item.origin === "superadmin_pendente" &&
-      !podeIngerirSuperadminPendente(item.superadminPendenteSignificado ?? "aguardando_resposta")
-    ) {
-      skipped++;
-      results.push({
-        leadId: item.leadId,
-        origin: item.origin,
-        created: false,
-        reason: "superadmin_pendente_aguardando_resposta",
       });
       continue;
     }

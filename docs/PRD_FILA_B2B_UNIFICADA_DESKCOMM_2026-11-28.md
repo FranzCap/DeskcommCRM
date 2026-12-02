@@ -16,7 +16,7 @@ A fila deve ser consumida pelo cron oficial `/api/v1/cron/prospecting`, sem segu
 - A fila pertence ao banco atual do DeskcommCRM.
 - FraLib continua sendo fonte de leads/sites.
 - DeskcommCRM é dono da fila, da cadência, das mensagens e da auditoria.
-- Tenant 2 possui fila completa: `site_gerado` + `hunter_b2b` + `superadmin_pendente`.
+- Tenant 2 possui fila completa: `site_gerado` + `hunter_b2b`.
 - Demais tenants possuem fila simples: somente `site_gerado`.
 - Site gerado tem prioridade sobre Hunter B2B e SuperAdmin.
 - Base legal por legítimo interesse derivado da origem, sem consentimento prévio obrigatório.
@@ -89,7 +89,7 @@ Campos mínimos:
 - `organization_id uuid not null`
 - `tenant_id integer not null`
 - `lead_id text not null`
-- `origin text not null check (origin in ('site_gerado','hunter_b2b','superadmin_pendente'))`
+- `origin text not null check (origin in ('site_gerado','hunter_b2b'))`
 - `priority integer not null`
 - `status text not null`
 - `campaign_id uuid null`

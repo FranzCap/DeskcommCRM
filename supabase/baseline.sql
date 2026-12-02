@@ -93053,3 +93053,18 @@ UPDATE public.webhook_sources ws
    AND EXISTS (SELECT 1 FROM public.prospecting_campaigns c WHERE c.id = '46facf0b-a233-48c9-abb2-22aa3a685d46')
    AND EXISTS (SELECT 1 FROM public.channel_sessions cs WHERE cs.id = '60a87f28-0489-4af1-8ffb-cb962cb84bde')
    AND EXISTS (SELECT 1 FROM public.ai_agents a WHERE a.id = '22222222-2222-4222-2222-222222222222');
+
+-- ---------------------------------------------------------------------------
+-- 9517: Fila B2B com só 2 origens (remove superadmin_pendente dos CHECKs)
+-- ---------------------------------------------------------------------------
+ALTER TABLE public.prospecting_legal_bases
+  DROP CONSTRAINT IF EXISTS prospecting_legal_bases_origin_check;
+ALTER TABLE public.prospecting_legal_bases
+  ADD CONSTRAINT prospecting_legal_bases_origin_check
+    CHECK (origin IN ('site_gerado', 'hunter_b2b'));
+
+ALTER TABLE public.prospecting_queue_items
+  DROP CONSTRAINT IF EXISTS prospecting_queue_items_origin_check;
+ALTER TABLE public.prospecting_queue_items
+  ADD CONSTRAINT prospecting_queue_items_origin_check
+    CHECK (origin IN ('site_gerado', 'hunter_b2b'));

@@ -1,17 +1,16 @@
 /**
  * Regras puras da Fila B2B unificada de prospecção (PRD 2026-11-28).
  *
- * Centraliza prioridades, isolamento por tenant, semântica de superadmin_pendente,
+ * Centraliza prioridades, isolamento por tenant,
  * cadência anti-ban (lotes, jitter em segundos, janela America/Sao_Paulo) e
  * redação de PII para logs.
  */
 
-export type OrigemFilaB2B = "site_gerado" | "hunter_b2b" | "superadmin_pendente";
+export type OrigemFilaB2B = "site_gerado" | "hunter_b2b";
 
 export const PRIORIDADE_POR_ORIGEM: Record<OrigemFilaB2B, number> = {
   site_gerado: 10,
   hunter_b2b: 5,
-  superadmin_pendente: 4,
 };
 
 export interface ChannelKnobsJanela {
@@ -23,17 +22,6 @@ export interface ChannelKnobsJanela {
 export function validarOrigemParaTenant(tenantId: number, origin: OrigemFilaB2B): boolean {
   if (tenantId === 2) return true;
   return origin === "site_gerado";
-}
-
-/**
- * Na FraLib, `pendente_wpp` em `leads` significa "aguardando disparo/abordagem inicial",
- * mas em `superadmin_leads` pode significar "aguardando resposta do lead".
- * Só entra na fila de disparo ativo se explicitamente confirmado como `nao_contatado`.
- */
-export function podeIngerirSuperadminPendente(
-  significadoConfirmado: "nao_contatado" | "aguardando_resposta",
-): boolean {
-  return significadoConfirmado === "nao_contatado";
 }
 
 export function gerarIdempotencyKey(
