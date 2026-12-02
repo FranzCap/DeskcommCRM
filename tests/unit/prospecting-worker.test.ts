@@ -1546,3 +1546,32 @@ describe("confereWhatsapp — a régua da empresa, sem banco (#4871)", () => {
     expect(confereWhatsapp(true, null, A)).toBe(false);
   });
 });
+
+describe("sem candidato clássico, a Fila B2B segura a campanha", () => {
+  // Banco sem candidato `queued`: a busca por candidato volta vazia e a
+  // pergunta é só se a fila tem item pendente desta campanha.
+  function semCandidatoClassico(temPendenteNaFila: boolean) {
+    return {
+      query: vi.fn(async (sql: string, _params?: unknown[]) => {
+        if (sql.startsWith("select daily_message_limit")) return { rows: [{ daily_message_limit: 50 }] };
+        if (sql.includes("count(*) filter"))
+          return { rows: [{ campaign: 0, total: 0, retry_at: null, last_attempt: null }] };
+        if (sql.startsWith("select * from prospecting_candidates")) return { rows: [] };
+        if (sql.includes("prospecting_queue_items")) return { rows: [{ tem_pendente: temPendenteNaFila }] };
+        return { rows: [] };
+      }),
+    };
+  }
+
+  it("com item pending na fila: não completa — a campanha segue running para a fila drenar", async () => {
+    const db = semCandidatoClassico(true);
+    await sendNextCandidate({} as never, db as never, {} as never, campaign);
+    expect(db.query.mock.calls.some(([sql]) => sql.includes("status='completed'"))).toBe(false);
+  });
+
+  it("sem item pending na fila: completa como antes", async () => {
+    const db = semCandidatoClassico(false);
+    await sendNextCandidate({} as never, db as never, {} as never, campaign);
+    expect(db.query.mock.calls.some(([sql]) => sql.includes("status='completed'"))).toBe(true);
+  });
+});

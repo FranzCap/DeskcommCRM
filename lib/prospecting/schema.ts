@@ -127,11 +127,30 @@ export function etiquetasDoNicho(nicho: string): string[] {
   return problemaNasEtiquetas(nicho) === null ? normalizarTags(nicho.split(",")) : [];
 }
 
+/**
+ * UUID NO FORMATO QUE O POSTGRES ACEITA — e não só no RFC 4122 estrito.
+ *
+ * O Zod 4 apertou `z.string().uuid()`: exige versão no 3º grupo ([1-8]) e
+ * variante no 4º ([89ab]). O Postgres aceita qualquer hexadecimal 8-4-4-4-12
+ * como `uuid`, e o seed da Fila B2B (migration 9516) grava dois UUIDs-sentinela
+ * nesse formato frouxo — `agent_id 22222222-2222-4222-2222-222222222222` e
+ * `pipeline_id 56490001-0000-0000-0000-000000000001`. Com o `uuid()` estrito o
+ * tick quebra no `parse` da config e a campanha pausa sozinha, sem enviar nada.
+ *
+ * Escopo mínimo de propósito: só `agent_id` e `pipeline_id` usam este
+ * validador. Os demais UUIDs do config (`channel_session_id`, `stage_id`,
+ * `qualified_stage_id`) chegam do seed como UUIDs RFC 4122 válidos e mantêm o
+ * `uuid()` estrito — um valor fora do formato continua sendo recusado ali.
+ */
+export const uuidPostgresSchema = z
+  .string()
+  .regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/);
+
 export const campaignConfigSchema = z
   .object({
-    agent_id: z.string().uuid(),
+    agent_id: uuidPostgresSchema,
     channel_session_id: z.string().uuid(),
-    pipeline_id: z.string().uuid(),
+    pipeline_id: uuidPostgresSchema,
     stage_id: z.string().uuid(),
     qualified_stage_id: z.string().uuid(),
     instruction: z
