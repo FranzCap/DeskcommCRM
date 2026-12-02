@@ -329,8 +329,13 @@ jobs:
           set -euo pipefail
           # Pelo DIGEST: é exatamente o byte que este job empurrou, não uma tag que
           # outro run pode ter movido entretanto.
+          # O dono vem com maiúscula (FranzCap) e o Docker exige minúscula no
+          # nome do repositório — o metadata-action minúscula sozinho na hora de
+          # etiquetar, mas esta referência é montada à mão. Mesmo padrão do
+          # `promover-stable` neste arquivo.
+          dono=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
           bash scripts/verifica-build-id.sh \
-            "${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
+            "${{ env.REGISTRY }}/${dono}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
 
   juntar-manifestos:
     needs: [build-and-push]
