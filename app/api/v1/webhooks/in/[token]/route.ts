@@ -284,6 +284,55 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
     attempts: 0,
   });
 
+  // TRAVA DE TENANT (blindagem Passo 2): a fonte que TEM fila B2B configurada
+  // só aceita o tenant dela. Até aqui o `tenant_id` do payload nunca era
+  // olhado — o lote das 11:38 veio todo carimbado "2", inclusive leads de
+  // 77/78/84/87, e tudo caiu na org desta fonte. A trava recusa o evento NA
+  // PORTA (409, nenhum lead criado): quem enviou vê a falha e o evento fica
+  // pending lá, visível, em vez de virar lead na org errada. Fonte sem fila
+  // (`fila_b2b_tenant_id` nulo — ex. Meta Ads) não é afetada: ela não tem
+  // tenant de fila para conferir.
+  //
+  // `tenant_id` pode chegar como número (2) ou string ("2") — a comparação
+  // normaliza para string dos dois lados. Ausente também recusa: evento de
+  // fila sem tenant declarado não tem destino certo, e falha FECHADA é o
+  // combinado (nunca cair no tenant 2 por omissão).
+  const tenantDaFila = source.fila_b2b_tenant_id as number | null;
+  if (tenantDaFila !== null && tenantDaFila !== undefined) {
+    const tenantDoPayload = payload["tenant_id"];
+    const tenantDeclarado =
+      typeof tenantDoPayload === "number" || typeof tenantDoPayload === "string"
+        ? String(tenantDoPayload).trim()
+        : null;
+    if (tenantDeclarado === null || tenantDeclarado === "" || tenantDeclarado !== String(tenantDaFila)) {
+      logger.warn("[webhooks.in] tenant do payload diverge do tenant da fila — evento recusado na porta", {
+        organizationId: source.organization_id,
+        webhookSourceId: source.id,
+        requestId,
+        tenantDaFonte: tenantDaFila,
+        tenantDoPayload: tenantDeclarado,
+      });
+      await audit({
+        action: "webhook.inbound_tenant_divergente",
+        organizationId: source.organization_id,
+        resourceType: "webhook_source",
+        resourceId: source.id,
+        requestId,
+        metadata: { reason: "tenant_divergente" },
+      });
+      await registrarCaptacao(admin, {
+        ...fonteDaCaptacao,
+        ...origemDaCaptacao,
+        outcome: "recusado",
+        rejectReason: "tenant_divergente",
+        fields: { tenant_id_do_payload: tenantDeclarado, tenant_id_da_fonte: tenantDaFila },
+      });
+      return fail("tenant_divergente", "tenant_id do evento diverge do tenant da fila desta fonte", 409, {
+        requestId,
+      });
+    }
+  }
+
   // Respondi manda `{ form: {...}, respondent: { answers: {...} } }` — dois
   // níveis aninhados que o mapeador genérico descarta por desenho (ele só lê
   // chave de topo). Detecta a forma UMA vez aqui; `respondiMapped` alimenta

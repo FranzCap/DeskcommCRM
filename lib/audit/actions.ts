@@ -1791,6 +1791,10 @@ export const AUDIT_ACTIONS = [
   "channel.webchat_key_rotated",
   // Pausa do chat: emitida só quando o valor MUDA. Metadata leva o canal e o novo valor.
   "channel.webchat_paused",
+  // Trava de tenant na porta do webhook (blindagem Passo 2 / PR #10): o tenant
+  // do payload diverge do tenant da fila da fonte — evento recusado com 409,
+  // nenhum lead criado. Metadata leva só os dois tenant_ids.
+  "webhook.inbound_tenant_divergente",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

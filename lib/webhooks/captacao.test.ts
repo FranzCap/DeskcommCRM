@@ -54,6 +54,7 @@ describe("motivoDaRecusaDaCriacao (#2297, caminho 4)", () => {
         "lead_ads_sem_respostas",
         "recusa_da_regra",
         "sem_campo_mapeavel",
+        "tenant_divergente",
       ].sort(),
     );
     for (const motivo of Object.keys(MOTIVO_DA_RECUSA_LABEL) as MotivoDaRecusa[]) {

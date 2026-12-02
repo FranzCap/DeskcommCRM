@@ -132,6 +132,13 @@ export const ApiErrorCodes = {
   // `active_org` (#2335). O header `X-Org-Da-Aba` só serve para RECUSAR: a org
   // efetiva continua sendo a do cookie (`lib/auth/require-role.ts`).
   org_divergente: "org_divergente",
+  // POST /api/v1/webhooks/in/[token] (blindagem Passo 2): o `tenant_id` do
+  // evento diverge do `fila_b2b_tenant_id` da fonte — ou está ausente num
+  // evento de fila. A recusa é NA PORTA (409, nenhum lead criado): o evento
+  // fica pending do lado de quem enviou, visível, em vez de virar lead na
+  // org errada. Irmão do `org_divergente` acima: mesma classe (o dado não é
+  // deste tenant), outra porta.
+  tenant_divergente: "tenant_divergente",
   // POST /admin/tenants/[id]/reactivate sobre suspensão por falta de pagamento:
   // a saída é "Dar prazo" ou "Tornar isenta", nunca o "Reativar" genérico.
   suspensao_de_cobranca: "suspensao_de_cobranca",
