@@ -183,7 +183,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
   const admin = createAdminClient();
   const { data: source, error: srcErr } = await admin
     .from("webhook_sources")
-    .select("id, name, organization_id, secret_encrypted, default_pipeline_id, default_stage_id, field_map, form_fields, redirect_to, is_active, authorize_ai_on_capture, update_existing_lead_on_capture, reuse_open_lead_on_capture")
+    .select("id, name, organization_id, secret_encrypted, default_pipeline_id, default_stage_id, field_map, form_fields, redirect_to, is_active, authorize_ai_on_capture, update_existing_lead_on_capture, reuse_open_lead_on_capture, fila_b2b_tenant_id, fila_b2b_campaign_id, fila_b2b_channel_session_id, fila_b2b_agent_id")
     .eq("path_token", token)
     .maybeSingle();
   if (srcErr) return fail("internal_error", srcErr.message, 500, { requestId });
@@ -370,7 +370,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
     if (!tenantId || !campaignId || !channelSessionId || !leadContactId) return;
 
     try {
-      const { data: convExistente } = await supabase
+      const { data: convExistente } = await admin
         .from("conversations")
         .select("id")
         .eq("organization_id", source.organization_id)
@@ -381,7 +381,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
 
       let conversationId = convExistente?.id ?? null;
       if (!conversationId) {
-        const { data: convNova } = await supabase
+        const { data: convNova } = await admin
           .from("conversations")
           .insert({
             organization_id: source.organization_id,
