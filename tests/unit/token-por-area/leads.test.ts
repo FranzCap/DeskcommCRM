@@ -262,8 +262,9 @@ const ATTACHMENTS: Linha[] = [
   { id: ANEXO_A, organization_id: ORG_A, lead_id: LEAD_A, field_key: "contrato", file_name: "c.pdf", storage_path: `${ORG_A}/leads/${LEAD_A}/contrato/${ANEXO_A}.pdf`, file_size: 1234, mime_type: "application/pdf", created_at: "2026-11-01T10:00:00.000Z" },
   { id: "b5555555-5555-4555-8555-bbbbbbbbbbbb", organization_id: ORG_B, lead_id: LEAD_B, field_key: "contrato", file_name: "s.pdf", storage_path: `${ORG_B}/leads/${LEAD_B}/contrato/b5555555-5555-4555-8555-bbbbbbbbbbbb.pdf`, file_size: 1234, mime_type: "application/pdf", created_at: "2026-11-01T10:00:00.000Z" },
 ];
+const EXPIRA_NO_FUTURO = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 const PROPOSALS: Linha[] = [
-  { id: PROPOSTA_A, lead_id: LEAD_A, campo: "nome", valor_proposto: "Novo Nome", status: "pending", expires_at: "2026-12-01T10:00:00.000Z", attachment_id: null, organization_id: ORG_A, decided_at: null, decided_by_user_id: null, motivo_recusa: null, valor_anterior: "Nome Antigo" },
+  { id: PROPOSTA_A, lead_id: LEAD_A, campo: "nome", valor_proposto: "Novo Nome", status: "pending", expires_at: EXPIRA_NO_FUTURO, attachment_id: null, organization_id: ORG_A, decided_at: null, decided_by_user_id: null, motivo_recusa: null, valor_anterior: "Nome Antigo" },
 ];
 const LINKS: Linha[] = [
   { id: LINK_A, organization_id: ORG_A, lead_id: LEAD_A, target_id: CONTATO_A, target_kind: "contact", link_kind: "related", metadata: {}, created_at: "2026-11-01T10:00:00.000Z" },
@@ -272,7 +273,7 @@ const ACTIVITIES: Linha[] = [
   { id: "a8888888-8888-4888-8888-aaaaaaaaaaaa", organization_id: ORG_A, lead_id: LEAD_A, contact_id: CONTATO_A, type: "stage_changed", source_module: "crm", source_id: LEAD_A, actor: { type: "user", id: PESSOA_DA_SESSAO }, reason: "mudou de etapa", payload: {}, performed_at: "2026-11-01T10:00:00.000Z" },
 ];
 const REACTIVATIONS: Linha[] = [
-  { id: "a9999999-9999-4999-8999-aaaaaaaaaaaa", organization_id: ORG_A, lead_id: LEAD_A, expires_at: "2026-12-01T10:00:00.000Z", status: "pending", created_at: "2026-11-01T10:00:00.000Z", decided_at: null, decided_by_user_id: null },
+  { id: "a9999999-9999-4999-8999-aaaaaaaaaaaa", organization_id: ORG_A, lead_id: LEAD_A, expires_at: EXPIRA_NO_FUTURO, status: "pending", created_at: "2026-11-01T10:00:00.000Z", decided_at: null, decided_by_user_id: null },
 ];
 const EVENTS: Linha[] = [
   { id: "a0000000-0000-4000-8000-aaaaaaaaaaaa", organization_id: ORG_A, event_type: "lead.won", entity_id: LEAD_A, entity_kind: "lead", payload: {}, created_at: "2026-11-01T10:00:00.000Z" },
