@@ -281,6 +281,15 @@ describe("a régua: outro turno já viu e respondeu a última mensagem do client
     expect(await m.regua.ultimaInboundJaRespondida(pool, alvo(crypto.randomUUID()))).toBe(false);
   });
 
+  it("retry que viu a mensagem mas só enviou ANTES dela não cala o turno dela (2026-12-03)", async () => {
+    await inbound("Sim", T("02:39"));
+    await inbound("365,00 2x na semana", T("04:04"));
+    // O retry de um job antigo anotou ter visto até o 365, mas os envios
+    // aceitos dele são das mensagens anteriores (02:50) — nada depois do 365.
+    await turnoTerminado({ vistoAte: T("04:04"), envio: { status: "accepted", em: T("02:50") } });
+    expect(await m.regua.ultimaInboundJaRespondida(pool, alvo(crypto.randomUUID()))).toBe(false);
+  });
+
   it("mensagem nova do cliente depois da resposta: responde de novo", async () => {
     await inbound("365,00 2x na semana", T("04:04"));
     await turnoTerminado({ vistoAte: T("04:04"), envio: { status: "accepted", em: T("04:26") } });
@@ -364,6 +373,22 @@ describe("a porta: o handler real de inbound_turn", () => {
     const msg365 = await inbound("365,00 2x na semana", T("04:04"));
     // Quem respondeu leu só até o "Sim": o 365 continua sem resposta.
     await turnoTerminado({ vistoAte: T("02:39"), envio: { status: "accepted", em: T("04:26") } });
+
+    const jobId = await rodaHandler(msg365);
+
+    expect(modeloChamado).toBeGreaterThan(0);
+    const { rows } = await pool.query<{ ok: boolean }>(
+      `select (payload->>'ultima_inbound_vista_em')::timestamptz = $2::timestamptz as ok
+         from job_queue where id = $1`,
+      [jobId, T("04:04")],
+    );
+    expect(rows[0]?.ok).toBe(true);
+  });
+
+  it("retry que viu mas não respondeu: o handler roda e responde (2026-12-03)", async () => {
+    await inbound("Sim", T("02:39"));
+    const msg365 = await inbound("365,00 2x na semana", T("04:04"));
+    await turnoTerminado({ vistoAte: T("04:04"), envio: { status: "accepted", em: T("02:50") } });
 
     const jobId = await rodaHandler(msg365);
 
