@@ -50,6 +50,11 @@ it("todo handler mutante do app declara guarda de suporte ou é infraestrutura i
   // linhas acima. Não há sessão de suporte para a guarda ler; chamá-la aqui
   // seria um no-op que devolve 503 quando o GoTrue oscila.
   if(path==="app/api/v1/tenants/provision/route.ts")continue;
+  // Sync do admin da FraLib: header X-Fralib-Sync-Token, segredo compartilhado
+  // da INSTALAÇÃO (FRALIB_SYNC_TOKEN), sem cookie nem ator — a mesma natureza
+  // do provision acima. Não há sessão de suporte para a guarda ler; chamá-la
+  // aqui seria um no-op que devolve 503 quando o GoTrue oscila.
+  if(path==="app/api/v1/tenants/[tenantId]/settings/sync/route.ts")continue;
   // Encerrar delegação só revoga a própria sessão, validada por auth.uid/session_id
   // no RPC. Precisa funcionar mesmo depois da revogação da agência.
   if(path==="app/api/v1/agencia/sessao/encerrar/route.ts")continue;

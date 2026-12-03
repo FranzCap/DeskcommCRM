@@ -16,6 +16,8 @@ import { processarItemFilaB2BNoTick } from "./fila-b2b-store";
  *  4. pausa de lote (`completed` com `pause_until` no futuro) é respeitada;
  *  5. modelo indisponível adia o item 15 min — nunca cai para texto fixo;
  *  6. follow-up respondido é CANCELADO, não falho.
+ *  7. a fila NUNCA desliga sozinha: com a fila vazia o tick só volta sem
+ *     item — nenhuma query toca a campanha (só o botão do admin pausa).
  *
  * Segunda-feira 10h SP: dentro da janela (08–19h seg–sáb).
  */
@@ -33,6 +35,14 @@ const mocks = vi.hoisted(() => ({
   msgErrorCode: null as string | null,
   abordagemOk: true,
   abordagemTexto: "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
+  /** Linha de `channel_knobs` do canal (null = sem linha → defaults de hoje). */
+  knobsRow: null as Record<string, unknown> | null,
+  /** `config.followup_days` da campanha (string, como vem do banco). */
+  followupDays: "2",
+  /** `crm_leads.external_id` do lead (vínculo FraLib da ponte). */
+  crmLeadExternalId: null as string | null,
+  /** Sessão do canal na fonte de fila (passo 1 do tick). */
+  sessaoDaFonte: "chan-1" as string | null,
   conversation: {
     status: "open",
     last_inbound_at: null as string | null,
@@ -177,6 +187,17 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("SELECT id FROM public.prospecting_queue_items")) return { rows: [] };
   if (s.includes("INSERT INTO public.prospecting_queue_items")) return { rows: [{ id: "q-followup" }] };
   if (s.includes("FROM public.messages")) return { rows: [{ body: "Olá! Primeira mensagem." }] };
+  // Fonte de fila da org (passo 1 do tick) e da ponte (tenant do vínculo).
+  if (s.includes("fila_b2b_channel_session_id"))
+    return { rows: mocks.sessaoDaFonte ? [{ fila_b2b_channel_session_id: mocks.sessaoDaFonte }] : [] };
+  if (s.includes("fila_b2b_tenant_id")) return { rows: [{ fila_b2b_tenant_id: 2 }] };
+  // Knobs do canal (tick) — linha ou defaults.
+  if (s.includes("FROM public.channel_knobs")) return { rows: mocks.knobsRow ? [mocks.knobsRow] : [] };
+  // Follow-up em dias (knob da campanha).
+  if (s.includes("config->>'followup_days'")) return { rows: [{ followup_days: mocks.followupDays }] };
+  // Vínculo FraLib da ponte: external_id do lead do CRM.
+  if (s.includes("FROM public.crm_leads"))
+    return { rows: mocks.crmLeadExternalId ? [{ external_id: mocks.crmLeadExternalId }] : [] };
   if (s.includes("prospecting_queue_events")) return { rows: [] };
   // UPDATEs de status / next_send_at / sticky
   if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
@@ -203,6 +224,10 @@ beforeEach(() => {
   mocks.msgStatus = "sent";
   mocks.msgErrorCode = null;
   mocks.abordagemOk = true;
+  mocks.knobsRow = null;
+  mocks.followupDays = "2";
+  mocks.crmLeadExternalId = null;
+  mocks.sessaoDaFonte = "chan-1";
   mocks.conversation = {
     status: "open",
     last_inbound_at: null,
@@ -324,5 +349,118 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
     const cancelados = chamadasCom("SET status = $3").filter((c) => c.values?.[2] === "cancelled");
     expect(cancelados.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+/**
+ * O TICK LENDO OS KNOBS DO CANAL (dez/2026).
+ *
+ * Segunda-feira 10h SP (AGORA): dentro da janela default (8–19h), fora da
+ * janela 11–18h do canal. Domingo 10h SP: fora por default, dentro quando
+ * `prospeccaoDias` inclui o 0 — a lista decide, `allowSunday` nem entra.
+ */
+describe("processarItemFilaB2BNoTick — a fila nunca desliga sozinha", () => {
+  it("fila vazia NÃO pausa (nem completa) a campanha: o tick só volta sem item", async () => {
+    // Sem item elegível: a reserva volta vazia e o tick para por aí. Nenhuma
+    // query toca `prospecting_campaigns` — o estado da campanha só muda pelo
+    // botão do admin (sync com `queue.enabled`). O auto-complete do worker
+    // (campanha → completed com a fila vazia) é outra PR e não é tocado aqui.
+    mocks.item = null;
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: false, reason: "sem_itens_elegiveis" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    expect(chamadasCom("prospecting_campaigns")).toHaveLength(0);
+  });
+});
+
+describe("processarItemFilaB2BNoTick — knobs do canal", () => {
+  const knobsPadrao = {
+    window_start_hour: 8,
+    window_end_hour: 19,
+    prospeccao_dias: [1, 2, 3, 4, 5, 6],
+    allow_sunday: false,
+    throttle_ms: 180000,
+    jitter_max_ms: 60000,
+  };
+
+  it("janela do canal vence a constante: 10h fora de 11–18h não envia", async () => {
+    mocks.knobsRow = { ...knobsPadrao, window_start_hour: 11, window_end_hour: 18 };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: false, reason: "fora_da_janela_sao_paulo" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+  });
+
+  it("domingo: prospeccaoDias com 0 libera o envio mesmo com allow_sunday false", async () => {
+    const domingo = new Date("2026-12-06T13:00:00Z"); // domingo 10h SP
+    mocks.knobsRow = { ...knobsPadrao, prospeccao_dias: [0, 1, 2, 3, 4, 5, 6], allow_sunday: false };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", domingo);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    expect(vi.mocked(sendMessageHandler)).toHaveBeenCalledTimes(1);
+  });
+
+  it("domingo: prospeccaoDias sem 0 segura o envio (como hoje)", async () => {
+    const domingo = new Date("2026-12-06T13:00:00Z");
+    mocks.knobsRow = { ...knobsPadrao, prospeccao_dias: [1, 2, 3, 4, 5, 6], allow_sunday: false };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", domingo);
+
+    expect(res).toEqual({ processed: false, reason: "fora_da_janela_sao_paulo" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+  });
+
+  it("ritmo do canal: throttle 300s + jitter 0 → próximo envio ~307s depois", async () => {
+    mocks.knobsRow = { ...knobsPadrao, throttle_ms: 300000, jitter_max_ms: 0 };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const lote = chamadasCom("UPDATE public.prospecting_send_batches");
+    expect(lote).toHaveLength(1);
+    const quando = new Date(String(lote[0]?.values?.[3])).getTime();
+    // 300s + nudge anti-padrão (300 é múltiplo de 60 → +7s).
+    expect(quando - AGORA.getTime()).toBeGreaterThanOrEqual(300 * 1000);
+    expect(quando - AGORA.getTime()).toBeLessThanOrEqual(320 * 1000);
+  });
+
+  it("follow-up em dias é knob: followup_days=3 agenda 3 dias depois", async () => {
+    mocks.followupDays = "3";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const inserts = chamadasCom("INSERT INTO public.prospecting_queue_items");
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]?.values?.[4]).toBe("followup");
+    const quando = new Date(String(inserts[0]?.values?.[15])).getTime();
+    expect(quando).toBe(AGORA.getTime() + 3 * 86400 * 1000);
+  });
+
+  it("follow-up enviado → ponte f1 com rastro, sem derrubar o envio", async () => {
+    mocks.item = itemBase({ finalidade: "followup", reference: "fralib_lead_42" });
+    mocks.crmLeadExternalId = "fralib_lead_42";
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: null,
+      last_outbound_at: "2026-12-05T13:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    // A ponte é fire-and-forget: espera o rastro assentar.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const rastro = chamadasCom("INSERT INTO public.prospecting_queue_events").filter((c) =>
+      JSON.stringify(c.values ?? []).includes("ponte_kanban"),
+    );
+    expect(rastro).toHaveLength(1);
+    expect(rastro[0]?.values?.[2]).toBe("ponte_kanban_falhou");
   });
 });

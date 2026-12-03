@@ -46,6 +46,10 @@ export const PUBLIC_PATHS: RegExp[] = [
   /^\/api\/v1\/health$/,
   /^\/api\/v1\/webhooks\//,
   /^\/api\/v1\/cron\//,
+  // Sync de config do admin da FraLib (header X-Fralib-Sync-Token próprio;
+  // sem cookie de sessão). Âncora no segmento do tenant: nada sob
+  // `/tenants/` além deste sync nasce público de carona.
+  /^\/api\/v1\/tenants\/[^/]+\/settings\/sync$/,
   /^\/api\/v1\/prospecting\/queue\/ingest$/,
   // Landing page de captura de clique do Google Ads (migration 0306). Quem
   // chega aqui é o NAVEGADOR de quem clicou no anúncio — nunca tem, e não

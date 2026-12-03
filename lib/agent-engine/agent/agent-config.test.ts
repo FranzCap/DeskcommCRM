@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
 
-import { escolherAgenteDoNumero, loadPublishedAgentConfig, loadPublishedAgentConfigById, matchesHandoffKeyword, palavrasDePassagem } from './agent-config';
+import { comBlocoDoTenant, escolherAgenteDoNumero, loadPublishedAgentConfig, loadPublishedAgentConfigById, matchesHandoffKeyword, palavrasDePassagem } from './agent-config';
 
 const baseRow = {
   agent_id: 'a1', version_id: 'v1', agent_name: 'Vendedor', system_prompt: 'p',
@@ -89,7 +89,10 @@ describe('loadPublishedAgentConfigById', () => {
     const pool = poolWith(baseRow);
     await loadPublishedAgentConfigById(pool, 'org1', 'a1');
     const queryMock = pool.query as unknown as ReturnType<typeof vi.fn>;
-    expect(queryMock).toHaveBeenCalledTimes(1);
+    // 2 chamadas: a do agente publicado + a da cópia do tenant (bloco
+    // CONFIGURACAO DO TENANT). A primeira continua sendo a do agente, com
+    // os MESMOS filtros — a segunda nunca afrouxa a primeira.
+    expect(queryMock).toHaveBeenCalledTimes(2);
     const [sql, params] = queryMock.mock.calls[0] as [string, unknown[]];
     // params na ORDEM exata — falha se o filtro de org for removido/trocado.
     expect(params).toEqual(['org1', 'a1']);
@@ -97,6 +100,11 @@ describe('loadPublishedAgentConfigById', () => {
     // valor sem usar) — falha se o `and a.organization_id = $1` sumir do SQL.
     expect(sql).toMatch(/a\.organization_id\s*=\s*\$1/);
     expect(sql).toMatch(/a\.id\s*=\s*\$2/);
+    // A segunda também é filtrada por org — a cópia do tenant não vaza
+    // entre organizações.
+    const [sqlCopia, paramsCopia] = queryMock.mock.calls[1] as [string, unknown[]];
+    expect(paramsCopia).toEqual(['org1']);
+    expect(sqlCopia).toMatch(/w\.organization_id\s*=\s*\$1/);
   });
 
   it('retorna null quando o agente não é encontrado', async () => {
@@ -483,5 +491,63 @@ describe('handoff por keyword — palavras comuns nunca passam (rewire)', () => 
     expect(matchesHandoffKeyword('stop', CONFIGURADAS)).toBe(true);
     expect(matchesHandoffKeyword('chama o operador', CONFIGURADAS)).toBe(true);
     expect(matchesHandoffKeyword('preciso de suporte', CONFIGURADAS)).toBe(true);
+  });
+});
+
+describe('comBlocoDoTenant — ligação admin FraLib → agente (dez/2026)', () => {
+  const copiaRobb = {
+    tenantId: 89,
+    agent: {
+      agent_name: 'Robb',
+      base_mode: 'custom',
+      response_mode: 'same_as_outbound',
+      personality: 'Direto, sem rodeio.',
+      handoff_triggers: ['quero falar com uma pessoa', 'para'],
+    },
+  };
+
+  function poolComCopia(copia: Record<string, unknown> | null): pg.Pool {
+    return {
+      query: vi.fn(async (sql: string) => {
+        if (/fralib_tenant_settings/.test(sql)) {
+          return { rows: copia ? [{ payload: copia }] : [] };
+        }
+        return { rows: [baseRow] };
+      }),
+    } as unknown as pg.Pool;
+  }
+
+  it('anexa o bloco e o nome customizado vence o Franz fixo', async () => {
+    const cfg = await loadPublishedAgentConfigById(poolComCopia(copiaRobb), 'org1', 'a1');
+    expect(cfg?.systemPrompt).toContain('CONFIGURACAO DO TENANT');
+    expect(cfg?.systemPrompt).toContain('Ignore o nome Franz do prompt base; seu nome é Robb');
+    expect(cfg?.systemPrompt).toContain('Personalidade: Direto, sem rodeio.');
+  });
+
+  it('gatilhos do admin somam-se às keywords — e "para" nunca ganha força', async () => {
+    const cfg = await loadPublishedAgentConfigById(poolComCopia(copiaRobb), 'org1', 'a1');
+    expect(cfg?.handoffKeywords).toContain('quero falar com uma pessoa');
+    expect(cfg?.handoffKeywords).not.toContain('para');
+    expect(matchesHandoffKeyword('Para agendar uma visita, digite 1', cfg?.handoffKeywords ?? [])).toBe(false);
+    expect(matchesHandoffKeyword('quero falar com uma pessoa', cfg?.handoffKeywords ?? [])).toBe(true);
+  });
+
+  it('sem cópia, a config volta como hoje (nativo)', async () => {
+    const cfg = await loadPublishedAgentConfigById(poolComCopia(null), 'org1', 'a1');
+    expect(cfg?.systemPrompt).toBe('p');
+    expect(cfg?.handoffKeywords).toEqual([]);
+  });
+
+  it('base_mode native com cópia não anexa nada', async () => {
+    const copiaNativa = { tenantId: 2, agent: { base_mode: 'native', agent_name: 'Franz' } };
+    const cfg = await loadPublishedAgentConfigById(poolComCopia(copiaNativa), 'org1', 'a1');
+    expect(cfg?.systemPrompt).toBe('p');
+  });
+
+  it('não duplica o bloco quando já está no prompt', async () => {
+    const pool = poolComCopia(copiaRobb);
+    const primeira = await loadPublishedAgentConfigById(pool, 'org1', 'a1');
+    const segunda = await comBlocoDoTenant(pool, 'org1', primeira!);
+    expect(segunda.systemPrompt.split('CONFIGURACAO DO TENANT')).toHaveLength(2);
   });
 });

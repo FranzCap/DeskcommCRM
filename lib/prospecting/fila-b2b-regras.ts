@@ -43,6 +43,8 @@ export interface ChannelKnobsJanela {
   window_start_hour?: number | null;
   window_end_hour?: number | null;
   allow_sunday?: boolean | null;
+  /** Dias em que a prospecção pode abordar (JS dom=0..sáb=6). Quando presente, é a lista que decide — `allow_sunday` nem entra. */
+  prospeccao_dias?: number[] | null;
 }
 
 export function validarOrigemParaTenant(tenantId: number, origin: OrigemFilaB2B): boolean {
@@ -69,6 +71,23 @@ export function sortearInteiroInclusivo(min: number, max: number, rng: () => num
 export function sortearIntervaloMensagemSegundos(rng: () => number = Math.random): number {
   let s = sortearInteiroInclusivo(180, 240, rng);
   if (s % 60 === 0) s = s === 240 ? 237 : s + 7;
+  return s;
+}
+
+/**
+ * Intervalo entre mensagens com os knobs do canal: `throttle` (mínimo) +
+ * jitter aleatório até `jitter`, com o mesmo nudge anti-padrão (nunca
+ * múltiplo exato de 60s). Sem knobs, vale o de sempre (180–240s).
+ */
+export function sortearIntervaloComKnobs(
+  throttleSegundos: number,
+  jitterSegundos: number,
+  rng: () => number = Math.random,
+): number {
+  const throttle = Number.isInteger(throttleSegundos) && throttleSegundos >= 30 ? throttleSegundos : 180;
+  const jitter = Number.isInteger(jitterSegundos) && jitterSegundos >= 0 ? jitterSegundos : 60;
+  let s = throttle + sortearInteiroInclusivo(0, jitter, rng);
+  if (s % 60 === 0) s += 7;
   return s;
 }
 
@@ -139,8 +158,15 @@ function partesEmSaoPaulo(data: Date): { weekday: number; hour: number; minute: 
 
 export function janelaEnvioAbertaSaoPaulo(agora: Date, knobs?: ChannelKnobsJanela): boolean {
   const { weekday, hour } = partesEmSaoPaulo(agora);
-  const allowSunday = knobs?.allow_sunday ?? false;
-  if (weekday === 0 && !allowSunday) return false;
+  // Dias próprios da prospecção (0642): a lista decide; `allow_sunday` nem
+  // entra — é o que permite responder domingo sem prospectar domingo.
+  const dias = knobs?.prospeccao_dias;
+  if (Array.isArray(dias) && dias.length > 0) {
+    if (!dias.includes(weekday)) return false;
+  } else {
+    const allowSunday = knobs?.allow_sunday ?? false;
+    if (weekday === 0 && !allowSunday) return false;
+  }
   const start = knobs?.window_start_hour ?? 8;
   const end = knobs?.window_end_hour ?? 19;
   return hour >= start && hour < end;
@@ -158,14 +184,16 @@ export function calcularProximoEnvioNaJanela(
   let candidato = new Date(agora.getTime() + delaySegundos * 1000);
   const start = knobs?.window_start_hour ?? 8;
   const allowSunday = knobs?.allow_sunday ?? false;
+  const dias =
+    Array.isArray(knobs?.prospeccao_dias) && (knobs?.prospeccao_dias?.length ?? 0) > 0 ? knobs?.prospeccao_dias : null;
 
   for (let i = 0; i < 48; i++) {
     if (janelaEnvioAbertaSaoPaulo(candidato, knobs)) {
       return candidato;
     }
     const { weekday, hour } = partesEmSaoPaulo(candidato);
-    if (weekday === 0 && !allowSunday) {
-      // Avança 24h mantendo aproximação e ajusta para início da janela
+    if (dias ? !dias.includes(weekday) : weekday === 0 && !allowSunday) {
+      // Dia bloqueado: avança 24h mantendo aproximação e ajusta para início da janela
       candidato = new Date(candidato.getTime() + 12 * 3600 * 1000);
       continue;
     }
@@ -188,11 +216,13 @@ export function redigirTelefoneParaLog(phone: string | null | undefined): string
 }
 
 /**
- * Quando o follow-up pode sair: 2 dias depois do envio, caindo dentro da
- * janela de envio (08:00–19:00 America/Sao_Paulo, seg–sáb). Se os 2 dias
- * caírem fora da janela (fim de semana, depois das 19h), empurra para a
- * próxima abertura — o follow-up nunca sai fora do horário de abordagem.
+ * Quando o follow-up pode sair: `dias` depois do envio (knob da campanha,
+ * default 2), caindo dentro da janela de envio. Se os dias caírem fora da
+ * janela (fim de semana, depois das 19h), empurra para a próxima abertura —
+ * o follow-up nunca sai fora do horário de abordagem.
  */
-export function calcularFollowUpNaJanela(agora: Date, knobs?: ChannelKnobsJanela): Date {
-  return calcularProximoEnvioNaJanela(agora, DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP * 86400, knobs);
+export function calcularFollowUpNaJanela(agora: Date, knobs?: ChannelKnobsJanela, dias = DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP): Date {
+  const diasValidos =
+    Number.isInteger(dias) && dias >= 1 && dias <= 30 ? dias : DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP;
+  return calcularProximoEnvioNaJanela(agora, diasValidos * 86400, knobs);
 }

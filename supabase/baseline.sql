@@ -93086,3 +93086,47 @@ update public.prospecting_queue_items
  where origin = 'hunter_b2b'
    and agent_id = '22222222-2222-4222-2222-222222222222'
    and status in ('pending', 'reserved');
+
+-- ---------------------------------------------------------------------------
+-- 9519: Ligação admin FraLib → agente → fila B2B → kanban (cópia por tenant + rastro da ponte)
+-- ---------------------------------------------------------------------------
+-- `create table if not exists` é idempotente; o `drop` antes do `add` porque
+-- `add constraint` não é idempotente, e num clone que já tem a constraint a
+-- versão vigente é esta.
+create table if not exists public.fralib_tenant_settings (
+  tenant_id integer primary key,
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  payload jsonb not null,
+  origem text not null default 'sync_fralib',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_fralib_tenant_settings_org
+  on public.fralib_tenant_settings (organization_id);
+
+alter table public.fralib_tenant_settings enable row level security;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'fralib_tenant_settings' and policyname = 'tenant_isolation_fralib_tenant_settings_all'
+  ) then
+    create policy tenant_isolation_fralib_tenant_settings_all on public.fralib_tenant_settings
+      using (organization_id in (select fn_user_org_ids()))
+      with check (organization_id in (select fn_user_org_ids()));
+  end if;
+end $$;
+
+revoke all on public.fralib_tenant_settings from anon, public;
+
+alter table public.prospecting_queue_events
+  drop constraint if exists prospecting_queue_events_event_type_check;
+alter table public.prospecting_queue_events
+  add constraint prospecting_queue_events_event_type_check
+    check (event_type in (
+      'created', 'legal_basis_registered', 'reserved', 'sent', 'failed',
+      'blocked_lgpd', 'optout', 'revoked', 'cancelled',
+      'ponte_kanban_enviada', 'ponte_kanban_falhou'
+    ));

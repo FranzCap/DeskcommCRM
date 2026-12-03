@@ -97,6 +97,11 @@ import { insertInboxItem } from '../db/repository';
 import { criarConferidorDeAfirmacoes } from '@/lib/ai/decisao/afirmacao-de-fato';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { moverLeadParaEtapaDeHandoff } from '@/lib/leads/handoff-stage-move';
+import { notificarEventoDaPonte } from '@/lib/prospecting/ponte-kanban-fralib';
+import {
+  carregarModoDeRespostaDoTenant,
+  resolverJanelaDeResposta,
+} from '@/lib/prospecting/tenant-config-fralib';
 import { detectUrgencySignal } from '../guardrails/sinal-de-urgencia';
 import { buildNativeMediaParts } from './media-parts';
 import {
@@ -3031,6 +3036,29 @@ async function executarTurnoDoAgente(
   // hora do envio, teria passado.
   if (!preview && turnoVaiFalarComOLead(liveJob())) {
     const { knobs } = await loadChannelKnobs(pool, tenantId, input.channelSessionId, runLog);
+    // `response_mode` DO ADMIN (dez/2026): o seletor "Responder mensagens
+    // recebidas" passa a valer no turno de entrada. `always` → 0–24h (como
+    // hoje); `same_as_outbound` → resposta = janela de envio do tenant;
+    // `never` (não existe no seletor hoje; defensivo) → janela de resposta
+    // VAZIA: o turno adia sempre, nunca responde, e o aviso de janela
+    // fechada avisa o humano. Sem cópia do tenant, valem os `resposta*` de
+    // `channel_knobs`, como hoje. Domingo não muda aqui: `allowSunday`
+    // continua governando as respostas (o motor adia domingo para segunda
+    // 00h quando desligado).
+    const modoResposta = await carregarModoDeRespostaDoTenant(pool, tenantId).catch(() => null);
+    const janelaResposta = resolverJanelaDeResposta(modoResposta, {
+      inicio: knobs.windowStartHour,
+      fim: knobs.windowEndHour,
+    });
+    if (janelaResposta !== null) {
+      if (janelaResposta.segurarParaHumano) {
+        knobs.respostaStartHour = 0;
+        knobs.respostaEndHour = 0;
+      } else {
+        knobs.respostaStartHour = janelaResposta.inicio;
+        knobs.respostaEndHour = janelaResposta.fim;
+      }
+    }
     const agora = clock();
     const resposta = eTurnoDeResposta(liveJob());
     // `resposta` separa as janelas: reação a quem escreveu lê `resposta*` (0495,
@@ -4376,6 +4404,12 @@ async function executarTurnoDoAgente(
     if (canceled > 0) {
       runLog.info('opt-out detectado no turno — follow-ups agendados cancelados', { canceled });
     }
+    // PONTE PARA O KANBAN (C1): opt-out EXPLÍCITO do lead → `lost` + status
+    // `descartado` (decisão: opt-out vai para PERDIDOS). Best-effort: a
+    // ponte nunca derruba o turno.
+    void notificarEventoDaPonte(pool, tenantId, { contactId: leadId }, { tipo: "optout_explicito" }).catch(
+      () => {},
+    );
   }
 
   // Estado do RUN — vive só neste closure (isolamento por construção, acc 3).
@@ -4635,6 +4669,9 @@ async function executarTurnoDoAgente(
         error: err instanceof Error ? err.message : String(err),
       });
     });
+    // PONTE PARA O KANBAN (C1): handoff → stage `handoff` (QUALIFICADOS).
+    // Best-effort, como o movimento do funil acima: nunca derruba o turno.
+    void notificarEventoDaPonte(pool, tenantId, { contactId: leadId }, { tipo: "handoff" }).catch(() => {});
   };
   // Arma o `agendaStallGate` (before-send.ts): true assim que crm_find_free_slots,
   // crm_book_appointment ou crm_reschedule_appointment executar neste turno — marcado no
@@ -6276,6 +6313,19 @@ async function executarTurnoDoAgente(
               });
             }
           }
+          // PONTE PARA O KANBAN (C1): o modelo julgou e avançou o `lead_state`
+          // com evidência — o card da FraLib acompanha. "Oi" sem conteúdo não
+          // avança o passo (o `applyLeadStateUpdate` acima não retorna
+          // transição) e NADA move; sem julgamento humano nesse passo
+          // (decisão do usuário, 03/dez). `lost` não tem stage aqui: perda
+          // por desinteresse exige motivo humano — a ponte não move para
+          // PERDIDOS nesse caso. Best-effort: nunca derruba o turno.
+          void notificarEventoDaPonte(
+            pool,
+            tenantId,
+            { crmLeadId: mirror.negocioId ?? null, contactId: leadId },
+            { tipo: "avanço_do_lead_state", passo: update.transition.to },
+          ).catch(() => {});
           // F3-11: o estágio que o modelo confirmou (a máquina F2-10 gravou) — base da
           // comparação com a sugestão do classificador no fechamento do run.
           confirmedStage = update.state.stage;

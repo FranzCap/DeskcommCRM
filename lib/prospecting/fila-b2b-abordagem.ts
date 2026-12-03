@@ -34,6 +34,11 @@ import { logger } from "@/lib/logger";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { loadPublishedAgentConfigById } from "@/lib/agent-engine/agent/agent-config";
 import {
+  carregarCopiaDoTenant,
+  MARCADOR_BLOCO_DO_TENANT,
+  montarBlocoConfiguracaoDoTenant,
+} from "@/lib/prospecting/tenant-config-fralib";
+import {
   llmEdgeConfigFromEnv,
   runModelCall,
 } from "@/lib/agent-engine/edge/llm/run-model-call";
@@ -63,6 +68,8 @@ export interface GerarAbordagemInput {
   siteUrl: string | null;
   /** Texto da primeira mensagem — só no follow-up, para o agente não repetir. */
   primeiraMensagem?: string | null;
+  /** Dias entre a abordagem e este follow-up (knob da campanha, default 2). */
+  diasDesdeAbordagem?: number;
   requestId: string;
 }
 
@@ -131,8 +138,12 @@ function montarBriefDaAbordagem(
   ];
   if (dados.cidade) linhas.push(`Cidade: ${dados.cidade}${dados.estado ? `/${dados.estado}` : ""}`);
   if (input.finalidade === "followup") {
+    const dias =
+      Number.isInteger(input.diasDesdeAbordagem) && (input.diasDesdeAbordagem ?? 0) >= 1
+        ? input.diasDesdeAbordagem
+        : 2;
     linhas.push(
-      "Esta é a SEGUNDA mensagem (follow-up), 2 dias após a primeira, e a empresa ainda não respondeu.",
+      `Esta é a SEGUNDA mensagem (follow-up), ${dias} ${dias === 1 ? "dia" : "dias"} após a primeira, e a empresa ainda não respondeu.`,
     );
     if (input.primeiraMensagem) {
       linhas.push(`Primeira mensagem enviada: "${input.primeiraMensagem}"`);
@@ -189,8 +200,23 @@ export async function gerarAbordagemDaFila(
 
   const dados = await lerDadosDoLeadParaAbordagem(pool, input.organizationId, input.contactId, input.leadId);
 
+  // O bloco "CONFIGURACAO DO TENANT" já vem anexado pelo
+  // `loadPublishedAgentConfigById` — aqui só entra quando o loader não o
+  // trouxe (config dublada em teste, chamador futuro): o marcador impede
+  // duplicar. Sem cópia ou com `base_mode native`, nada muda. Fail-safe: a
+  // leitura nunca derruba o envio.
+  let systemPrompt = agent.systemPrompt;
+  if (!systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) {
+    try {
+      const bloco = montarBlocoConfiguracaoDoTenant(await carregarCopiaDoTenant(pool, input.organizationId));
+      if (bloco !== null) systemPrompt = `${systemPrompt}\n\n${bloco}`;
+    } catch {
+      // Sem bloco, o prompt publicado segue valendo.
+    }
+  }
+
   const system =
-    `${agent.systemPrompt}\n\n` +
+    `${systemPrompt}\n\n` +
     "[MODO ABORDAGEM DA FILA] Você está escrevendo UMA mensagem de WhatsApp para ESTA empresa, " +
     "para envio imediato. Gere só o texto da mensagem, sem aspas nem comentários. " +
     "NUNCA inclua link, URL ou endereço de site — o link só sai depois, quando o cliente autorizar. " +

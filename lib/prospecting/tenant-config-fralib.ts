@@ -1,0 +1,448 @@
+/**
+ * LIGAÇÃO ADMIN FRALIB → AGENTE DESKCOMM → FILA B2B (dez/2026).
+ *
+ * O admin da FraLib (tela Agentes / CONTROLE DO SDR) é a fonte da config do
+ * tenant; o CRM guarda UMA CÓPIA por tenant (`fralib_tenant_settings`, escrita
+ * só pelo endpoint de sync autenticado) e lê a cópia — nunca o banco da FraLib
+ * direto. Sem cópia, o comportamento é o NATIVO (tudo como hoje).
+ *
+ * O que vive aqui:
+ *  - o schema do payload de sync (Zod) e a cópia normalizada por tenant;
+ *  - o bloco "CONFIGURACAO DO TENANT" anexado ao system_prompt publicado;
+ *  - o mapa `response_mode` → janela de resposta (o seletor do admin);
+ *  - a conversão dos dias bloqueados (Python seg=0..dom=6) para os dias da
+ *    prospecção (JS dom=0..sáb=6) e os knobs da fila lidos de `channel_knobs`.
+ *
+ * Fail-closed em todo lugar: cópia ausente, inválida ou ilegível = nativo;
+ * tenant sem fonte de fila = nada aplicado. Nada aqui afrouxa as guardas do
+ * CRM: os gatilhos de handoff do admin SOMAM-SE à denylist e à guarda de robô.
+ */
+import type pg from "pg";
+
+import { logger } from "@/lib/logger";
+import { z } from "zod";
+
+/** Modos de resposta do seletor "Responder mensagens recebidas" do admin. */
+export const MODOS_DE_RESPOSTA = ["always", "same_as_outbound", "never", "no_reply"] as const;
+export type ModoDeResposta = (typeof MODOS_DE_RESPOSTA)[number];
+
+/**
+ * O seletor do admin só tem DUAS opções hoje (`admin.html`, `config.js`):
+ * `always` ("Sempre, 24/7") e `same_as_outbound` ("Mesmo horario do envio
+ * ativo"). `never` NÃO existe na tela — é aceito aqui de forma defensiva para
+ * o dia em que a FraLib o acrescentar ("não responder" → segurar para
+ * humano); `no_reply` é o alias dele. O mapa opção → comportamento está em
+ * `resolverJanelaDeResposta` e no corpo da PR.
+ */
+export const MODOS_DE_RESPOSTA_DO_SELETOR: readonly ModoDeResposta[] = [
+  "always",
+  "same_as_outbound",
+];
+
+const schemaAgente = z.object({
+  agent_name: z.string().trim().min(1).max(40).optional(),
+  base_mode: z.enum(["native", "custom"]).optional(),
+  response_mode: z.enum(MODOS_DE_RESPOSTA).optional(),
+  objective: z.enum(["qualify_only", "sell_until_close", "handoff_only"]).optional(),
+  personality: z.string().max(2000).optional(),
+  custom_knowledge: z.string().max(20000).optional(),
+  learning_rules: z.array(z.string().max(500)).max(100).optional(),
+  handoff_triggers: z.array(z.string().max(100)).max(50).optional(),
+});
+
+const schemaSchedule = z.object({
+  start_hour: z.number().int().min(0).max(23).optional(),
+  end_hour: z.number().int().min(1).max(24).optional(),
+  /** Dias bloqueados, convenção Python (`weekday()`: seg=0..dom=6). */
+  blocked_days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+  /** O controle único de domingo: grava os DOIS lados (envio e resposta). */
+  work_sunday: z.boolean().optional(),
+});
+
+const schemaQueue = z.object({
+  enabled: z.boolean().optional(),
+  daily_limit: z.number().int().min(1).max(1000).optional(),
+  followup_days: z.number().int().min(1).max(30).optional(),
+  throttle_seconds: z.number().int().min(30).max(3600).optional(),
+  jitter_seconds: z.number().int().min(0).max(3600).optional(),
+});
+
+/** Payload do `POST /api/v1/tenants/[tenantId]/settings/sync`. */
+export const schemaSyncFralib = z
+  .object({
+    tenant_id: z.coerce.number().int().positive(),
+    agent: schemaAgente.optional(),
+    schedule: schemaSchedule.optional(),
+    queue: schemaQueue.optional(),
+  })
+  .superRefine((valor, ctx) => {
+    const inicio = valor.schedule?.start_hour;
+    const fim = valor.schedule?.end_hour;
+    if (inicio !== undefined && fim !== undefined && fim <= inicio) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["schedule", "end_hour"],
+        message: "end_hour precisa ser maior que start_hour",
+      });
+    }
+  });
+
+export type PayloadSyncFralib = z.infer<typeof schemaSyncFralib>;
+
+/** A cópia por tenant, como fica guardada em `fralib_tenant_settings.payload`. */
+export interface ConfigTenantFralib {
+  tenantId: number;
+  agent?: PayloadSyncFralib["agent"];
+  schedule?: PayloadSyncFralib["schedule"];
+  queue?: PayloadSyncFralib["queue"];
+  /** De onde veio a cópia: sempre `sync_fralib` (o endpoint de sync). */
+  origem: "sync_fralib";
+  updatedAt?: string | null;
+}
+
+function configValida(valor: unknown): ConfigTenantFralib | null {
+  if (valor === null || typeof valor !== "object") return null;
+  const v = valor as Record<string, unknown>;
+  if (typeof v.tenantId !== "number" || !Number.isInteger(v.tenantId) || v.tenantId <= 0)
+    return null;
+  return {
+    tenantId: v.tenantId,
+    ...(v.agent !== undefined && typeof v.agent === "object"
+      ? { agent: v.agent as ConfigTenantFralib["agent"] }
+      : {}),
+    ...(v.schedule !== undefined && typeof v.schedule === "object"
+      ? { schedule: v.schedule as ConfigTenantFralib["schedule"] }
+      : {}),
+    ...(v.queue !== undefined && typeof v.queue === "object"
+      ? { queue: v.queue as ConfigTenantFralib["queue"] }
+      : {}),
+    origem: "sync_fralib",
+  };
+}
+
+/** Marcador do bloco — quem anexa confere antes, para nunca duplicar. */
+export const MARCADOR_BLOCO_DO_TENANT = "CONFIGURACAO DO TENANT";
+
+/**
+ * O bloco "CONFIGURACAO DO TENANT", no MESMO padrão do
+ * `build_sdr_system_prompt` do legado: nome público, assinatura, objetivo,
+ * conhecimento, handoff, personalidade, treino e regras.
+ *
+ * O prompt base publicado hoje fixa "Você é o Franz": NÃO se reescreve os
+ * prompts publicados — enquanto a base não virar template, o bloco diz
+ * explicitamente "ignore o nome Franz do prompt base; seu nome é X".
+ * Nativo (`base_mode native`) ou tenant sem cópia → `null` (tudo como hoje).
+ */
+export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | null): string | null {
+  if (config === null) return null;
+  const agente = config.agent;
+  if (agente === undefined || agente.base_mode === "native") return null;
+  const linhas: string[] = [`[${MARCADOR_BLOCO_DO_TENANT}]`];
+  const nome = agente.agent_name?.trim();
+  if (nome && nome !== "Franz") {
+    linhas.push(
+      `Ignore o nome Franz do prompt base; seu nome é ${nome}. Apresente-se como ${nome} e assine como ${nome}.`,
+    );
+  } else if (nome) {
+    linhas.push(`Seu nome é ${nome}.`);
+  }
+  if (agente.objective) {
+    const objetivo: Record<string, string> = {
+      qualify_only: "Qualificar o lead e passar para o humano — não tente fechar a venda.",
+      sell_until_close: "Vender até fechar: conduzir o lead até a compra.",
+      handoff_only: "Apenas acolher e passar para o humano — não conduza a venda.",
+    };
+    linhas.push(`Objetivo: ${objetivo[agente.objective] ?? agente.objective}.`);
+  }
+  if (agente.personality?.trim()) linhas.push(`Personalidade: ${agente.personality.trim()}`);
+  if (agente.custom_knowledge?.trim()) {
+    linhas.push(
+      `Conhecimento próprio do tenant (use para responder dúvidas): ${agente.custom_knowledge.trim()}`,
+    );
+  }
+  const regras = (agente.learning_rules ?? []).map((r) => r.trim()).filter((r) => r !== "");
+  if (regras.length > 0) {
+    linhas.push("Regras aprendidas e aprovadas pelo tenant:");
+    for (const regra of regras) linhas.push(`- ${regra}`);
+  }
+  const gatilhos = (agente.handoff_triggers ?? []).map((g) => g.trim()).filter((g) => g !== "");
+  if (gatilhos.length > 0) {
+    linhas.push(
+      `Passe a conversa para um humano quando o lead: ${gatilhos.join("; ")}. Estes gatilhos SOMAM-SE às guardas do CRM — a denylist e a guarda de robô continuam valendo e nunca são afrouxadas por esta config.`,
+    );
+  }
+  if (linhas.length === 1) return null;
+  return linhas.join("\n");
+}
+
+/** Os gatilhos de handoff do admin, crus — quem mescla filtra as palavras comuns. */
+export function gatilhosDeHandoffDoTenant(config: ConfigTenantFralib | null): string[] {
+  if (config === null) return [];
+  return (config.agent?.handoff_triggers ?? []).map((g) => g.trim()).filter((g) => g !== "");
+}
+
+type PoolQuery = Pick<pg.Pool, "query">;
+
+/**
+ * A cópia do tenant desta organização — UMA ida ao banco: a fonte de fila
+ * (`webhook_sources.fila_b2b_tenant_id`) resolve o tenant e a cópia vem junto.
+ * Sem fonte, sem cópia ou cópia inválida → `null` (nativo). Erro de leitura →
+ * `null` com warn: a leitura nunca derruba o turno nem o envio.
+ */
+export async function carregarCopiaDoTenant(
+  pool: PoolQuery,
+  organizationId: string,
+): Promise<ConfigTenantFralib | null> {
+  try {
+    const { rows } = await pool.query<{ payload: unknown }>(
+      `SELECT s.payload AS payload
+         FROM public.webhook_sources w
+         JOIN public.fralib_tenant_settings s ON s.tenant_id = w.fila_b2b_tenant_id
+        WHERE w.organization_id = $1 AND w.fila_b2b_tenant_id IS NOT NULL
+        LIMIT 1`,
+      [organizationId],
+    );
+    const row = rows?.[0];
+    if (!row) return null;
+    return configValida(row.payload);
+  } catch (err) {
+    logger.warn("[tenant-config-fralib] cópia do tenant ilegível — seguindo com o nativo", {
+      organization_id: organizationId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+/** Só o `response_mode` da cópia — `null` quando não há cópia ou não há modo. */
+export async function carregarModoDeRespostaDoTenant(
+  pool: PoolQuery,
+  organizationId: string,
+): Promise<ModoDeResposta | null> {
+  const copia = await carregarCopiaDoTenant(pool, organizationId);
+  const modo = copia?.agent?.response_mode;
+  return modo !== undefined && (MODOS_DE_RESPOSTA as readonly string[]).includes(modo)
+    ? modo
+    : null;
+}
+
+/** Tenant (int, id do usuário FraLib) → org + fila + campanha + canal + agente. */
+export interface DestinoDaFilaDoTenant {
+  organizationId: string;
+  campaignId: string | null;
+  channelSessionId: string | null;
+  agentId: string | null;
+}
+
+export async function resolverTenantParaOrg(
+  pool: PoolQuery,
+  tenantId: number,
+): Promise<DestinoDaFilaDoTenant | null> {
+  const { rows } = await pool.query<{
+    organization_id: string;
+    fila_b2b_campaign_id: string | null;
+    fila_b2b_channel_session_id: string | null;
+    fila_b2b_agent_id: string | null;
+  }>(
+    `SELECT organization_id, fila_b2b_campaign_id, fila_b2b_channel_session_id, fila_b2b_agent_id
+       FROM public.webhook_sources
+      WHERE fila_b2b_tenant_id = $1
+      ORDER BY created_at ASC
+      LIMIT 1`,
+    [tenantId],
+  );
+  const row = rows?.[0];
+  if (!row) return null;
+  return {
+    organizationId: row.organization_id,
+    campaignId: row.fila_b2b_campaign_id,
+    channelSessionId: row.fila_b2b_channel_session_id,
+    agentId: row.fila_b2b_agent_id,
+  };
+}
+
+/** A janela de RESPOSTA que o `response_mode` manda — ou segurar para humano. */
+export type JanelaDeRespostaResolvida =
+  { segurarParaHumano: false; inicio: number; fim: number } | { segurarParaHumano: true };
+
+/**
+ * Mapa opção → comportamento (o seletor do admin, `config.js`):
+ * - `always` → 0–24h, como hoje (resposta o dia todo);
+ * - `same_as_outbound` → resposta_start/end = janela de envio do tenant;
+ * - `never` (não existe no seletor hoje; defensivo) → segurar para humano.
+ * Sem modo (nativo / sem cópia) → `null`: vale o que `channel_knobs` já diz.
+ *
+ * Domingo NÃO muda aqui: `allowSunday` continua governando as respostas e
+ * `prospeccaoDias` os envios, como hoje — o sync grava os dois lados a partir
+ * do controle único de domingo do admin.
+ */
+export function resolverJanelaDeResposta(
+  modo: ModoDeResposta | null | undefined,
+  janelaDeEnvio: { inicio: number; fim: number },
+): JanelaDeRespostaResolvida | null {
+  if (modo === undefined || modo === null) return null;
+  if (modo === "always") return { segurarParaHumano: false, inicio: 0, fim: 24 };
+  if (modo === "same_as_outbound") {
+    return { segurarParaHumano: false, inicio: janelaDeEnvio.inicio, fim: janelaDeEnvio.fim };
+  }
+  return { segurarParaHumano: true };
+}
+
+/**
+ * Dias bloqueados do admin (Python seg=0..dom=6) → dias em que a prospecção
+ * pode abordar (JS dom=0..sáb=6). O controle único de domingo (`work_sunday`)
+ * vence o `blocked_days` para o domingo: é ele que grava os DOIS lados
+ * (`prospeccaoDias` sem 0 + `allowSunday=false`, ou com 0 + `true`).
+ */
+export function converterDiasBloqueadosParaProspeccao(
+  blockedDays: readonly number[] | undefined,
+  workSunday?: boolean | null,
+): number[] {
+  const bloqueadosJs = new Set(
+    (blockedDays ?? [6])
+      .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+      .map((d) => (d + 1) % 7),
+  );
+  const dias: number[] = [];
+  for (let dia = 0; dia <= 6; dia++) {
+    if (dia === 0 && workSunday !== undefined && workSunday !== null) {
+      if (workSunday) dias.push(0);
+      continue;
+    }
+    if (!bloqueadosJs.has(dia)) dias.push(dia);
+  }
+  return dias.length > 0 ? dias : [1, 2, 3, 4, 5, 6];
+}
+
+// ---------------------------------------------------------------------------
+// Knobs da fila — o que o tick lê de `channel_knobs` em vez das constantes
+// ---------------------------------------------------------------------------
+
+export interface KnobsDaFila {
+  windowStartHour: number;
+  windowEndHour: number;
+  /** Dias em que a prospecção pode abordar (JS dom=0..sáb=6). */
+  prospeccaoDias: number[];
+  allowSunday: boolean;
+  /** Intervalo mínimo entre envios do mesmo número, em segundos. */
+  throttleSeconds: number;
+  /** Jitter máximo somado ao throttle, em segundos. */
+  jitterSeconds: number;
+}
+
+/** Os valores de hoje, quando não há linha em `channel_knobs` — nada muda. */
+export const KNOBS_DA_FILA_PADRAO: KnobsDaFila = {
+  windowStartHour: 8,
+  windowEndHour: 19,
+  prospeccaoDias: [1, 2, 3, 4, 5, 6],
+  allowSunday: false,
+  throttleSeconds: 180,
+  jitterSeconds: 60,
+};
+
+function inteiroNoIntervalo(valor: unknown, min: number, max: number, padrao: number): number {
+  return typeof valor === "number" && Number.isInteger(valor) && valor >= min && valor <= max
+    ? valor
+    : padrao;
+}
+
+function diasValidos(valor: unknown, allowSunday: boolean): number[] {
+  if (!Array.isArray(valor)) return allowSunday ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6];
+  const dias = [
+    ...new Set(
+      valor.filter(
+        (d): d is number => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6,
+      ),
+    ),
+  ].sort((a, b) => a - b);
+  return dias.length > 0 ? dias : allowSunday ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6];
+}
+
+/**
+ * Knobs efetivos da fila para este canal: a linha de `channel_knobs` sobre os
+ * defaults de hoje. Coluna NULL ou inválida = default — nunca exceção no tick.
+ */
+export async function carregarKnobsDaFila(
+  pool: PoolQuery,
+  organizationId: string,
+  channelSessionId: string | null,
+): Promise<KnobsDaFila> {
+  if (!channelSessionId) return { ...KNOBS_DA_FILA_PADRAO };
+  try {
+    const { rows } = await pool.query<{
+      window_start_hour: number | null;
+      window_end_hour: number | null;
+      prospeccao_dias: number[] | null;
+      allow_sunday: boolean | null;
+      throttle_ms: number | null;
+      jitter_max_ms: number | null;
+    }>(
+      `SELECT window_start_hour, window_end_hour, prospeccao_dias, allow_sunday,
+              throttle_ms, jitter_max_ms
+         FROM public.channel_knobs
+        WHERE organization_id = $1 AND channel_session_id = $2`,
+      [organizationId, channelSessionId],
+    );
+    const row = rows?.[0];
+    if (!row) return { ...KNOBS_DA_FILA_PADRAO };
+    const inicio = inteiroNoIntervalo(
+      row.window_start_hour,
+      0,
+      23,
+      KNOBS_DA_FILA_PADRAO.windowStartHour,
+    );
+    const fim = inteiroNoIntervalo(row.window_end_hour, 1, 24, KNOBS_DA_FILA_PADRAO.windowEndHour);
+    if (fim <= inicio) {
+      return { ...KNOBS_DA_FILA_PADRAO };
+    }
+    const allowSunday = row.allow_sunday ?? KNOBS_DA_FILA_PADRAO.allowSunday;
+    return {
+      windowStartHour: inicio,
+      windowEndHour: fim,
+      prospeccaoDias: diasValidos(row.prospeccao_dias, allowSunday),
+      allowSunday,
+      throttleSeconds: inteiroNoIntervalo(
+        row.throttle_ms === null ? null : Math.floor(row.throttle_ms / 1000),
+        30,
+        3600,
+        KNOBS_DA_FILA_PADRAO.throttleSeconds,
+      ),
+      jitterSeconds: inteiroNoIntervalo(
+        row.jitter_max_ms === null ? null : Math.floor(row.jitter_max_ms / 1000),
+        0,
+        3600,
+        KNOBS_DA_FILA_PADRAO.jitterSeconds,
+      ),
+    };
+  } catch (err) {
+    logger.warn("[tenant-config-fralib] knobs da fila ilegíveis — usando os defaults", {
+      organization_id: organizationId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { ...KNOBS_DA_FILA_PADRAO };
+  }
+}
+
+/**
+ * Follow-up em dias: knob da campanha (`config.followup_days`), default 2.
+ * Fora de 1..30 ou ilegível = 2 (o valor de hoje).
+ */
+export async function lerFollowUpDiasDaCampanha(
+  pool: PoolQuery,
+  organizationId: string,
+  campaignId: string | null,
+): Promise<number> {
+  if (!campaignId) return 2;
+  try {
+    const { rows } = await pool.query<{ followup_days: string | null }>(
+      `SELECT config->>'followup_days' AS followup_days
+         FROM public.prospecting_campaigns
+        WHERE organization_id = $1 AND id = $2`,
+      [organizationId, campaignId],
+    );
+    const bruto = Number(rows?.[0]?.followup_days ?? 2);
+    return Number.isFinite(bruto) && bruto >= 1 && bruto <= 30 ? Math.floor(bruto) : 2;
+  } catch {
+    return 2;
+  }
+}
