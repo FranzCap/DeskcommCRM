@@ -76,7 +76,7 @@ export interface SendBatchState {
 
 /**
  * Ingere um item na Fila B2B de forma transacional e idempotente:
- * 1) valida isolamento de tenant (somente Tenant 2 aceita hunter_b2b/superadmin_pendente);
+ * 1) valida isolamento de tenant (somente Tenant 2 aceita hunter_b2b);
  * 2) registra base legal LGPD (legitimo_interesse) na mesma transação;
  * 3) insere em prospecting_queue_items com ON CONFLICT (idempotency_key) DO NOTHING;
  * 4) grava trilha de auditoria em prospecting_queue_events.
