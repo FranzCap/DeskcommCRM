@@ -1,0 +1,191 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  gerarAbordagemDaFila,
+  lerDadosDoLeadParaAbordagem,
+  validarTextoDaAbordagem,
+} from "./fila-b2b-abordagem";
+
+/**
+ * A abordagem escrita pelo agente na hora do envio (rewire, 03/dez/2026).
+ *
+ * O que estes testes provam:
+ * - o texto vem do modelo com o system_prompt da versão PUBLICADA do agente
+ *   da origem (não de template fixo);
+ * - o link NUNCA sai na mensagem (o site entra no brief só como contexto e
+ *   qualquer URL que o modelo vazar é tirada na validação);
+ * - modelo fora do ar = item sem texto, nunca texto fixo de fallback.
+ */
+
+const mocks = vi.hoisted(() => ({
+  agentConfig: null as Record<string, unknown> | null,
+  modelText: "Olá! Vi que a Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
+  modelThrows: false as boolean | Error,
+  contato: { name: "Energia Solar Ltda", display_name: "Energia Solar", city: "Campina Grande do Sul", state: "PR" },
+  leadTitle: "Energia Solar Ltda",
+  poolThrows: false,
+}));
+
+vi.mock("@/lib/agent-engine/agent/agent-config", () => ({
+  loadPublishedAgentConfigById: vi.fn(async () => mocks.agentConfig),
+}));
+
+vi.mock("@/lib/agent-engine/edge/llm/run-model-call", () => ({
+  llmEdgeConfigFromEnv: vi.fn(() => ({})),
+  runModelCall: vi.fn(async () => {
+    if (mocks.modelThrows) throw mocks.modelThrows;
+    return { result: { text: mocks.modelText } };
+  }),
+}));
+
+import { runModelCall } from "@/lib/agent-engine/edge/llm/run-model-call";
+
+function fakePool(): unknown {
+  return {
+    query: vi.fn(async (sql: string) => {
+      if (mocks.poolThrows) throw new Error("banco fora");
+      if (String(sql).includes("FROM public.contacts")) return { rows: [mocks.contato] };
+      if (String(sql).includes("FROM public.crm_leads")) return { rows: [{ title: mocks.leadTitle }] };
+      throw new Error(`SQL não previsto no dublê: ${String(sql).slice(0, 80)}`);
+    }),
+  };
+}
+
+const entradaBase = {
+  organizationId: "org-1",
+  agentId: "22222222-2222-4222-2222-222222222222",
+  contactId: "contact-1",
+  leadId: "lead-1",
+  finalidade: "abordagem_inicial" as const,
+  siteUrl: "https://app.seunegociofralib.site/sites/2/demo/",
+  requestId: "req-1",
+};
+
+beforeEach(() => {
+  mocks.agentConfig = {
+    systemPrompt: "Você é o SDR da FraLib.",
+    model: "auto/best-chat",
+    provider: "openrouter",
+    credentialId: "cred-1",
+  };
+  mocks.modelText =
+    "Olá! Vi que a Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?";
+  mocks.modelThrows = false;
+  mocks.poolThrows = false;
+  vi.mocked(runModelCall).mockClear();
+});
+
+describe("validarTextoDaAbordagem", () => {
+  const site = "https://app.seunegociofralib.site/sites/2/demo/";
+
+  it("devolve o texto limpo quando não há nada proibido", () => {
+    expect(validarTextoDaAbordagem("Olá, tudo bem?", site)).toBe("Olá, tudo bem?");
+  });
+
+  it("tira o site_url do meio do texto", () => {
+    expect(validarTextoDaAbordagem(`Veja aqui ${site} que ficou ótimo`, site)).toBe(
+      "Veja aqui que ficou ótimo",
+    );
+  });
+
+  it("tira qualquer URL, mesmo uma que não seja o site do lead", () => {
+    expect(
+      validarTextoDaAbordagem("Fala comigo em https://wa.me/5541999999999 quando puder", site),
+    ).toBe("Fala comigo em quando puder");
+  });
+
+  it("tira uma camada de aspas de embrulho", () => {
+    expect(validarTextoDaAbordagem('"Olá, tudo bem?"', site)).toBe("Olá, tudo bem?");
+  });
+
+  it("devolve null quando só sobra o link (nada para enviar)", () => {
+    expect(validarTextoDaAbordagem(site, site)).toBeNull();
+    expect(validarTextoDaAbordagem("   ", site)).toBeNull();
+  });
+
+  it("corta texto acima de 1000 caracteres", () => {
+    const longo = "a".repeat(1500);
+    const cortado = validarTextoDaAbordagem(longo, site);
+    expect(cortado?.length).toBe(1000);
+  });
+});
+
+describe("lerDadosDoLeadParaAbordagem", () => {
+  it("usa o nome escolhido do contato (resolvedor central) e traz cidade/estado", async () => {
+    // O brief usa `nomeDoContato`: o nome ESCOLHIDO no CRM (`name`,
+    // "Energia Solar Ltda") vence o nome do perfil do WhatsApp
+    // (`display_name`, "Energia Solar") — a ordem é a do resolvedor central
+    // (issue #906), não a da cadeia remontada à mão que a cerca proíbe.
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados).toEqual({ nomeEmpresa: "Energia Solar Ltda", cidade: "Campina Grande do Sul", estado: "PR" });
+  });
+
+  it("sem contato, usa o título do lead", async () => {
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", null, "lead-1");
+    expect(dados.nomeEmpresa).toBe("Energia Solar Ltda");
+  });
+
+  it("banco fora não derruba o envio: brief sem nome", async () => {
+    mocks.poolThrows = true;
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados).toEqual({ nomeEmpresa: null, cidade: null, estado: null });
+  });
+});
+
+describe("gerarAbordagemDaFila", () => {
+  it("escreve com o system_prompt publicado e o brief do lead", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.texto).toContain("Energia Solar");
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    expect(chamada.system).toContain("Você é o SDR da FraLib.");
+    expect(chamada.system).toContain("NUNCA inclua link");
+    expect(chamada.model).toBe("auto/best-chat");
+    expect((chamada.llmOverride as Record<string, unknown>).provider).toBe("openrouter");
+    expect(chamada.maxOutputTokens).toBe(300);
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).toContain("Empresa: Energia Solar");
+    expect(brief).toContain("Campina Grande do Sul/PR");
+    expect(brief).toContain("Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM)");
+  });
+
+  it("follow-up: o brief traz a primeira mensagem para não repetir", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, {
+      ...entradaBase,
+      finalidade: "followup",
+      primeiraMensagem: "Olá! Seu site ficou pronto.",
+    });
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).toContain("SEGUNDA mensagem (follow-up)");
+    expect(brief).toContain('Primeira mensagem enviada: "Olá! Seu site ficou pronto."');
+  });
+
+  it("modelo fora do ar: sem texto, nunca fallback fixo", async () => {
+    mocks.modelThrows = new Error("503 do provedor");
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res).toEqual({ ok: false, reason: "modelo_indisponivel" });
+  });
+
+  it("agente sem versão publicada: sem texto", async () => {
+    mocks.agentConfig = null;
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res).toEqual({ ok: false, reason: "sem_agente_publicado" });
+    expect(vi.mocked(runModelCall)).not.toHaveBeenCalled();
+  });
+
+  it("modelo devolve só o link: nada para enviar", async () => {
+    mocks.modelText = "https://app.seunegociofralib.site/sites/2/demo/";
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res).toEqual({ ok: false, reason: "vazio" });
+  });
+
+  it("sabotagem: o texto que sai não é o texto fixo antigo", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.texto).not.toContain("segue o link exclusivo do seu site já publicado");
+      expect(res.texto).not.toContain("http");
+    }
+  });
+});

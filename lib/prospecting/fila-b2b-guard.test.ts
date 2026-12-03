@@ -11,6 +11,7 @@ function makeItem(overrides: Partial<ReservedQueueItem> = {}): ReservedQueueItem
     tenant_id: 2,
     lead_id: "lead-1",
     origin: "site_gerado",
+    finalidade: "abordagem_inicial",
     priority: 1,
     campaign_id: "camp-1",
     channel_session_id: "chan-1",
@@ -19,6 +20,7 @@ function makeItem(overrides: Partial<ReservedQueueItem> = {}): ReservedQueueItem
     conversation_id: "conv-1",
     site_url: "https://app.seunegociofralib.site/sites/2/demo/",
     external_id: null,
+    reference: "ref-1",
     attempts: 1,
     ...overrides,
   };
@@ -116,6 +118,51 @@ describe("validarEnvioItemFilaB2B", () => {
       },
     });
     await expect(validarEnvioItemFilaB2B(blockedDb, makeItem())).rejects.toThrow();
+  });
+});
+
+describe("validarEnvioItemFilaB2B — follow-up (rewire)", () => {
+  const followUp = (overrides: Partial<ReservedQueueItem> = {}) =>
+    makeItem({ finalidade: "followup", ...overrides });
+
+  it("aprova follow-up quando a abordagem saiu e não houve resposta", async () => {
+    const db = makeMockDb({
+      conversation: {
+        status: "open",
+        last_inbound_at: null,
+        last_outbound_at: "2026-12-07T13:00:00Z",
+        assigned_to_user_id: null,
+        bot_silenced_until: null,
+      },
+    });
+    await expect(validarEnvioItemFilaB2B(db, followUp())).resolves.toBeUndefined();
+  });
+
+  it("cancela follow-up quando o lead respondeu (followup_respondido)", async () => {
+    const db = makeMockDb({
+      conversation: {
+        status: "open",
+        last_inbound_at: "2026-12-08T10:00:00Z",
+        last_outbound_at: "2026-12-07T13:00:00Z",
+        assigned_to_user_id: null,
+        bot_silenced_until: null,
+      },
+    });
+    let erro: unknown;
+    try {
+      await validarEnvioItemFilaB2B(db, followUp());
+    } catch (e) {
+      erro = e;
+    }
+    expect(erro).toBeInstanceOf(ProspectingError);
+    expect((erro as ProspectingError).message).toBe("followup_respondido");
+    expect((erro as ProspectingError).status).toBe(409);
+  });
+
+  it("recusa follow-up sem abordagem anterior", async () => {
+    await expect(validarEnvioItemFilaB2B(makeMockDb(), followUp())).rejects.toThrow(
+      "conversa_nao_elegivel_para_followup",
+    );
   });
 });
 

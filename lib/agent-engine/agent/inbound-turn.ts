@@ -2483,18 +2483,21 @@ export async function deteccoesDeterministicasDoAssistido(
     'motivo' | 'optedOutThisTurn' | 'lgpd'
   > => resto;
 
-  // A GUARDA DO MENU DE ROBÔ (issue 3106): o casamento determinístico não passa
-  // a conversa quando o que casou é fala de automação — menu numerado, mensagem
-  // que se declara robô, ou a saudação que chega segundos depois do nosso disparo
-  // (ver `ehRespostaDeRobo`). Aqui o turno segue para o rascunho do assistido, que
-  // é o desenho do autor da issue: quem lê a mensagem é o modelo, e ele sabe
-  // reconhecer robô. A palavra-chave CONFIGURADA na tela não passa pela guarda: é
-  // escolha de quem opera o agente, e não a regra que esta issue corrige.
+  // A GUARDA DO MENU DE ROBÔ (issue 3106, estendida pelo rewire 03/dez/2026):
+  // o casamento determinístico não passa a conversa quando o que casou é fala
+  // de automação — menu numerado, mensagem que se declara robô, ou a saudação
+  // que chega segundos depois do nosso disparo (ver `ehRespostaDeRobo`). Aqui
+  // o turno segue para o rascunho do assistido, que é o desenho do autor da
+  // issue: quem lê a mensagem é o modelo, e ele sabe reconhecer robô. A
+  // palavra-chave CONFIGURADA na tela TAMBÉM passa pela guarda desde o
+  // rewire: o handoff por palavra solta — como o "para" da saudação
+  // automática da Energy Field — jamais deve acontecer.
   if (
     inboundsPendentes.some(
       (texto) =>
         (detectHumanHandoffRequest(texto) && !ehRespostaDeRobo(texto, historicoDoTurno)) ||
-        matchesHandoffKeyword(texto, agent.handoffKeywords),
+        (!ehRespostaDeRobo(texto, historicoDoTurno) &&
+          matchesHandoffKeyword(texto, agent.handoffKeywords)),
     )
   ) {
     const briefing = montarBriefingDaPassagem({
@@ -3852,21 +3855,26 @@ async function executarTurnoDoAgente(
   const mensagemDoJob =
     currentInboundText ?? latestInboundSignal(openingContext.context.messages);
   const inboundsPendentes = inboundsNaoRespondidos(openingContext.context.messages);
-  // A GUARDA DO MENU DE ROBÔ (issue 3106): o casamento determinístico segue
-  // existindo, mas NÃO passa a conversa quando o que casou é fala de automação do
-  // outro lado — menu de opções numeradas ("4 - Falar com um atendente"), mensagem
-  // que se declara robô, ou saudação que chega segundos depois do NOSSO disparo de
+  // A GUARDA DO MENU DE ROBÔ (issue 3106, estendida pelo rewire 03/dez/2026):
+  // o casamento determinístico segue existindo, mas NÃO passa a conversa
+  // quando o que casou é fala de automação do outro lado — menu de opções
+  // numeradas ("4 - Falar com um atendente"), mensagem que se declara robô,
+  // ou saudação que chega segundos depois do NOSSO disparo de
   // Prospecção/campanha (`ehRespostaDeRobo`). Nesses casos o turno segue para o
   // MODELO, que vê a mensagem e já sabe reconhecer robô — o desenho do autor da
   // issue. A guarda roda aqui, no mesmo ponto onde a detecção sempre rodou (antes
-  // do modelo e sem gastar token quando ela barra).
+  // do modelo e sem gastar token quando ela barra) — e desde o rewire ela vale
+  // também para a palavra-chave CONFIGURADA, não só para o padrão
+  // determinístico: handoff por palavra solta jamais deve acontecer.
   if (
     !preview &&
     inboundsPendentes.some(
       (texto) =>
         (detectHumanHandoffRequest(texto) &&
           !ehRespostaDeRobo(texto, openingContext.context.messages)) ||
-        (agentConfig !== null && matchesHandoffKeyword(texto, agentConfig.handoffKeywords)),
+        (agentConfig !== null &&
+          !ehRespostaDeRobo(texto, openingContext.context.messages) &&
+          matchesHandoffKeyword(texto, agentConfig.handoffKeywords)),
     )
   ) {
     const aviso = await avisarLeadDaEscalacao(pool, avisoDaEscalacao().ids, {

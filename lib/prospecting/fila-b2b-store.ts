@@ -10,9 +10,9 @@ import {
 import { ProspectingError } from "./provider";
 import { ehOperante, OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
-import { marcaDaSaida } from "@/lib/branding/saida";
 import {
   PRIORIDADE_POR_ORIGEM,
+  agentePorOrigem,
   gerarIdempotencyKey,
   validarOrigemParaTenant,
   sortearIntervaloMensagemSegundos,
@@ -20,9 +20,12 @@ import {
   sortearTamanhoLote,
   janelaEnvioAbertaSaoPaulo,
   calcularProximoEnvioNaJanela,
+  calcularFollowUpNaJanela,
   garantirMinutoESegundoDiferentes,
   type OrigemFilaB2B,
+  type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
+import { gerarAbordagemDaFila } from "./fila-b2b-abordagem";
 
 export interface EnqueueFilaB2BInput {
   organizationId: string;
@@ -37,7 +40,9 @@ export interface EnqueueFilaB2BInput {
   contactId?: string | null;
   conversationId?: string | null;
   siteUrl?: string | null;
-  finalidade?: string;
+  finalidade?: FinalidadeFilaB2B;
+  /** Quando o item pode sair (follow-up: 2 dias depois do envio, na janela). */
+  nextSendAt?: Date | null;
 }
 
 export interface EnqueueFilaB2BResult {
@@ -53,6 +58,7 @@ export interface ReservedQueueItem {
   tenant_id: number;
   lead_id: string;
   origin: OrigemFilaB2B;
+  finalidade: FinalidadeFilaB2B;
   priority: number;
   campaign_id: string | null;
   channel_session_id: string | null;
@@ -61,6 +67,8 @@ export interface ReservedQueueItem {
   conversation_id: string | null;
   site_url: string | null;
   external_id: string | null;
+  /** Referência da base legal LGPD (para o follow-up reusar a mesma). */
+  reference: string | null;
   attempts: number;
 }
 
@@ -99,13 +107,43 @@ export async function enfileirarItemFilaB2B(
     return { created: false, queueItemId: null, legalBasisId: null, reason: "tenant_origin_forbidden" };
   }
 
+  const finalidade: FinalidadeFilaB2B = input.finalidade ?? "abordagem_inicial";
   const idempotencyKey = gerarIdempotencyKey(
     input.tenantId,
     input.origin,
     input.leadId,
-    input.finalidade ?? "abordagem_inicial",
+    finalidade,
   );
   const priority = PRIORIDADE_POR_ORIGEM[input.origin];
+
+  // O AGENTE VEM DA ORIGEM (rewire): quem chama não escolhe o agente — o
+  // webhook e a ingestão só repassavam o agente da campanha/source, e foi
+  // assim que os 240 itens hunter nasceram como SDR. Origem sem agente não
+  // entra na fila (fail-closed); agente divergente é corrigido com aviso.
+  const agentId = agentePorOrigem(input.origin);
+  if (agentId === null) {
+    logger.warn("[fila-b2b] origem sem agente; item recusado", {
+      request_id: input.requestId,
+      tenant_id: input.tenantId,
+      organization_id: input.organizationId,
+      origin: input.origin,
+      etapa: "ingestao",
+      duracao_ms: Date.now() - startedAt,
+      status: "rejected_origin_without_agent",
+    });
+    return { created: false, queueItemId: null, legalBasisId: null, reason: "origem_sem_agente" };
+  }
+  if (input.agentId && input.agentId !== agentId) {
+    logger.warn("[fila-b2b] agentId do chamador ignorado; vale o da origem", {
+      request_id: input.requestId,
+      tenant_id: input.tenantId,
+      organization_id: input.organizationId,
+      origin: input.origin,
+      etapa: "ingestao",
+      agente_informado: input.agentId,
+      agente_da_origem: agentId,
+    });
+  }
 
   const client = await pool.connect();
   try {
@@ -158,10 +196,10 @@ export async function enfileirarItemFilaB2B(
 
     const itemRes = await client.query<{ id: string }>(
       `INSERT INTO public.prospecting_queue_items (
-         organization_id, tenant_id, lead_id, origin, priority, status,
+         organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
          campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
-         site_url, legal_basis_id, idempotency_key
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         site_url, legal_basis_id, idempotency_key, next_send_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id`,
       [
@@ -169,16 +207,18 @@ export async function enfileirarItemFilaB2B(
         input.tenantId,
         input.leadId,
         input.origin,
+        finalidade,
         priority,
         initialStatus,
         input.campaignId ?? null,
         input.channelSessionId ?? null,
-        input.agentId ?? null,
+        agentId,
         input.contactId ?? null,
         input.conversationId ?? null,
         input.siteUrl ?? null,
         legalBasis.id,
         idempotencyKey,
+        input.nextSendAt ? input.nextSendAt.toISOString() : null,
       ],
     );
 
@@ -198,7 +238,7 @@ export async function enfileirarItemFilaB2B(
         input.requestId,
         JSON.stringify({ origin: input.origin, reference: input.reference }),
         initialStatus === "blocked_lgpd" ? "blocked_lgpd" : "created",
-        JSON.stringify({ priority, origin: input.origin }),
+        JSON.stringify({ priority, origin: input.origin, finalidade, agent_id: agentId }),
       ],
     );
 
@@ -255,6 +295,13 @@ export async function recuperarItensPresosEmReserved(
 
 /**
  * Obtém ou inicializa o lote ativo de cadência anti-ban na tabela prospecting_send_batches.
+ *
+ * A PAUSA ENTRE LOTES VALE AQUI (rewire — bug Energy Field/H2O): antes, só
+ * o lote `active` era lido — quando um lote fechava (`completed`, com
+ * `pause_until` no futuro), o próximo tick não o enxergava, criava outro
+ * lote na hora e o envio seguinte saía 59 s depois do anterior, sem pausa.
+ * Agora o lote `completed` com pausa no futuro volta como `paused`, e o tick
+ * o respeita (devolve o item para pending com `next_send_at` = fim da pausa).
  */
 export async function obterOuCriarLoteAtivo(
   client: pg.PoolClient,
@@ -289,6 +336,40 @@ export async function obterOuCriarLoteAtivo(
       pauseUntil: r.pause_until ? new Date(r.pause_until) : null,
       nextSendAt: r.next_send_at ? new Date(r.next_send_at) : null,
       status: r.status as "active",
+    };
+  }
+
+  // Sem lote ativo: o último lote fechado ainda pode estar em pausa — a
+  // pausa é do CANAL, não do lote que acabou. Sem esta leitura, a pausa de
+  // 10–15 min entre lotes nunca era aplicada.
+  const pausadoRes = await client.query<{
+    id: string;
+    batch_number: number;
+    messages_in_batch: number;
+    target_batch_size: number;
+    pause_until: Date | null;
+    next_send_at: Date | null;
+  }>(
+    `SELECT id, batch_number, messages_in_batch, target_batch_size, pause_until, next_send_at
+     FROM public.prospecting_send_batches
+     WHERE organization_id = $1 AND channel_session_id = $2 AND status = 'completed'
+       AND pause_until IS NOT NULL AND pause_until > now()
+     ORDER BY created_at DESC
+     LIMIT 1
+     FOR UPDATE`,
+    [organizationId, channelSessionId],
+  );
+
+  if (pausadoRes.rows[0]) {
+    const r = pausadoRes.rows[0];
+    return {
+      id: r.id,
+      batchNumber: r.batch_number,
+      messagesInBatch: r.messages_in_batch,
+      targetBatchSize: r.target_batch_size,
+      pauseUntil: r.pause_until ? new Date(r.pause_until) : null,
+      nextSendAt: r.next_send_at ? new Date(r.next_send_at) : null,
+      status: "paused",
     };
   }
 
@@ -369,6 +450,82 @@ export async function avancarCadenciaAposEnvio(
 }
 
 /**
+ * TETO DIÁRIO REAL DA FILA (rewire).
+ *
+ * O caminho da fila nunca consultava o `daily_limit` da campanha — o teto
+ * existia no config e só o caminho clássico o respeitava. Agora o tick lê o
+ * limite da campanha (`config->>'daily_limit'`, padrão 10 do schema) e conta
+ * os envios de HOJE (dia America/Sao_Paulo) com status `sent` na mesma
+ * campanha. Atingido o teto, o item volta para pending e tenta amanhã — o
+ * teto NÃO falha o item: faltar envio por teto não é defeito do lead.
+ *
+ * Para subir o volume, muda-se o `daily_limit` na campanha (tela do CRM) —
+ * nenhum número novo foi inventado aqui.
+ */
+export async function tetoDiarioAtingido(
+  pool: pg.Pool,
+  organizationId: string,
+  campaignId: string,
+): Promise<{ atingido: boolean; limite: number; enviados: number }> {
+  const limiteRes = await pool.query<{ daily_limit: string | null }>(
+    `SELECT config->>'daily_limit' AS daily_limit
+       FROM public.prospecting_campaigns
+      WHERE organization_id = $1 AND id = $2`,
+    [organizationId, campaignId],
+  );
+  const bruto = Number(limiteRes.rows[0]?.daily_limit ?? 10);
+  const limite = Number.isFinite(bruto) && bruto > 0 ? Math.floor(bruto) : 10;
+  const enviadosRes = await pool.query<{ total: string }>(
+    `SELECT count(*)::text AS total
+       FROM public.prospecting_queue_items
+      WHERE organization_id = $1 AND campaign_id = $2 AND status = 'sent'
+        AND sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                        AT TIME ZONE 'America/Sao_Paulo'`,
+    [organizationId, campaignId],
+  );
+  const enviados = Number(enviadosRes.rows[0]?.total ?? 0);
+  return { atingido: enviados >= limite, limite, enviados };
+}
+
+/**
+ * Agenda o follow-up da abordagem: 2 dias depois do envio, se não responder
+ * (decisão do usuário, 03/dez/2026), dentro da janela de envio.
+ *
+ * É um SEGUNDO item da fila para o mesmo lead/campanha — mesma origem, mesmo
+ * agente, mesma conversa — com `finalidade='followup'` e `next_send_at` no
+ * dia do follow-up. A chave de idempotência muda com a finalidade, então não
+ * colide com a abordagem; o dedupe por (org, lead, campanha) barra um segundo
+ * agendamento enquanto o primeiro estiver pending/reserved. Se o lead
+ * responder, a validação do follow-up cancela o item (nunca o envia).
+ */
+export async function agendarFollowUpFilaB2B(
+  pool: pg.Pool,
+  item: ReservedQueueItem,
+  requestId: string,
+  agora: Date = new Date(),
+): Promise<EnqueueFilaB2BResult> {
+  return enfileirarItemFilaB2B(pool, {
+    organizationId: item.organization_id,
+    tenantId: item.tenant_id,
+    leadId: item.lead_id,
+    origin: item.origin,
+    // A MESMA referência da abordagem: a base legal é uma só por (tenant,
+    // lead, origem), e o upsert dela sobrescreveria a referência original se
+    // o follow-up trouxesse outra.
+    reference: item.reference ?? `followup:${item.id}`,
+    requestId,
+    campaignId: item.campaign_id,
+    channelSessionId: item.channel_session_id,
+    agentId: item.agent_id,
+    contactId: item.contact_id,
+    conversationId: item.conversation_id,
+    siteUrl: item.site_url,
+    finalidade: "followup",
+    nextSendAt: calcularFollowUpNaJanela(agora),
+  });
+}
+
+/**
  * Reserva atomicamente o próximo item elegível (prioridade DESC, created_at ASC)
  * usando FOR UPDATE SKIP LOCKED e garantindo base legal ativa (revoked_at IS NULL),
  * ausência de external_id já aceito pelo canal de mensageria e respeito a next_send_at.
@@ -383,7 +540,7 @@ export async function reservarProximoItemFilaB2B(
     await client.query("BEGIN");
     const res = await client.query<ReservedQueueItem>(
       `WITH candidate AS (
-         SELECT q.id
+         SELECT q.id, b.reference AS reference
          FROM public.prospecting_queue_items q
          JOIN public.prospecting_legal_bases b ON b.id = q.legal_basis_id
          WHERE q.organization_id = $1
@@ -402,9 +559,9 @@ export async function reservarProximoItemFilaB2B(
            updated_at = now()
        FROM candidate c
        WHERE q.id = c.id
-       RETURNING q.id, q.organization_id, q.tenant_id, q.lead_id, q.origin, q.priority,
+       RETURNING q.id, q.organization_id, q.tenant_id, q.lead_id, q.origin, q.finalidade, q.priority,
                  q.campaign_id, q.channel_session_id, q.agent_id, q.contact_id,
-                 q.conversation_id, q.site_url, q.external_id, q.attempts`,
+                 q.conversation_id, q.site_url, q.external_id, c.reference, q.attempts`,
       [organizationId],
     );
     const item = res.rows[0] ?? null;
@@ -519,14 +676,39 @@ export async function marcarStatusFilaB2B(
 }
 
 /**
+ * Última mensagem enviada na conversa (para o follow-up não repetir a
+ * primeira). Falha de leitura vira `null` — o agente escreve sem o texto.
+ */
+async function lerUltimaMensagemEnviada(
+  pool: pg.Pool,
+  organizationId: string,
+  conversationId: string,
+): Promise<string | null> {
+  try {
+    const res = await pool.query<{ body: string | null }>(
+      `SELECT body FROM public.messages
+        WHERE organization_id = $1 AND conversation_id = $2 AND direction = 'outbound'
+        ORDER BY created_at DESC LIMIT 1`,
+      [organizationId, conversationId],
+    );
+    return res.rows[0]?.body ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Consome efetivamente o próximo item da Fila B2B dentro da rodada de tickProspecting:
  * 1. Respeita estritamente a janela 08:00–19:00 America/Sao_Paulo (seg–sáb, domingo suspenso);
  * 2. Recupera automaticamente itens presos em 'reserved' (>10min);
  * 3. Valida cadência anti-ban na tabela prospecting_send_batches (pausas entre mensagens e lotes);
  * 4. Reserva atomicamente via FOR UPDATE SKIP LOCKED;
  * 5. Se houver dados de envio (conversation_id e canal), executa o envio real via sendMessageHandler
- *    com assertServiceBoundarySupabase e assertProspectingDelivery;
- * 6. Registra external_id e status 'sent' ou marca status de falha com evento auditável.
+ *    com assertServiceBoundarySupabase e assertProspectingDelivery — a mensagem é ESCRITA PELO
+ *    AGENTE DA ORIGEM na hora (rewire), nunca texto fixo; respeita o teto diário da campanha;
+ * 6. Registra external_id e status 'sent' ou marca status de falha com evento auditável —
+ *    falha do canal (`msg.status === 'failed'`) falha o ITEM, não o esconde como `sent`;
+ * 7. Grava o agente da origem como ativo na conversa e agenda o follow-up (2 dias, se não responder).
  */
 export async function validarEnvioItemFilaB2B(
   db: ReturnType<typeof createAdminClient>,
@@ -620,7 +802,24 @@ export async function validarEnvioItemFilaB2B(
     conv.bot_silenced_until === "infinity" ||
     (conv.bot_silenced_until !== null && new Date(conv.bot_silenced_until) > new Date());
 
-  if (
+  if (item.finalidade === "followup") {
+    // FOLLOW-UP (2 dias depois do envio): a conversa TEM que ter a nossa
+    // abordagem (`last_outbound_at`) e NÃO ter resposta (`last_inbound_at`).
+    // Respondeu → o follow-up está obsoleto e é CANCELADO — o tick traduz
+    // `followup_respondido` para `cancelled`, não `failed`: responder não é
+    // defeito do item. Sem a abordagem anterior, não há o que acompanhar.
+    if (conv.last_inbound_at !== null) {
+      throw new ProspectingError("followup_respondido", 409, "candidato");
+    }
+    if (
+      conv.last_outbound_at === null ||
+      conv.assigned_to_user_id !== null ||
+      statusBloqueados.has(conv.status) ||
+      silenciadoFuturo
+    ) {
+      throw new ProspectingError("conversa_nao_elegivel_para_followup", 409);
+    }
+  } else if (
     conv.last_inbound_at !== null ||
     conv.last_outbound_at !== null ||
     conv.assigned_to_user_id !== null ||
@@ -698,7 +897,7 @@ export async function processarItemFilaB2BNoTick(
       return { processed: false, queueItemId: item.id, reason: "intervalo_entre_mensagens_anti_ban" };
     }
 
-    // 5. Execução do envio real
+    // 5. Execução do envio real — escrito pelo agente na hora (rewire)
     if (item.campaign_id && item.contact_id && item.conversation_id && item.channel_session_id) {
       const admin = createAdminClient();
       const boundary = await readServiceBoundarySupabase(admin, organizationId, item.conversation_id);
@@ -706,17 +905,80 @@ export async function processarItemFilaB2BNoTick(
 
       await validarEnvioItemFilaB2B(admin, item);
 
-      const marca = await marcaDaSaida(organizationId, { semMemo: true });
+      // O AGENTE VEM DA ORIGEM (rewire): a origem decide quem escreve, na
+      // hora do envio — não o agent_id gravado no item (os 240 hunter
+      // carregam o SDR até a correção de dados do deploy). Sem agente, o item
+      // falha em vez de sair com o agente errado.
+      const agentId = agentePorOrigem(item.origin);
+      if (agentId === null) {
+        await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
+          erro: "origem_sem_agente",
+        });
+        return { processed: true, queueItemId: item.id, status: "failed", reason: "origem_sem_agente" };
+      }
 
-      const corpoMensagem = item.site_url
-        ? `Olá! Conforme conversamos, segue o link exclusivo do seu site já publicado: ${item.site_url}\nFicou excelente!`
-        : `Olá! Sou da equipe ${marca.nome}. Gostaria de apresentar uma oportunidade exclusiva para sua empresa.`;
+      // TETO DIÁRIO (rewire): a campanha já tem daily_limit; a fila passa a
+      // respeitá-lo. Atingido, o item volta para pending e tenta amanhã — o
+      // teto não falha o item.
+      const teto = await tetoDiarioAtingido(pool, organizationId, item.campaign_id);
+      if (teto.atingido) {
+        const proximaJanela = calcularProximoEnvioNaJanela(agora, 12 * 3600);
+        await pool.query(
+          `UPDATE public.prospecting_queue_items
+           SET status = 'pending', next_send_at = $3, updated_at = now()
+           WHERE id = $1 AND organization_id = $2`,
+          [item.id, organizationId, proximaJanela.toISOString()],
+        );
+        logger.info("[fila-b2b] teto diário da campanha atingido; item adiado", {
+          organization_id: organizationId,
+          queue_item_id: item.id,
+          campanha_id: item.campaign_id,
+          limite_diario: teto.limite,
+          enviados_hoje: teto.enviados,
+          proxima_tentativa: proximaJanela.toISOString(),
+        });
+        return { processed: false, queueItemId: item.id, reason: "teto_diario_atingido" };
+      }
+
+      // A MENSAGEM É ESCRITA PELO AGENTE NA HORA (rewire): nada de texto
+      // fixo. Se o modelo falhar, o item volta para pending e tenta em
+      // 15 min — nunca cai para o fallback genérico.
+      const primeiraMensagem =
+        item.finalidade === "followup"
+          ? await lerUltimaMensagemEnviada(pool, organizationId, item.conversation_id)
+          : null;
+      const abordagem = await gerarAbordagemDaFila(pool, {
+        organizationId,
+        agentId,
+        contactId: item.contact_id,
+        leadId: item.lead_id,
+        finalidade: item.finalidade,
+        siteUrl: item.site_url,
+        primeiraMensagem,
+        requestId,
+      });
+      if (!abordagem.ok) {
+        const adiado = calcularProximoEnvioNaJanela(agora, 900);
+        await pool.query(
+          `UPDATE public.prospecting_queue_items
+           SET status = 'pending', next_send_at = $3, updated_at = now()
+           WHERE id = $1 AND organization_id = $2`,
+          [item.id, organizationId, adiado.toISOString()],
+        );
+        logger.info("[fila-b2b] abordagem não gerada; item adiado 15 min", {
+          organization_id: organizationId,
+          queue_item_id: item.id,
+          motivo: abordagem.reason,
+          proxima_tentativa: adiado.toISOString(),
+        });
+        return { processed: false, queueItemId: item.id, reason: "modelo_indisponivel" };
+      }
 
       const msg = await sendMessageHandler(
         admin,
         {
           organization_id: organizationId,
-          actor: { type: "ai_agent", id: item.id, role: "ai_operator" },
+          actor: { type: "ai_agent", id: agentId, role: "ai_operator" },
           requestId,
           serviceBoundary: boundary ?? undefined,
           internalMessageId: item.id,
@@ -724,12 +986,42 @@ export async function processarItemFilaB2BNoTick(
         {
           conversation_id: item.conversation_id,
           type: "text",
-          body: corpoMensagem,
+          body: abordagem.texto,
         },
       );
 
+      // BUG SENT × FAILED (H2O): o `sendMessageHandler` devolve a linha da
+      // mensagem — e ela pode nascer `failed` (ex.: número sem WhatsApp).
+      // Marcar `sent` sem olhar o status escondia a falha real. Falha de
+      // envio falha o ITEM (com o motivo do canal) e não avança a cadência.
+      if (msg.status === "failed") {
+        const motivo = msg.error_code ?? msg.error_message ?? "envio_falhou";
+        await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
+          erro: motivo,
+        });
+        logger.error("[fila-b2b] envio falhou no canal; item marcado failed, não sent", {
+          organization_id: organizationId,
+          queue_item_id: item.id,
+          motivo,
+        });
+        return { processed: true, queueItemId: item.id, status: "failed", reason: motivo };
+      }
+
       const externalId = msg.external_id ?? msg.id ?? `sent-${randomUUID()}`;
       await registrarEnvioAceitoFilaB2B(pool, organizationId, item.id, externalId, requestId);
+
+      // A CONVERSA NASCE GRUDADA NO AGENTE (rewire): grava o agente da
+      // origem como ativo desde o envio — é o que faz a resposta voltar para
+      // quem abordou (sticky), e o degrau de origem do `resolve-turn-agent`
+      // garante mesmo quando o classificador discordar.
+      await pool
+        .query(
+          `UPDATE public.conversations
+           SET active_ai_agent_id = $3, active_agent_set_at = now(), updated_at = now()
+           WHERE id = $1 AND organization_id = $2`,
+          [item.conversation_id, organizationId, agentId],
+        )
+        .catch(() => {});
 
       // 6. Avança o lote e programa o próximo envio com jitter humano
       const { proximoEnvio } = await avancarCadenciaAposEnvio(client, organizationId, channelSessionId, batchState, agora);
@@ -747,8 +1039,25 @@ export async function processarItemFilaB2BNoTick(
         queue_item_id: item.id,
         external_id: externalId,
         lead_id: item.lead_id,
+        agente_id: agentId,
+        finalidade: item.finalidade,
         proximo_envio: proximoEnvio.toISOString(),
       });
+
+      // 7. Follow-up: 2 dias depois do envio, se não responder. Só a
+      // abordagem agenda follow-up — o follow-up não agenda outro.
+      if (item.finalidade === "abordagem_inicial") {
+        // O id vai para uma const antes do `.catch`: dentro do callback o
+        // TypeScript não mantém o narrowing de `item` (que é nullable).
+        const idDoItem = item.id;
+        await agendarFollowUpFilaB2B(pool, item, requestId, agora).catch((err) => {
+          logger.warn("[fila-b2b] follow-up não agendado; a abordagem já saiu", {
+            organization_id: organizationId,
+            queue_item_id: idDoItem,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
 
       return { processed: true, queueItemId: item.id, status: "sent" };
     } else {
@@ -775,6 +1084,14 @@ export async function processarItemFilaB2BNoTick(
           [item.id, organizationId],
         ).catch(() => {});
         throw err;
+      }
+      if (err instanceof ProspectingError && err.message === "followup_respondido") {
+        // O lead respondeu: o follow-up está obsoleto e é CANCELADO, não
+        // falho — e não é erro do tick: retorna, sem relançar.
+        await marcarStatusFilaB2B(pool, organizationId, item.id, "cancelled", requestId, {
+          motivo: "followup_respondido",
+        }).catch(() => {});
+        return { processed: true, queueItemId: item.id, status: "cancelled", reason: "followup_respondido" };
       }
       const errMsg = err instanceof Error ? err.message : String(err);
       await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, { erro: errMsg }).catch(() => {});

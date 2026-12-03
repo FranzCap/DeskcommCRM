@@ -13,6 +13,32 @@ export const PRIORIDADE_POR_ORIGEM: Record<OrigemFilaB2B, number> = {
   hunter_b2b: 5,
 };
 
+/**
+ * O AGENTE QUE ESCREVE A ABORDAGEM DE CADA ORIGEM (rewire, 03/dez/2026).
+ *
+ * A fila é dona de tempo/ordem/ritmo; o agente é dono do texto e da resposta.
+ * Site é venda do site pronto (SDR); hunter é venda da FraLib em si (B2B).
+ * Boas-vindas (SaaS) e suporte ficam FORA da fila e não aparecem aqui.
+ *
+ * Fail-closed: origem sem agente NÃO tem fallback para o SDR — quem chama
+ * `agentePorOrigem` recebe `null` e o item falha, em vez de sair com o agente
+ * errado (foi assim que os 240 itens hunter nasceram como SDR).
+ */
+export const AGENTE_POR_ORIGEM: Record<OrigemFilaB2B, string> = {
+  site_gerado: "22222222-2222-4222-2222-222222222222",
+  hunter_b2b: "b2b00000-0000-4000-a000-000000000001",
+};
+
+export function agentePorOrigem(origin: OrigemFilaB2B): string | null {
+  return AGENTE_POR_ORIGEM[origin] ?? null;
+}
+
+/** Finalidade do item da fila: primeira abordagem ou follow-up dela. */
+export type FinalidadeFilaB2B = "abordagem_inicial" | "followup";
+
+/** Follow-up: 2 dias depois do envio, se não responder (decisão do usuário, 03/dez/2026). */
+export const DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP = 2;
+
 export interface ChannelKnobsJanela {
   window_start_hour?: number | null;
   window_end_hour?: number | null;
@@ -159,4 +185,14 @@ export function redigirTelefoneParaLog(phone: string | null | undefined): string
   const digits = phone.replace(/\D/g, "");
   if (digits.length <= 4) return `***${digits}`;
   return `***${digits.slice(-4)}`;
+}
+
+/**
+ * Quando o follow-up pode sair: 2 dias depois do envio, caindo dentro da
+ * janela de envio (08:00–19:00 America/Sao_Paulo, seg–sáb). Se os 2 dias
+ * caírem fora da janela (fim de semana, depois das 19h), empurra para a
+ * próxima abertura — o follow-up nunca sai fora do horário de abordagem.
+ */
+export function calcularFollowUpNaJanela(agora: Date, knobs?: ChannelKnobsJanela): Date {
+  return calcularProximoEnvioNaJanela(agora, DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP * 86400, knobs);
 }

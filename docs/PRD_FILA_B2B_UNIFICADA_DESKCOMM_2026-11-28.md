@@ -212,6 +212,8 @@ Regra pendente: se `pendente_wpp` significar aguardando resposta do lead, não e
 - respeitar `channel_knobs` existente;
 - nunca agendar para fora da janela;
 - persistir `next_send_at` para auditoria.
+- pausa entre lotes VALE (rewire, 03/dez/2026): o lote `completed` com `pause_until` no futuro é lido e respeitado — antes, só o lote `active` era lido e a pausa não era aplicada (o envio seguinte saía 59 s depois do anterior).
+- teto diário (rewire, 03/dez/2026): o `daily_limit` da campanha (`config`, padrão 10) é respeitado; atingido, o item volta para `pending` e tenta no dia seguinte — o teto não falha o item.
 
 ## 8. Idempotência e concorrência
 
@@ -309,5 +311,20 @@ Métricas:
 - repositório/CI da Maxtec definido;
 - release publicada pelo CI;
 - VPS atualizada por imagem publicada;
+
+## 15. Rewire do disparo — a mensagem é escrita pelo agente (03/dez/2026)
+
+Decisão do dono (02/dez/2026 19:03, início autorizado 03/dez/2026 12:56). Antes, a fila mandava sozinha um texto fixo sem chamar o agente, e o agente só entrava quando alguém respondia. A fila continua dona de tempo/ordem/ritmo; quem escreve a mensagem é o agente, na hora, com os dados da empresa.
+
+- Na hora do envio, a fila chama o agente da origem e ele escreve a mensagem com o `system_prompt` da versão PUBLICADA (chamada única de modelo, sem tools, teto de 300 tokens de saída). Nunca texto fixo, nunca duas mensagens iguais.
+- Modelo fora do ar (ou agente sem versão publicada, ou texto vazio): nada é enviado — o item volta para `pending` e tenta em 15 min. Não existe fallback genérico.
+- O link do site NUNCA sai na primeira mensagem nem no follow-up — só conforme o roteiro (Estado 4 do SDR, após autorização do cliente). O `site_url` entra no brief só como contexto, e qualquer URL que o modelo vazar é tirada na validação.
+- Agente por origem, sem misturar, fail-closed: `site_gerado` → SDR (`22222222-2222-4222-2222-222222222222`); `hunter_b2b` → B2B (`b2b00000-0000-4000-a000-000000000001`). A origem decide na ingestão E no envio (o `agent_id` gravado é ignorado no envio). Boas-vindas (SaaS) e suporte ficam fora da fila.
+- A resposta volta para quem abordou: o envio grava o agente da origem como ativo na conversa (`active_ai_agent_id`), e o degrau de origem do `resolve-turn-agent` (0c, acima do roteador) resolve o turno pelo agente do item da fila — imune ao classificador.
+- Follow-up (decisão do dono, 03/dez/2026): 2 dias depois do envio, se não responder, dentro da janela de envio. Um follow-up só por abordagem (não encadeia). Se o lead responder, o follow-up é CANCELADO, não falho. Coluna `finalidade` (`abordagem_inicial` | `followup`) em `prospecting_queue_items`.
+- Handoff por palavra solta jamais acontece: `para`, `pare`, `parar`, `chega`, `humano`, `humana`, `cancelar` não têm força de handoff (denylist em código; as versões publicadas seguem com as keywords configuradas). Frases específicas (`falar com humano`, `pessoa real`, `atendente`, `stop`, `operador`, `suporte`) seguem valendo. A guarda de robô vale também para o ramo de keywords.
+- Falha de envio no canal (`msg.status === "failed"`) falha o ITEM com o motivo do canal — nunca é marcada `sent` e não avança a cadência.
+- Correção de dados (migration 9518): os itens `hunter_b2b` com `agent_id` do SDR (22222222) são corrigidos para o B2B (b2b00000) no deploy — só `pending`/`reserved`; o que já foi enviado, falhou ou foi cancelado é histórico.
+- A janela NÃO muda: segue 08:00–19:00 seg–sáb. A mudança para 20h é configuração por canal, ainda não confirmada — não entra no código.
 - canário autorizado e validado;
 - rollback comprovado.

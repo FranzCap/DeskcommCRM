@@ -719,23 +719,61 @@ export function overrideLlmDoAgente(
 }
 
 /**
+ * PALAVRAS QUE NUNCA PASSAM A CONVERSA POR KEYWORD (rewire, 03/dez/2026).
+ *
+ * A detecção por keyword é substring simples — e substring de palavra comum
+ * casa em quase toda frase em português. Medido em produção:
+ * - "para" passou a conversa da Energy Field para humano para sempre: a
+ *   saudação automática dela ("Para agendar uma visita...") casou a keyword;
+ * - "pare"/"parar" casam dentro de "aparece", "parece", "preparar",
+ *   "disparar" — e o pedido de parar mensagem já é pego em contexto pelo
+ *   detector de opt-out (`lib/opt-out/deteccao.ts`), não precisa da keyword;
+ * - "chega" casa dentro de "chegou"/"chegada" — e o opt-out ambíguo já soma
+ *   "chega" ("me deixa em paz", "chega");
+ * - "humano"/"humana" sozinhas casam qualquer menção à palavra — a intenção
+ *   segue coberta pelas frases "falar com humano" e "pessoa real";
+ * - "cancelar" sozinho saiu da lista de opt-out pela mesma razão (#4579:
+ *   casava o menu "confirmar, remarcar ou cancelar?").
+ *
+ * A lista é aplicada em `palavrasDePassagem` (todo caminho que lê a versão)
+ * e de novo em `matchesHandoffKeyword` (quem passa a lista crua): palavra
+ * comum não vira handoff por nenhum caminho. O pedido explícito de humano
+ * continua valendo — pelas frases específicas e pela detecção determinística
+ * (`detectHumanHandoffRequest`).
+ */
+export const PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF: readonly string[] = [
+  "para",
+  "pare",
+  "parar",
+  "chega",
+  "humano",
+  "humana",
+  "cancelar",
+];
+
+/**
  * `ai_agent_versions.handoff_keywords` como `matchesHandoffKeyword` as espera:
- * minúsculas, sem espaço de borda, sem vazias. Exportada para quem lê a versão
- * por outro caminho (o worker de clima, pelo cliente admin) casar igual ao turno.
+ * minúsculas, sem espaço de borda, sem vazias e sem palavra comum (ver acima).
+ * Exportada para quem lê a versão por outro caminho (o worker de clima, pelo
+ * cliente admin) casar igual ao turno.
  */
 export function palavrasDePassagem(brutas: readonly string[] | null | undefined): string[] {
-  return (brutas ?? []).map((k) => k.toLowerCase().trim()).filter((k) => k !== '');
+  return (brutas ?? [])
+    .map((k) => k.toLowerCase().trim())
+    .filter((k) => k !== "" && !PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF.includes(k));
 }
 
 /**
  * Detecção de handoff por keywords CONFIGURADAS na tela (soma-se à detecção
  * determinística regex do engine — nunca a substitui). Case-insensitive,
  * substring simples: a semântica do EPIC-13 (sentinel de handoff_keywords).
+ * Palavra comum nunca casa (ver `PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF`).
  */
 export function matchesHandoffKeyword(signal: string, keywords: readonly string[]): boolean {
-  if (keywords.length === 0) return false;
+  const uteis = palavrasDePassagem(keywords);
+  if (uteis.length === 0) return false;
   const lower = signal.toLowerCase();
-  return keywords.some((k) => lower.includes(k));
+  return uteis.some((k) => lower.includes(k));
 }
 
 /** Exact authenticated version, including a draft: uses the production projection. */
