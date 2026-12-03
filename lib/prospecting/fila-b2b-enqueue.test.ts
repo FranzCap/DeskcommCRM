@@ -21,10 +21,12 @@ import { enfileirarItemFilaB2B, type EnqueueFilaB2BInput } from "./fila-b2b-stor
 const h = vi.hoisted(() => ({
   ativoExistente: false,
   insertsNaFila: 0,
+  /** valores do último INSERT na fila (ordem das colunas do INSERT). */
+  ultimoInsertFila: null as unknown[] | null,
 }));
 
 function fakePool(): unknown {
-  const query = vi.fn(async (sql: string) => {
+  const query = vi.fn(async (sql: string, values?: unknown[]) => {
     const s = String(sql);
     if (s === "BEGIN" || s === "COMMIT" || s === "ROLLBACK") return { rows: [] };
     if (s.includes("prospecting_legal_bases")) {
@@ -35,6 +37,7 @@ function fakePool(): unknown {
     }
     if (s.includes("INSERT INTO public.prospecting_queue_items")) {
       h.insertsNaFila += 1;
+      h.ultimoInsertFila = values ?? null;
       return { rows: [{ id: "q-novo" }] };
     }
     if (s.includes("prospecting_queue_events")) return { rows: [] };
@@ -64,6 +67,7 @@ function entrada(overrides: Partial<EnqueueFilaB2BInput> = {}): EnqueueFilaB2BIn
 beforeEach(() => {
   h.ativoExistente = false;
   h.insertsNaFila = 0;
+  h.ultimoInsertFila = null;
 });
 
 describe("enfileirarItemFilaB2B — dedupe por (org, lead, campanha)", () => {
@@ -77,7 +81,7 @@ describe("enfileirarItemFilaB2B — dedupe por (org, lead, campanha)", () => {
     h.ativoExistente = true;
     const res = await enfileirarItemFilaB2B(
       fakePool() as never,
-      entrada({ finalidade: "retorno" }),
+      entrada({ finalidade: "followup" }),
     );
     expect(res).toMatchObject({
       created: false,
@@ -93,5 +97,40 @@ describe("enfileirarItemFilaB2B — dedupe por (org, lead, campanha)", () => {
     const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ campaignId: null }));
     expect(res.created).toBe(true);
     expect(h.insertsNaFila).toBe(1);
+  });
+});
+
+describe("enfileirarItemFilaB2B — rewire: o agente sai da origem, não do chamador", () => {
+  // Ordem das colunas do INSERT: org, tenant, lead, origin, finalidade,
+  // priority, status, campaign, channel, agent_id, contact, conversation,
+  // site_url, legal_basis, idempotency_key, next_send_at.
+  const AGENT_ID = 9;
+  const FINALIDADE = 4;
+  const NEXT_SEND_AT = 15;
+
+  it("hunter com agent_id do SDR no input grava o B2B (o chamador não manda)", async () => {
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ origin: "hunter_b2b", agentId: "22222222-2222-4222-2222-222222222222" }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[AGENT_ID]).toBe("b2b00000-0000-4000-a000-000000000001");
+  });
+
+  it("site sem agent_id grava o SDR", async () => {
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ agentId: null }));
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[AGENT_ID]).toBe("22222222-2222-4222-2222-222222222222");
+  });
+
+  it("follow-up grava finalidade e next_send_at", async () => {
+    const quando = new Date("2026-12-09T13:00:00Z");
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ finalidade: "followup", nextSendAt: quando }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[FINALIDADE]).toBe("followup");
+    expect(h.ultimoInsertFila?.[NEXT_SEND_AT]).toBe(quando.toISOString());
   });
 });

@@ -1,0 +1,328 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { processarItemFilaB2BNoTick } from "./fila-b2b-store";
+
+/**
+ * O TICK DO REWIRE — o que muda no envio (03/dez/2026).
+ *
+ * Cada caso roda `processarItemFilaB2BNoTick` de verdade, com o banco e o
+ * canal dublados. O que estes testes provam:
+ *
+ *  1. o agente que envia sai da ORIGEM (hunter com `agent_id` do SDR gravado
+ *     sai como B2B) e a conversa nasce grudada nele;
+ *  2. falha do canal (`msg.status === 'failed'`, caso H2O) falha o ITEM —
+ *     nunca é marcada `sent` nem avança a cadência;
+ *  3. teto diário (`daily_limit` da campanha) adia o item para pending, sem
+ *     falhar e sem enviar;
+ *  4. pausa de lote (`completed` com `pause_until` no futuro) é respeitada;
+ *  5. modelo indisponível adia o item 15 min — nunca cai para texto fixo;
+ *  6. follow-up respondido é CANCELADO, não falho.
+ *
+ * Segunda-feira 10h SP: dentro da janela (08–19h seg–sáb).
+ */
+const AGORA = new Date("2026-12-07T13:00:00Z");
+const SDR = "22222222-2222-4222-2222-222222222222";
+const B2B = "b2b00000-0000-4000-a000-000000000001";
+
+const mocks = vi.hoisted(() => ({
+  item: null as Record<string, unknown> | null,
+  batchActive: null as Record<string, unknown> | null,
+  batchPaused: null as Record<string, unknown> | null,
+  dailyLimit: 10,
+  sentToday: 0,
+  msgStatus: "sent" as string,
+  msgErrorCode: null as string | null,
+  abordagemOk: true,
+  abordagemTexto: "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
+  conversation: {
+    status: "open",
+    last_inbound_at: null as string | null,
+    last_outbound_at: null as string | null,
+    assigned_to_user_id: null,
+    bot_silenced_until: null,
+  },
+  /** toda query (pool e clients) registrada: [sql, values] */
+  chamadas: [] as Array<{ sql: string; values?: unknown[] }>,
+}));
+
+vi.mock("@/app/api/v1/messages/_handler", () => ({
+  sendMessageHandler: vi.fn(async () => ({
+    id: "msg-1",
+    status: mocks.msgStatus,
+    error_code: mocks.msgErrorCode,
+    error_message: mocks.msgErrorCode ? "número sem WhatsApp" : null,
+    external_id: "wpp-1",
+  })),
+}));
+
+vi.mock("./fila-b2b-abordagem", () => ({
+  gerarAbordagemDaFila: vi.fn(async () =>
+    mocks.abordagemOk ? { ok: true, texto: mocks.abordagemTexto } : { ok: false, reason: "modelo_indisponivel" },
+  ),
+}));
+
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: vi.fn(() => makeMockDb()),
+}));
+
+vi.mock("@/lib/atendimento/origem", () => ({
+  readServiceBoundarySupabase: vi.fn(async () => null),
+  assertServiceBoundarySupabase: vi.fn(async () => undefined),
+}));
+
+import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
+import { gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+
+/** O mesmo dublê de `fila-b2b-guard.test.ts`: campanha rodando, contato ok, org ativa. */
+function makeMockDb() {
+  return {
+    from(table: string) {
+      const chain: Record<string, unknown> = {
+        select: () => chain,
+        eq: () => chain,
+        is: () => chain,
+        maybeSingle: async () => {
+          if (table === "prospecting_campaigns") return { data: { status: "running" }, error: null };
+          if (table === "contacts")
+            return {
+              data: {
+                id: "contact-1",
+                is_blocked: false,
+                ai_opt_out: false,
+                force_human: false,
+                is_personal: false,
+                tags: [],
+                // Base legal válida para o hunter (o site é isento do veto):
+                // consent de marketing concedido, senão a validação barra
+                // todo item hunter com "Sem base legal (LGPD)".
+                consent: { marketing: { granted_at: "2026-12-01T00:00:00Z" } },
+                source: "whatsapp",
+                is_anonymized: false,
+              },
+              error: null,
+            };
+          if (table === "conversations") return { data: mocks.conversation, error: null };
+          if (table === "organizations")
+            return { data: { id: "org-1", status: "active", suspended_at: null, redacted_at: null }, error: null };
+          if (table === "webhook_sources") return { data: null, error: null };
+          return { data: null, error: null };
+        },
+        then: (resolve: (v: unknown) => void) => {
+          if (table === "tags") return Promise.resolve({ data: [], error: null }).then(resolve);
+          return Promise.resolve({ data: [], error: null }).then(resolve);
+        },
+      };
+      return chain;
+    },
+  } as never;
+}
+
+function itemBase(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "q-1",
+    organization_id: "org-1",
+    tenant_id: 2,
+    lead_id: "lead-1",
+    origin: "hunter_b2b",
+    finalidade: "abordagem_inicial",
+    priority: 5,
+    campaign_id: "camp-1",
+    channel_session_id: "chan-1",
+    agent_id: SDR, // gravado errado (os 240 hunter); o envio usa a ORIGEM
+    contact_id: "contact-1",
+    conversation_id: "conv-1",
+    site_url: null,
+    external_id: null,
+    reference: "ref-1",
+    attempts: 1,
+    ...overrides,
+  };
+}
+
+function batchAtivo(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "batch-1",
+    batch_number: 1,
+    messages_in_batch: 1,
+    target_batch_size: 3,
+    pause_until: null,
+    next_send_at: null,
+    status: "active",
+    ...overrides,
+  };
+}
+
+function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: number } {
+  mocks.chamadas.push({ sql, values });
+  const s = String(sql);
+  if (s === "BEGIN" || s === "COMMIT" || s === "ROLLBACK") return { rows: [] };
+  // Reserva do item (CTE com SKIP LOCKED)
+  if (s.includes("FOR UPDATE OF q SKIP LOCKED")) return { rows: mocks.item ? [mocks.item] : [] };
+  // Lote ativo
+  if (s.includes("FROM public.prospecting_send_batches") && s.includes("status = 'active'"))
+    return { rows: mocks.batchActive ? [mocks.batchActive] : [] };
+  // Lote fechado em pausa
+  if (s.includes("FROM public.prospecting_send_batches") && s.includes("status = 'completed'"))
+    return { rows: mocks.batchPaused ? [mocks.batchPaused] : [] };
+  // Último número de lote
+  if (s.includes("ORDER BY batch_number DESC")) return { rows: [{ batch_number: 1 }] };
+  if (s.includes("INSERT INTO public.prospecting_send_batches")) return { rows: [{ id: "batch-novo" }] };
+  if (s.includes("UPDATE public.prospecting_send_batches")) return { rows: [] };
+  // Recuperação de presos em reserved
+  if (s.includes("status = 'reserved'") && s.includes("RETURNING id")) return { rows: [], rowCount: 0 };
+  // Teto diário
+  if (s.includes("config->>'daily_limit'")) return { rows: [{ daily_limit: String(mocks.dailyLimit) }] };
+  if (s.includes("count(*)::text AS total")) return { rows: [{ total: String(mocks.sentToday) }] };
+  // Enqueue do follow-up (legal bases + dedupe + insert)
+  if (s.includes("prospecting_legal_bases")) return { rows: [{ id: "lb-1", revoked_at: null }] };
+  if (s.includes("SELECT id FROM public.prospecting_queue_items")) return { rows: [] };
+  if (s.includes("INSERT INTO public.prospecting_queue_items")) return { rows: [{ id: "q-followup" }] };
+  if (s.includes("FROM public.messages")) return { rows: [{ body: "Olá! Primeira mensagem." }] };
+  if (s.includes("prospecting_queue_events")) return { rows: [] };
+  // UPDATEs de status / next_send_at / sticky
+  if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
+    return { rows: [] };
+  throw new Error(`SQL não previsto no dublê: ${s.slice(0, 90)}`);
+}
+
+function fakePool(): unknown {
+  const query = vi.fn(async (sql: string, values?: unknown[]) => rotear(sql, values));
+  const connect = vi.fn(async () => ({ query, release: () => {} }));
+  return { query, connect };
+}
+
+function chamadasCom(fragmento: string): Array<{ sql: string; values?: unknown[] }> {
+  return mocks.chamadas.filter((c) => c.sql.includes(fragmento));
+}
+
+beforeEach(() => {
+  mocks.item = itemBase();
+  mocks.batchActive = batchAtivo();
+  mocks.batchPaused = null;
+  mocks.dailyLimit = 10;
+  mocks.sentToday = 0;
+  mocks.msgStatus = "sent";
+  mocks.msgErrorCode = null;
+  mocks.abordagemOk = true;
+  mocks.conversation = {
+    status: "open",
+    last_inbound_at: null,
+    last_outbound_at: null,
+    assigned_to_user_id: null,
+    bot_silenced_until: null,
+  };
+  mocks.chamadas = [];
+  vi.mocked(sendMessageHandler).mockClear();
+  vi.mocked(gerarAbordagemDaFila).mockClear();
+});
+
+describe("processarItemFilaB2BNoTick — rewire", () => {
+  it("envia com o agente da ORIGEM (hunter sai como B2B mesmo com SDR gravado) e agenda o follow-up", async () => {
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const envio = vi.mocked(sendMessageHandler).mock.calls[0];
+    expect(envio?.[1]).toMatchObject({ actor: { type: "ai_agent", id: B2B, role: "ai_operator" } });
+    expect(envio?.[2]).toMatchObject({ conversation_id: "conv-1", body: mocks.abordagemTexto });
+    // A conversa nasce grudada no B2B (degrau de origem do turno).
+    const sticky = chamadasCom("active_ai_agent_id");
+    expect(sticky).toHaveLength(1);
+    expect(sticky[0]?.values).toEqual(["conv-1", "org-1", B2B]);
+    // A cadência avançou (UPDATE no lote).
+    expect(chamadasCom("UPDATE public.prospecting_send_batches")).toHaveLength(1);
+    // O follow-up foi enfileirado (segundo INSERT na fila, com finalidade followup).
+    const inserts = chamadasCom("INSERT INTO public.prospecting_queue_items");
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]?.values?.[4]).toBe("followup");
+  });
+
+  it("sent × failed (H2O): o canal falhou, o item falha — não vira sent nem avança a cadência", async () => {
+    mocks.msgStatus = "failed";
+    mocks.msgErrorCode = "wpp_numero_sem_whatsapp";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({
+      processed: true,
+      queueItemId: "q-1",
+      status: "failed",
+      reason: "wpp_numero_sem_whatsapp",
+    });
+    // O item foi marcado failed (com o motivo do canal)...
+    const statusFailed = chamadasCom("SET status = $3").filter((c) => c.values?.[2] === "failed");
+    expect(statusFailed.length).toBeGreaterThanOrEqual(1);
+    // ...e NADA de sent: nenhum UPDATE de aceite, nenhum avanço de lote, nenhum follow-up.
+    expect(chamadasCom("SET status = 'sent'")).toHaveLength(0);
+    expect(chamadasCom("UPDATE public.prospecting_send_batches")).toHaveLength(0);
+    expect(chamadasCom("INSERT INTO public.prospecting_queue_items")).toHaveLength(0);
+    expect(chamadasCom("active_ai_agent_id")).toHaveLength(0);
+  });
+
+  it("teto diário atingido: o item volta para pending, sem enviar e sem falhar", async () => {
+    mocks.sentToday = 10;
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "teto_diario_atingido" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    const adiados = chamadasCom("SET status = 'pending', next_send_at");
+    expect(adiados).toHaveLength(1);
+    expect(new Date(String(adiados[0]?.values?.[2])).getTime()).toBeGreaterThan(AGORA.getTime());
+  });
+
+  it("pausa de lote: lote fechado com pause_until no futuro segura o envio", async () => {
+    mocks.batchActive = null;
+    const fimDaPausa = new Date(AGORA.getTime() + 10 * 60 * 1000);
+    mocks.batchPaused = batchAtivo({
+      id: "batch-0",
+      messages_in_batch: 3,
+      pause_until: fimDaPausa,
+      status: "completed",
+    });
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "lote_em_pausa_anti_ban" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    expect(vi.mocked(gerarAbordagemDaFila)).not.toHaveBeenCalled();
+    const adiados = chamadasCom("SET status = 'pending', next_send_at");
+    expect(adiados).toHaveLength(1);
+    expect(adiados[0]?.values?.[2]).toBe(fimDaPausa.toISOString());
+  });
+
+  it("modelo indisponível: o item volta para pending em 15 min — nunca texto fixo", async () => {
+    mocks.abordagemOk = false;
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "modelo_indisponivel" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    const adiados = chamadasCom("SET status = 'pending', next_send_at");
+    expect(adiados).toHaveLength(1);
+    const quando = new Date(String(adiados[0]?.values?.[2])).getTime();
+    expect(quando).toBeGreaterThan(AGORA.getTime());
+    expect(quando).toBeLessThanOrEqual(AGORA.getTime() + 30 * 60 * 1000);
+  });
+
+  it("follow-up respondido: o item é CANCELADO, não falho, e o tick não relança", async () => {
+    mocks.item = itemBase({ finalidade: "followup" });
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: "2026-12-08T10:00:00Z",
+      last_outbound_at: "2026-12-07T13:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({
+      processed: true,
+      queueItemId: "q-1",
+      status: "cancelled",
+      reason: "followup_respondido",
+    });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    const cancelados = chamadasCom("SET status = $3").filter((c) => c.values?.[2] === "cancelled");
+    expect(cancelados.length).toBeGreaterThanOrEqual(1);
+  });
+});

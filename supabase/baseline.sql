@@ -93066,3 +93066,23 @@ alter table public.prospecting_legal_bases add constraint prospecting_legal_base
 alter table public.prospecting_queue_items drop constraint if exists prospecting_queue_items_origin_check;
 alter table public.prospecting_queue_items add constraint prospecting_queue_items_origin_check
   check (origin in ('site_gerado', 'hunter_b2b'));
+
+-- ---------------------------------------------------------------------------
+-- 9518: Rewire do disparo da Fila B2B (finalidade + agente hunter corrigido)
+-- ---------------------------------------------------------------------------
+-- `add column if not exists` é idempotente; `drop` antes do `add` porque
+-- `add constraint` não é idempotente, e num clone que já tem a constraint a
+-- versão vigente é esta. O UPDATE é idempotente por construção (só casa o
+-- agente errado em item ainda ativo).
+alter table public.prospecting_queue_items add column if not exists finalidade text not null default 'abordagem_inicial';
+
+alter table public.prospecting_queue_items drop constraint if exists prospecting_queue_items_finalidade_check;
+alter table public.prospecting_queue_items add constraint prospecting_queue_items_finalidade_check
+  check (finalidade in ('abordagem_inicial', 'followup'));
+
+update public.prospecting_queue_items
+   set agent_id = 'b2b00000-0000-4000-a000-000000000001',
+       updated_at = now()
+ where origin = 'hunter_b2b'
+   and agent_id = '22222222-2222-4222-2222-222222222222'
+   and status in ('pending', 'reserved');

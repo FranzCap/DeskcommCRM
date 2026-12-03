@@ -74,6 +74,7 @@ import type { Logger } from '../obs/logger';
 import type { LlmEdgeConfig } from '../edge/llm/run-model-call';
 import { temIaDeSempre } from '../edge/llm/credentials';
 import { agenteDaCampanhaDaConversa, agenteDaCampanhaDeEntrada } from './agente-da-campanha';
+import { agenteDaFilaDaConversa } from './agente-da-fila';
 import { agentePorRemetente } from './sender-routing';
 import { registrarDecisaoDoRoteador } from './router-decision-log';
 import { loadActiveRouter, type LoadedRouter, type RouterMember } from './router-config';
@@ -117,7 +118,9 @@ export interface TurnAgentResolution {
     | 'no_match'
     | 'classifier_failed'
     /** A conversa nasceu de uma campanha que declarou agente (migration 0267). */
-    | 'campanha';
+    | 'campanha'
+    /** A conversa nasceu de uma abordagem da Fila B2B (rewire, 03/dez/2026). */
+    | 'fila_b2b';
   /**
    * Fluxo de atendimento que o membro casado aponta (migration 0394; 0237 na branch do autor). O turno
    * começa o fluxo para o contato; `null` = nenhum. Só rótulos casados o trazem
@@ -191,6 +194,12 @@ export interface ResolveTurnAgentDeps {
    * gravada pela INGESTÃO, que nenhum dublê de `db` simples reproduz.
    */
   agenteDaCampanhaDeEntrada?: typeof agenteDaCampanhaDeEntrada;
+  /**
+   * O degrau da FILA B2B (rewire, 03/dez/2026): a conversa que nasceu de uma
+   * abordagem da fila é atendida pelo agente da origem do item. Injetável
+   * pelo mesmo motivo dos degraus de campanha.
+   */
+  agenteDaFila?: typeof agenteDaFilaDaConversa;
   loadActiveRouter?: typeof loadActiveRouter;
   loadPublishedAgentConfigById?: typeof loadPublishedAgentConfigById;
   loadPublishedAgentConfig?: typeof loadPublishedAgentConfig;
@@ -501,6 +510,39 @@ export async function resolveTurnAgent(
       }
       deps.log.warn(
         'agente da campanha de entrada sem versão publicada; seguindo pela régua do número',
+        { tenantId: input.tenantId, conversationId: input.conversationId },
+      );
+    }
+
+    // ─── Degrau 0c: a FILA B2B que criou esta conversa (rewire, 03/dez/2026) ───
+    //
+    // Mesmo lugar e mesmo porquê dos degraus de campanha, com uma conversa que
+    // não nasceu de campanha nenhuma: a fila abordou, e o item da fila sabe
+    // quem abordou (o agente da origem). Sem este degrau, a resposta cai no
+    // roteador, que classifica a INTENÇÃO da resposta — não a origem — e um
+    // lead hunter perguntando preço vira SaaS, ou um lead de site cai no SDR
+    // pelo desempate do agente publicado da sessão. A fila é a razão de a
+    // conversa existir, e ela sabe algo que o classificador não tem como
+    // inferir.
+    //
+    // Vale em TODO turno da conversa que nasceu da fila. Conversa NOVA do
+    // mesmo contato volta à régua do número, e a troca explícita de agente no
+    // meio da conversa continua valendo.
+    const _agenteDaFila = deps.agenteDaFila ?? agenteDaFilaDaConversa;
+    const idDaFila = await _agenteDaFila(db, input.tenantId, input.conversationId);
+    if (idDaFila !== null) {
+      const config = await _loadAgentById(db, input.tenantId, idDaFila);
+      if (config !== null) {
+        deps.log.info('turno pelo agente da fila B2B (origem do item)', {
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          agentId: config.agentId,
+          agentVersionId: config.versionId,
+        });
+        return { config, routerId: null, intentName: null, confidence: null, outcome: 'fila_b2b' };
+      }
+      deps.log.warn(
+        'agente da fila sem versão publicada; seguindo pela régua do número',
         { tenantId: input.tenantId, conversationId: input.conversationId },
       );
     }

@@ -54,6 +54,7 @@ import { computeCostCents } from "./cost";
 // O par (provedor, modelo) é a MESMA régua de todos os caminhos de execução
 // (seam, pontos, mídia, embedding e aqui) — issue #2377.
 import { ParProvedorModeloInvalidoError, validarParProvedorModelo } from "@/lib/ai/par-provedor-modelo";
+import { palavrasDePassagem } from "@/lib/agent-engine/agent/agent-config";
 import { finalizeRun } from "./finalize";
 import { sendFinalResponse } from "./finalize";
 import { finalizeHandoff } from "./handoff";
@@ -139,7 +140,10 @@ interface AgentRow {
 }
 
 function buildSentinelRegex(keywords: string[]): RegExp | null {
-  const cleaned = keywords.filter((k) => typeof k === "string" && k.trim().length > 0);
+  // As palavras passam por `palavrasDePassagem`: palavra comum ("para",
+  // "pare", "cancelar"...) nunca vira handoff — nem aqui, nem no turno
+  // (ver `PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF`, rewire 03/dez/2026).
+  const cleaned = palavrasDePassagem(keywords);
   if (cleaned.length === 0) return null;
   const escaped = cleaned.map((k) => k.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   return new RegExp(`(${escaped.join("|")})`, "i");

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
 
-import { escolherAgenteDoNumero, loadPublishedAgentConfig, loadPublishedAgentConfigById } from './agent-config';
+import { escolherAgenteDoNumero, loadPublishedAgentConfig, loadPublishedAgentConfigById, matchesHandoffKeyword, palavrasDePassagem } from './agent-config';
 
 const baseRow = {
   agent_id: 'a1', version_id: 'v1', agent_name: 'Vendedor', system_prompt: 'p',
@@ -444,5 +444,44 @@ describe('público por origem — prospecção e atendimento no mesmo número', 
     const escolha = await escolherAgenteDoNumero(pool, 'org1', NUMERO, CONTATO);
     expect(escolha.config?.agentId).toBe('atendimento');
     expect(escolha.motivo).toBe('publico_liberou');
+  });
+});
+
+describe('handoff por keyword — palavras comuns nunca passam (rewire)', () => {
+  // As keywords CONFIGURADAS nas versões publicadas (SDR v8 / B2B v2 / SaaS v18):
+  const CONFIGURADAS = [
+    'falar com humano', 'atendente', 'pessoa real', 'chega', 'pare', 'parar',
+    'para', 'humano', 'humana', 'cancelar', 'stop', 'operador', 'suporte',
+  ];
+
+  it('palavrasDePassagem tira as 7 comuns e mantém as 6 específicas', () => {
+    expect(palavrasDePassagem(CONFIGURADAS).sort()).toEqual([
+      'atendente', 'falar com humano', 'operador', 'pessoa real', 'stop', 'suporte',
+    ]);
+  });
+
+  it('"Para agendar uma visita" (saudação automática) não passa para humano', () => {
+    expect(matchesHandoffKeyword('Para agendar uma visita, digite 1', CONFIGURADAS)).toBe(false);
+  });
+
+  it('"pare" não casa dentro de "aparece"', () => {
+    expect(matchesHandoffKeyword('aparece amanhã?', CONFIGURADAS)).toBe(false);
+  });
+
+  it('"cancelar" não casa no menu "confirmar, remarcar ou cancelar?"', () => {
+    expect(matchesHandoffKeyword('confirmar, remarcar ou cancelar?', CONFIGURADAS)).toBe(false);
+  });
+
+  it('"humano" sozinho não passa para humano', () => {
+    expect(matchesHandoffKeyword('sou humano, não robô', CONFIGURADAS)).toBe(false);
+  });
+
+  it('frases específicas continuam passando para humano', () => {
+    expect(matchesHandoffKeyword('quero falar com humano', CONFIGURADAS)).toBe(true);
+    expect(matchesHandoffKeyword('tem pessoa real aí?', CONFIGURADAS)).toBe(true);
+    expect(matchesHandoffKeyword('me passa um atendente', CONFIGURADAS)).toBe(true);
+    expect(matchesHandoffKeyword('stop', CONFIGURADAS)).toBe(true);
+    expect(matchesHandoffKeyword('chama o operador', CONFIGURADAS)).toBe(true);
+    expect(matchesHandoffKeyword('preciso de suporte', CONFIGURADAS)).toBe(true);
   });
 });

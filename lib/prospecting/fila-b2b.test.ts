@@ -4,6 +4,10 @@ import { NextRequest } from "next/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   PRIORIDADE_POR_ORIGEM,
+  AGENTE_POR_ORIGEM,
+  agentePorOrigem,
+  DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP,
+  calcularFollowUpNaJanela,
   calcularProximoEnvioNaJanela,
   garantirMinutoESegundoDiferentes,
   gerarIdempotencyKey,
@@ -137,18 +141,40 @@ describe("Fila B2B unificada — regras de negócio, cadência, LGPD e sabotagem
     expect(store).toContain("q.external_id IS NULL");
     expect(store).toContain("b.revoked_at IS NULL");
     expect(store).toContain("revogarBaseLegalPorOptOut");
-    expect(store).toContain("marcaDaSaida(organizationId, { semMemo: true })");
     expect(migration).toContain("-- manifest:");
     expect(migration).toContain("ENABLE ROW LEVEL SECURITY");
     expect(migration).toContain("tenant_id = 2 OR origin = 'site_gerado'");
   });
 
-  it("saída sem DOM: corpo da mensagem usa marcaDaSaida e nunca fixa a marca", () => {
+  it("rewire: o store NÃO tem mais texto fixo de abordagem — a mensagem vem do agente", () => {
     const store = fs.readFileSync(path.join(process.cwd(), "lib/prospecting/fila-b2b-store.ts"), "utf8");
-    // Afirma que a montagem da mensagem usa a marca resolvida
-    expect(store).toContain("Olá! Sou da equipe ${marca.nome}.");
-    // Afirma que a marca não foi fixada no store
-    expect(store).not.toMatch(/Sou da equipe [A-Za-z0-9_-]+\./);
+    // O defeito que o rewire corrige: a fila montava o texto sozinha. Estes
+    // dois templates não podem voltar — a mensagem sai de gerarAbordagemDaFila.
+    expect(store).not.toContain("segue o link exclusivo do seu site já publicado");
+    expect(store).not.toContain("Olá! Sou da equipe ${marca.nome}.");
+    expect(store).not.toContain("Gostaria de apresentar uma oportunidade exclusiva para sua empresa.");
+    expect(store).toContain("gerarAbordagemDaFila");
+    expect(store).toContain("abordagem.texto");
+  });
+
+  it("agente por origem: site vai para o SDR, hunter vai para o B2B, sem fallback", () => {
+    expect(Object.keys(AGENTE_POR_ORIGEM).sort()).toEqual(["hunter_b2b", "site_gerado"]);
+    expect(AGENTE_POR_ORIGEM.site_gerado).toBe("22222222-2222-4222-2222-222222222222");
+    expect(AGENTE_POR_ORIGEM.hunter_b2b).toBe("b2b00000-0000-4000-a000-000000000001");
+    expect(agentePorOrigem("site_gerado")).toBe("22222222-2222-4222-2222-222222222222");
+    expect(agentePorOrigem("hunter_b2b")).toBe("b2b00000-0000-4000-a000-000000000001");
+    // Fail-closed: origem sem agente não cai no SDR por default.
+    expect(agentePorOrigem("origem_que_nao_existe" as never)).toBeNull();
+  });
+
+  it("follow-up: 2 dias depois do envio, dentro da janela", () => {
+    expect(DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP).toBe(2);
+    // Segunda 10h SP + 2 dias = quarta 10h SP (dentro da janela).
+    const segunda = new Date("2026-12-07T13:00:00Z");
+    expect(calcularFollowUpNaJanela(segunda).toISOString()).toBe("2026-12-09T13:00:00.000Z");
+    // Sexta 10h SP + 2 dias = domingo 10h (fora da janela) → segunda 10h SP.
+    const sexta = new Date("2026-12-04T13:00:00Z");
+    expect(calcularFollowUpNaJanela(sexta).toISOString()).toBe("2026-12-07T13:00:00.000Z");
   });
 });
 
