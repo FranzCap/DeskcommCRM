@@ -110,9 +110,13 @@ describe("validarTextoDaAbordagem", () => {
 });
 
 describe("lerDadosDoLeadParaAbordagem", () => {
-  it("prefere o display_name do contato e traz cidade/estado", async () => {
+  it("usa o nome escolhido do contato (resolvedor central) e traz cidade/estado", async () => {
+    // O brief usa `nomeDoContato`: o nome ESCOLHIDO no CRM (`name`,
+    // "Energia Solar Ltda") vence o nome do perfil do WhatsApp
+    // (`display_name`, "Energia Solar") — a ordem é a do resolvedor central
+    // (issue #906), não a da cadeia remontada à mão que a cerca proíbe.
     const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
-    expect(dados).toEqual({ nomeEmpresa: "Energia Solar", cidade: "Campina Grande do Sul", estado: "PR" });
+    expect(dados).toEqual({ nomeEmpresa: "Energia Solar Ltda", cidade: "Campina Grande do Sul", estado: "PR" });
   });
 
   it("sem contato, usa o título do lead", async () => {

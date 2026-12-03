@@ -31,6 +31,7 @@ import type { ModelMessage } from "ai";
 
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
+import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { loadPublishedAgentConfigById } from "@/lib/agent-engine/agent/agent-config";
 import {
   llmEdgeConfigFromEnv,
@@ -73,6 +74,11 @@ export type GerarAbordagemResult =
  * Lê o mínimo do lead para o brief: nome da empresa (contato, senão o título
  * do lead), cidade/estado (contato, quando houver). Sem isso o agente
  * escreveria no escuro — e texto no escuro é texto genérico.
+ *
+ * O nome vem do resolvedor central `nomeDoContato` — o nome ESCOLHIDO no CRM
+ * (`name`) vence o nome do perfil do WhatsApp (`display_name`), e identificador
+ * técnico nunca vira nome (issue #906). A cadeia NÃO é remontada aqui: a cerca
+ * de `rotulo-do-contato` reprova qualquer cópia nova do fallback à mão.
  */
 export async function lerDadosDoLeadParaAbordagem(
   pool: pg.Pool,
@@ -99,7 +105,7 @@ export async function lerDadosDoLeadParaAbordagem(
     const c = contato.rows[0];
     const l = lead.rows[0];
     return {
-      nomeEmpresa: c?.display_name?.trim() || c?.name?.trim() || l?.title?.trim() || null,
+      nomeEmpresa: (nomeDoContato(c) ?? l?.title?.trim()) || null,
       cidade: c?.city?.trim() || null,
       estado: c?.state?.trim() || null,
     };

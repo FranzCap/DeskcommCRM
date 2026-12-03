@@ -256,6 +256,14 @@ describe("fiação — o turno USA a guarda nos DOIS pontos de decisão", () => 
 
   it("o pedido explícito só passa acompanhado de `!ehRespostaDeRobo` (caminho automático e assistido)", () => {
     expect((FONTE.match(/detectHumanHandoffRequest\(texto\)/gu) ?? []).length).toBe(2);
-    expect((FONTE.match(/!ehRespostaDeRobo\(texto, /gu) ?? []).length).toBe(2);
+    // Desde o rewire (03/dez/2026) cada um dos 2 pontos de decisão guarda os
+    // DOIS caminhos: o padrão determinístico E a palavra-chave configurada —
+    // 2 pontos × 2 ramos = 4 aplicações. O handoff por palavra solta ("para")
+    // jamais deve acontecer, e a contagem abaixo prova que o ramo de keywords
+    // também está guardado nos 2 pontos (e não só o determinístico).
+    expect((FONTE.match(/!ehRespostaDeRobo\(texto, /gu) ?? []).length).toBe(4);
+    expect(
+      (FONTE.match(/!ehRespostaDeRobo\(texto, [^)]+\)\s*&&\s*matchesHandoffKeyword/gu) ?? []).length,
+    ).toBe(2);
   });
 });
