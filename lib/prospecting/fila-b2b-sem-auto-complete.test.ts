@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * que vive de `site_ready` futuros. Nenhum caminho a reativa depois, então o
  * próximo site pronto falhava ao enviar com
  * `campanha_pausada_ou_dados_indisponiveis`. Medido no tenant 77 (campanha
- * 59586b81, sessão WAHA WORKING, fila vazia no momento do tick).
+ * 59586b81, sessão do canal ativa, fila vazia no momento do tick).
  *
  * A regra nova: sem candidato e sem item pendente, a campanha da fila B2B
  * fica `running` e ociosa, esperando o próximo `site_ready`. Só o tenant
