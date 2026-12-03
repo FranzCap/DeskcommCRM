@@ -133,6 +133,26 @@ async function fusoDaOrganizacaoNoBanco(db: pg.PoolClient, org: string): Promise
   return fusoUtilizavel(rows[0]?.timezone);
 }
 
+/**
+ * A campanha é da FILA B2B quando existe uma fonte de webhook apontando para
+ * ela (`fila_b2b_campaign_id`): é a fonte que diz de quem a campanha é
+ * (`fila_b2b_campaign_id` → `fila_b2b_tenant_id`). A fila nunca se desliga
+ * sozinha — só o tenant pausa no admin — então o tick não pode marcá-la como
+ * `completed` quando a fila esvazia: nenhum caminho a reativa depois, e o
+ * próximo `site_ready` falharia ao enviar.
+ */
+export async function ehCampanhaDaFilaB2B(
+  db: pg.PoolClient,
+  organizationId: string,
+  campaignId: string,
+): Promise<boolean> {
+  const { rows } = await db.query<{ eh_fila_b2b: boolean }>(
+    "select exists(select 1 from public.webhook_sources where organization_id=$1 and fila_b2b_campaign_id=$2) as eh_fila_b2b",
+    [organizationId, campaignId],
+  );
+  return rows[0]?.eh_fila_b2b ?? false;
+}
+
 export async function sendNextCandidate(
   pool: pg.Pool,
   db: pg.PoolClient,
@@ -300,12 +320,17 @@ export async function sendNextCandidate(
     // terminou. O consumo da fila roda no mesmo tick, depois deste laço, e a
     // validação do envio exige a campanha `running` — completar aqui faria o
     // item falhar com `campanha_pausada_ou_dados_indisponiveis`. Sem item
-    // pendente, a campanha terminou de verdade e completa como antes.
+    // pendente, a campanha terminou de verdade e completa como antes — EXCETO
+    // a campanha da fila B2B, que nunca se desliga sozinha: sem candidato e
+    // sem item ela fica `running` e ociosa, esperando o próximo `site_ready`.
+    // Só o tenant desliga, pausando no admin. Completar aqui deixaria o
+    // próximo item sem caminho de volta — nenhum código reativa a campanha.
     const { rows: fila } = await db.query<{ tem_pendente: boolean }>(
       "select exists(select 1 from public.prospecting_queue_items where organization_id=$1 and campaign_id=$2 and status='pending') as tem_pendente",
       [c.organization_id, c.id],
     );
     if (fila[0]?.tem_pendente) return;
+    if (await ehCampanhaDaFilaB2B(db, c.organization_id, c.id)) return;
     await db.query(
       "update prospecting_campaigns set status='completed',updated_at=now() where organization_id=$1 and id=$2 and status='running'",
       [c.organization_id, c.id],
