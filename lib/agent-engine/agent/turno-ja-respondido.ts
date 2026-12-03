@@ -30,6 +30,22 @@
  * turno que viu a mensagem e decidiu não enviar (veto, handoff, erro) não conta,
  * e o turno seguinte responde normalmente. Só `inbound_turn` entra na régua —
  * follow-up de retomada não é resposta à pergunta do cliente.
+ *
+ * ## O refinamento (medido em produção, 2026-12-03)
+ *
+ * A régua calava o turno errado de outro jeito: um retry de job antigo
+ * anotava ter visto a última mensagem do cliente sem respondê-la, e os
+ * envios aceitos dele eram de mensagens anteriores. "Viu e enviou" era
+ * verdade para mensagens velhas — e a régua concluía "já respondido",
+ * calando o turno da mensagem nova em silêncio. O cliente ficava sem
+ * resposta nenhuma (caso CT Gile Ribeiro: a mensagem das 17:15 foi
+ * marcada como vista por um retry, e o turno dela foi pulado).
+ *
+ * Por isso "respondeu" exige também que o envio tenha saído DEPOIS da
+ * última mensagem do cliente (`o.created_at > u.em`): a régua agora é
+ * "viu E enviou DEPOIS dela". A condição da anotação continua valendo —
+ * o turno que leu antes de a mensagem chegar e enviou depois segue sem
+ * calar o turno dela (o defeito de 2026-09-24 acima).
  */
 import type pg from 'pg';
 
@@ -128,6 +144,7 @@ export async function ultimaInboundJaRespondida(
           and o.conversation_id = $2
           and u.em is not null
           and (j.payload->>'ultima_inbound_vista_em')::timestamptz >= u.em
+          and o.created_at > u.em
      ) as respondida`,
     [alvo.organizationId, alvo.conversationId, alvo.contactId, alvo.jobId],
   );
