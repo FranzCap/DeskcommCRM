@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   contato: { name: "Energia Solar Ltda", display_name: "Energia Solar", city: "Campina Grande do Sul", state: "PR" },
   leadTitle: "Energia Solar Ltda",
   poolThrows: false,
+  /** Cópia do tenant devolvida pela query de `fralib_tenant_settings` (null = sem cópia). */
+  tenantCopy: null as Record<string, unknown> | null,
 }));
 
 vi.mock("@/lib/agent-engine/agent/agent-config", () => ({
@@ -45,6 +47,8 @@ function fakePool(): unknown {
       if (mocks.poolThrows) throw new Error("banco fora");
       if (String(sql).includes("FROM public.contacts")) return { rows: [mocks.contato] };
       if (String(sql).includes("FROM public.crm_leads")) return { rows: [{ title: mocks.leadTitle }] };
+      if (String(sql).includes("fralib_tenant_settings"))
+        return { rows: mocks.tenantCopy ? [{ payload: mocks.tenantCopy }] : [] };
       throw new Error(`SQL não previsto no dublê: ${String(sql).slice(0, 80)}`);
     }),
   };
@@ -71,6 +75,7 @@ beforeEach(() => {
     "Olá! Vi que a Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?";
   mocks.modelThrows = false;
   mocks.poolThrows = false;
+  mocks.tenantCopy = null;
   vi.mocked(runModelCall).mockClear();
 });
 
@@ -187,5 +192,54 @@ describe("gerarAbordagemDaFila", () => {
       expect(res.texto).not.toContain("segue o link exclusivo do seu site já publicado");
       expect(res.texto).not.toContain("http");
     }
+  });
+
+  it("bloco do tenant: nome customizado vence o Franz do prompt base", async () => {
+    mocks.agentConfig = { ...mocks.agentConfig, systemPrompt: "Você é o Franz, da FraLib." };
+    mocks.tenantCopy = {
+      tenantId: 89,
+      agent: { agent_name: "Robb", base_mode: "custom", personality: "Direto, sem rodeio." },
+    };
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    expect(String(chamada.system)).toContain("CONFIGURACAO DO TENANT");
+    expect(String(chamada.system)).toContain("Ignore o nome Franz do prompt base; seu nome é Robb");
+    expect(String(chamada.system)).toContain("Personalidade: Direto, sem rodeio.");
+  });
+
+  it("bloco do tenant: sem cópia, o prompt segue como hoje", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
+  });
+
+  it("bloco do tenant: não duplica quando o prompt já o traz", async () => {
+    mocks.agentConfig = {
+      ...mocks.agentConfig,
+      systemPrompt: "Você é o Franz, da FraLib.\n\n[CONFIGURACAO DO TENANT]\nIgnore o nome Franz do prompt base; seu nome é Robb.",
+    };
+    mocks.tenantCopy = {
+      tenantId: 89,
+      agent: { agent_name: "Robb", base_mode: "custom" },
+    };
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    expect(String(chamada.system).split("CONFIGURACAO DO TENANT")).toHaveLength(2);
+  });
+
+  it("follow-up: o brief usa os dias do knob da campanha", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, {
+      ...entradaBase,
+      finalidade: "followup",
+      diasDesdeAbordagem: 3,
+      primeiraMensagem: "Olá! Seu site ficou pronto.",
+    });
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).toContain("3 dias após a primeira");
   });
 });

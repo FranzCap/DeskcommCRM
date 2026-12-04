@@ -134,6 +134,20 @@ const schema = z.object({
    * (404); com menos de 32 caracteres também fica desligada.
    */
   TENANT_PROVISIONING_SECRET: z.string().optional().default(""),
+  /**
+   * Ligação com o admin da FraLib (dez/2026): segredo compartilhado do sync
+   * (`POST /api/v1/tenants/[tenantId]/settings/sync`, header
+   * `X-Fralib-Sync-Token`) e da ponte para o kanban (`POST
+   * /api/leads/{id}/sdr-stage` na FraLib, mesmo header). O MESMO valor tem de
+   * estar nas envs dos dois lados, no deploy. Vazio = sync e ponte desligados
+   * (401 / sem envio); com menos de 32 caracteres o sync também recusa.
+   */
+  FRALIB_SYNC_TOKEN: z.string().optional().default(""),
+  /**
+   * Base da API da FraLib (ex.: `https://seunegociofralib.site`), sem barra
+   * final. Só a ponte Deskcomm → kanban usa; vazia = ponte desligada.
+   */
+  FRALIB_BASE_URL: z.string().optional().default(""),
 
   // Laboratório local de extensões: origem HTTP exata em 127.0.0.1. O cliente
   // recusa a exceção se a URL do app não for loopback. Vazio mantém HTTPS público.

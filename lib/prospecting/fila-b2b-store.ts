@@ -16,16 +16,87 @@ import {
   gerarIdempotencyKey,
   validarOrigemParaTenant,
   sortearIntervaloMensagemSegundos,
+  sortearIntervaloComKnobs,
   sortearPausaLoteSegundos,
   sortearTamanhoLote,
   janelaEnvioAbertaSaoPaulo,
   calcularProximoEnvioNaJanela,
   calcularFollowUpNaJanela,
   garantirMinutoESegundoDiferentes,
+  type ChannelKnobsJanela,
   type OrigemFilaB2B,
   type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
 import { gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+import {
+  carregarKnobsDaFila,
+  lerFollowUpDiasDaCampanha,
+  type KnobsDaFila,
+} from "./tenant-config-fralib";
+import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
+
+/** `KnobsDaFila` → o shape de janela que as regras puras esperam. */
+export function knobsDaFilaParaJanela(knobs: KnobsDaFila): ChannelKnobsJanela {
+  return {
+    window_start_hour: knobs.windowStartHour,
+    window_end_hour: knobs.windowEndHour,
+    allow_sunday: knobs.allowSunday,
+    prospeccao_dias: knobs.prospeccaoDias,
+  };
+}
+
+/**
+ * Knobs da fila para o tick: a sessão do canal vem da fonte de fila da org
+ * (ou do item, quando ele já foi reservado). Sem sessão ou sem linha em
+ * `channel_knobs` valem os defaults de hoje (8–19h seg–sáb, 180–240s) —
+ * nenhuma org muda de comportamento por não ter configurado nada.
+ */
+export async function carregarKnobsDaFilaParaTick(
+  pool: pg.Pool,
+  organizationId: string,
+  channelSessionId?: string | null,
+): Promise<KnobsDaFila> {
+  let sessao = channelSessionId ?? null;
+  if (!sessao) {
+    try {
+      const { rows } = await pool.query<{ fila_b2b_channel_session_id: string | null }>(
+        `SELECT fila_b2b_channel_session_id FROM public.webhook_sources
+          WHERE organization_id = $1 AND fila_b2b_channel_session_id IS NOT NULL LIMIT 1`,
+        [organizationId],
+      );
+      sessao = rows?.[0]?.fila_b2b_channel_session_id ?? null;
+    } catch {
+      sessao = null;
+    }
+  }
+  return carregarKnobsDaFila(pool, organizationId, sessao);
+}
+
+/** Registra o rastro da ponte no `prospecting_queue_events` (best-effort). */
+async function registrarRastroDaPonte(
+  pool: pg.Pool,
+  organizationId: string,
+  queueItemId: string,
+  requestId: string,
+  enviada: boolean,
+  stage: string,
+): Promise<void> {
+  try {
+    await pool.query(
+      `INSERT INTO public.prospecting_queue_events (organization_id, queue_item_id, event_type, request_id, payload)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [
+        organizationId,
+        queueItemId,
+        enviada ? "ponte_kanban_enviada" : "ponte_kanban_falhou",
+        requestId,
+        JSON.stringify({ stage }),
+      ],
+    );
+  } catch {
+    // O rastro não pode derrubar o envio — o log da ponte já registrou.
+  }
+}
 
 export interface EnqueueFilaB2BInput {
   organizationId: string;
@@ -413,12 +484,14 @@ export async function avancarCadenciaAposEnvio(
   channelSessionId: string,
   batch: SendBatchState,
   agora: Date = new Date(),
+  knobs?: KnobsDaFila,
 ): Promise<{ proximoEnvio: Date; loteFechado: boolean }> {
+  const janela = knobs ? knobsDaFilaParaJanela(knobs) : undefined;
   const novasMensagens = batch.messagesInBatch + 1;
   if (novasMensagens >= batch.targetBatchSize) {
     // Lote concluído: pausa de 10 a 15 min (600 a 900s) com variação humana anti-padrão
     const pausaSegundos = sortearPausaLoteSegundos();
-    let dataPausa = calcularProximoEnvioNaJanela(agora, pausaSegundos);
+    let dataPausa = calcularProximoEnvioNaJanela(agora, pausaSegundos, janela);
     dataPausa = garantirMinutoESegundoDiferentes(dataPausa, agora);
 
     await client.query(
@@ -432,9 +505,12 @@ export async function avancarCadenciaAposEnvio(
     );
     return { proximoEnvio: dataPausa, loteFechado: true };
   } else {
-    // Dentro do lote: intervalo entre mensagens de 3 a 4 min (180 a 240s)
-    const intervaloSegundos = sortearIntervaloMensagemSegundos();
-    let dataProximo = calcularProximoEnvioNaJanela(agora, intervaloSegundos);
+    // Dentro do lote: intervalo entre mensagens — dos knobs do canal
+    // (throttle + jitter) quando há, senão 180–240s como sempre.
+    const intervaloSegundos = knobs
+      ? sortearIntervaloComKnobs(knobs.throttleSeconds, knobs.jitterSeconds)
+      : sortearIntervaloMensagemSegundos();
+    let dataProximo = calcularProximoEnvioNaJanela(agora, intervaloSegundos, janela);
     dataProximo = garantirMinutoESegundoDiferentes(dataProximo, agora);
 
     await client.query(
@@ -488,8 +564,8 @@ export async function tetoDiarioAtingido(
 }
 
 /**
- * Agenda o follow-up da abordagem: 2 dias depois do envio, se não responder
- * (decisão do usuário, 03/dez/2026), dentro da janela de envio.
+ * Agenda o follow-up da abordagem: `followup_days` depois do envio (knob da
+ * campanha, default 2), se não responder, dentro da janela de envio do canal.
  *
  * É um SEGUNDO item da fila para o mesmo lead/campanha — mesma origem, mesmo
  * agente, mesma conversa — com `finalidade='followup'` e `next_send_at` no
@@ -504,6 +580,10 @@ export async function agendarFollowUpFilaB2B(
   requestId: string,
   agora: Date = new Date(),
 ): Promise<EnqueueFilaB2BResult> {
+  const [dias, knobs] = await Promise.all([
+    lerFollowUpDiasDaCampanha(pool, item.organization_id, item.campaign_id),
+    carregarKnobsDaFilaParaTick(pool, item.organization_id, item.channel_session_id),
+  ]);
   return enfileirarItemFilaB2B(pool, {
     organizationId: item.organization_id,
     tenantId: item.tenant_id,
@@ -521,7 +601,7 @@ export async function agendarFollowUpFilaB2B(
     conversationId: item.conversation_id,
     siteUrl: item.site_url,
     finalidade: "followup",
-    nextSendAt: calcularFollowUpNaJanela(agora),
+    nextSendAt: calcularFollowUpNaJanela(agora, knobsDaFilaParaJanela(knobs), dias),
   });
 }
 
@@ -699,7 +779,9 @@ async function lerUltimaMensagemEnviada(
 
 /**
  * Consome efetivamente o próximo item da Fila B2B dentro da rodada de tickProspecting:
- * 1. Respeita estritamente a janela 08:00–19:00 America/Sao_Paulo (seg–sáb, domingo suspenso);
+ * 1. Respeita a janela de envio DOS KNOBS DO CANAL (`channel_knobs`: janela,
+ *    `prospeccaoDias`, domingo — o admin é o controle da janela; sem linha no
+ *    canal valem os defaults 08:00–19:00 seg–sáb);
  * 2. Recupera automaticamente itens presos em 'reserved' (>10min);
  * 3. Valida cadência anti-ban na tabela prospecting_send_batches (pausas entre mensagens e lotes);
  * 4. Reserva atomicamente via FOR UPDATE SKIP LOCKED;
@@ -851,8 +933,15 @@ export async function processarItemFilaB2BNoTick(
     return { processed: false, reason: "pool_indisponivel" };
   }
 
-  // 1. Verificação rígida de janela de envio
-  if (!janelaEnvioAbertaSaoPaulo(agora)) {
+  // 1. Verificação rígida de janela de envio — dos KNOBS DO CANAL
+  // (`channel_knobs`: janela, `prospeccaoDias`, domingo), não mais das
+  // constantes 8–19h seg–sáb. Sem linha no canal, os defaults reproduzem o
+  // comportamento de hoje — nenhuma org muda por não ter configurado nada.
+  // O admin passa a ser o controle da janela: o tick OBEDECE o que o admin
+  // mandou (via sync); a janela do tenant 2 no admin será corrigida para
+  // 8–19h por outro implementador.
+  let knobs = await carregarKnobsDaFilaParaTick(pool, organizationId);
+  if (!janelaEnvioAbertaSaoPaulo(agora, knobsDaFilaParaJanela(knobs))) {
     return { processed: false, reason: "fora_da_janela_sao_paulo" };
   }
 
@@ -871,6 +960,13 @@ export async function processarItemFilaB2BNoTick(
     }
 
     const channelSessionId = item.channel_session_id ?? "default_channel";
+
+    // Os knobs são do CANAL do item: se ele não é o da fonte de fila
+    // (lido no passo 1), recarrega para este canal.
+    if (item.channel_session_id) {
+      knobs = await carregarKnobsDaFilaParaTick(pool, organizationId, item.channel_session_id);
+    }
+    const janela = knobsDaFilaParaJanela(knobs);
 
     // 4. Cadência anti-ban: verifica se o lote/canal está em intervalo ou pausa
     batchState = await obterOuCriarLoteAtivo(client, organizationId, channelSessionId);
@@ -922,7 +1018,7 @@ export async function processarItemFilaB2BNoTick(
       // teto não falha o item.
       const teto = await tetoDiarioAtingido(pool, organizationId, item.campaign_id);
       if (teto.atingido) {
-        const proximaJanela = calcularProximoEnvioNaJanela(agora, 12 * 3600);
+        const proximaJanela = calcularProximoEnvioNaJanela(agora, 12 * 3600, janela);
         await pool.query(
           `UPDATE public.prospecting_queue_items
            SET status = 'pending', next_send_at = $3, updated_at = now()
@@ -955,10 +1051,13 @@ export async function processarItemFilaB2BNoTick(
         finalidade: item.finalidade,
         siteUrl: item.site_url,
         primeiraMensagem,
+        ...(item.finalidade === "followup"
+          ? { diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(pool, organizationId, item.campaign_id) }
+          : {}),
         requestId,
       });
       if (!abordagem.ok) {
-        const adiado = calcularProximoEnvioNaJanela(agora, 900);
+        const adiado = calcularProximoEnvioNaJanela(agora, 900, janela);
         await pool.query(
           `UPDATE public.prospecting_queue_items
            SET status = 'pending', next_send_at = $3, updated_at = now()
@@ -1023,8 +1122,29 @@ export async function processarItemFilaB2BNoTick(
         )
         .catch(() => {});
 
+      // PONTE PARA O KANBAN (C1): follow-up enviado → stage `f1` na FraLib.
+      // O envio da ABORDAGEM não muda o stage (o lead já nasce em FILA como
+      // `pendente_wpp`). Best-effort com rastro: a ponte NUNCA derruba o
+      // envio — falha vira evento `ponte_kanban_falhou` + log, e o tick segue.
+      // Fire-and-forget de propósito: o envio já foi aceito; esperar a FraLib
+      // aqui só atrasaria a cadência.
+      if (item.finalidade === "followup") {
+        const idDoItem = item.id;
+        const leadDoItem = item.lead_id;
+        void (async () => {
+          const resultado = await notificarEventoDaPonte(
+            pool,
+            organizationId,
+            { crmLeadId: leadDoItem, queueItemId: idDoItem },
+            { tipo: "followup_enviado" },
+          );
+          await registrarRastroDaPonte(pool, organizationId, idDoItem, requestId, resultado.ok, "f1");
+        })().catch(() => {});
+      }
+
       // 6. Avança o lote e programa o próximo envio com jitter humano
-      const { proximoEnvio } = await avancarCadenciaAposEnvio(client, organizationId, channelSessionId, batchState, agora);
+      // (ritmo dos knobs do canal: throttle + jitter)
+      const { proximoEnvio } = await avancarCadenciaAposEnvio(client, organizationId, channelSessionId, batchState, agora, knobs);
 
       // Programa next_send_at no próximo item pendente da fila
       await pool.query(
@@ -1044,8 +1164,9 @@ export async function processarItemFilaB2BNoTick(
         proximo_envio: proximoEnvio.toISOString(),
       });
 
-      // 7. Follow-up: 2 dias depois do envio, se não responder. Só a
-      // abordagem agenda follow-up — o follow-up não agenda outro.
+      // 7. Follow-up: `followup_days` depois do envio (knob da campanha,
+      // default 2), se não responder. Só a abordagem agenda follow-up — o
+      // follow-up não agenda outro.
       if (item.finalidade === "abordagem_inicial") {
         // O id vai para uma const antes do `.catch`: dentro do callback o
         // TypeScript não mantém o narrowing de `item` (que é nullable).

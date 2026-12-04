@@ -16,6 +16,12 @@
 import type pg from 'pg';
 
 import { lerFraseDoAvisoConfigurada } from '@/lib/escalacao/frase-do-aviso-configurada';
+import {
+  carregarCopiaDoTenant,
+  gatilhosDeHandoffDoTenant,
+  MARCADOR_BLOCO_DO_TENANT,
+  montarBlocoConfiguracaoDoTenant,
+} from '@/lib/prospecting/tenant-config-fralib';
 
 import {
   lerFechadoEmFeriadoNacional,
@@ -652,6 +658,50 @@ export async function escolherAgenteDoNumero(
 }
 
 /**
+ * Anexa o bloco "CONFIGURACAO DO TENANT" à config publicada (dez/2026).
+ *
+ * O prompt base publicado NÃO é reescrito — o bloco só customiza: nome
+ * público, objetivo, personalidade, conhecimento, treino e handoff do admin
+ * da FraLib, lidos da cópia por tenant (`fralib_tenant_settings`). Sem cópia
+ * ou com `base_mode native` → a config volta como está (nativo).
+ *
+ * Os gatilhos de handoff do admin SOMAM-SE às keywords da versão, passando
+ * pelo MESMO filtro de palavras comuns (`palavrasDePassagem`): a denylist
+ * ["para","pare","parar","chega","humano","humana","cancelar"] e a guarda de
+ * robô continuam valendo e nunca são afrouxadas pelo tenant.
+ *
+ * Fail-safe: qualquer erro de leitura devolve a config sem o bloco — a
+ * leitura nunca derruba o turno nem o envio.
+ */
+export async function comBlocoDoTenant(
+  db: pg.Pool,
+  organizationId: string,
+  config: PublishedAgentConfig,
+): Promise<PublishedAgentConfig> {
+  try {
+    const copia = await carregarCopiaDoTenant(db, organizationId);
+    if (copia === null) return config;
+    const bloco = montarBlocoConfiguracaoDoTenant(copia);
+    const extras = palavrasDePassagem(gatilhosDeHandoffDoTenant(copia));
+    const keywords =
+      extras.length > 0
+        ? [...config.handoffKeywords, ...extras.filter((k) => !config.handoffKeywords.includes(k))]
+        : config.handoffKeywords;
+    if (bloco === null && extras.length === 0) return config;
+    return {
+      ...config,
+      systemPrompt:
+        bloco !== null && !config.systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)
+          ? `${config.systemPrompt}\n\n${bloco}`
+          : config.systemPrompt,
+      handoffKeywords: keywords,
+    };
+  } catch {
+    return config;
+  }
+}
+
+/**
  * Agente publicado do número, ou `null`.
  *
  * Delega para `escolherAgenteDoNumero` — a régua do público é UMA, no mesmo
@@ -666,7 +716,9 @@ export async function loadPublishedAgentConfig(
   channelSessionId: string,
   contactId?: string | null,
 ): Promise<PublishedAgentConfig | null> {
-  return (await escolherAgenteDoNumero(db, organizationId, channelSessionId, contactId)).config;
+  const config = (await escolherAgenteDoNumero(db, organizationId, channelSessionId, contactId)).config;
+  if (config === null) return null;
+  return comBlocoDoTenant(db, organizationId, config);
 }
 
 /**
@@ -692,7 +744,7 @@ export async function loadPublishedAgentConfigById(
   );
   const r = rows[0];
   if (r === undefined) return null;
-  return mapAgentConfigRow(r);
+  return comBlocoDoTenant(db, organizationId, mapAgentConfigRow(r));
 }
 
 /**

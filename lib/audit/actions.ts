@@ -1795,6 +1795,10 @@ export const AUDIT_ACTIONS = [
   // do payload diverge do tenant da fila da fonte — evento recusado com 409,
   // nenhum lead criado. Metadata leva só os dois tenant_ids.
   "webhook.inbound_tenant_divergente",
+  // Sync de config do admin da FraLib (dez/2026): a FraLib empurrou a config
+  // do tenant e o CRM guardou a cópia + aplicou os knobs. Metadata leva o
+  // mapa `aplicado` (o que cada seção fez).
+  "fralib.tenant_settings_sync",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */
