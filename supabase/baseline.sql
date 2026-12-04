@@ -93086,3 +93086,20 @@ update public.prospecting_queue_items
  where origin = 'hunter_b2b'
    and agent_id = '22222222-2222-4222-2222-222222222222'
    and status in ('pending', 'reserved');
+
+-- ---------------------------------------------------------------------------
+-- 9520: Guarda de sessão da Fila B2B + liga/desliga automático por WhatsApp
+-- ---------------------------------------------------------------------------
+-- `add column if not exists` é idempotente; o índice parcial é idempotente por
+-- `if not exists`. A coluna é a marca que separa a pausa AUTOMÁTICA (sem
+-- WhatsApp conectado) da pausa manual do tenant: só a automática volta
+-- sozinha quando o número voltar.
+alter table public.prospecting_campaigns
+  add column if not exists pausada_por_falta_de_whatsapp boolean not null default false;
+
+comment on column public.prospecting_campaigns.pausada_por_falta_de_whatsapp is
+  'A campanha foi pausada por falta de WhatsApp conectado? true = o tick a retoma sozinho quando a sessão voltar a WORKING; false = pausa de quem opera (ou início/retomada/arquivamento) e ninguém a retoma sem clique.';
+
+create index if not exists prospecting_sem_whatsapp_pausada
+  on public.prospecting_campaigns (organization_id)
+  where status = 'paused' and pausada_por_falta_de_whatsapp;

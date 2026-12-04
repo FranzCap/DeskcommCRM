@@ -543,11 +543,26 @@ export async function reservarProximoItemFilaB2B(
          SELECT q.id, b.reference AS reference
          FROM public.prospecting_queue_items q
          JOIN public.prospecting_legal_bases b ON b.id = q.legal_basis_id
+         -- GUARDA DE SESSÃO (03/dez/2026): a reserva só acontece com a
+         -- campanha RODANDO e a sessão WORKING. Sem ela, o primeiro tick com
+         -- o WhatsApp caído PAUSAVA a campanha e QUEIMAVA 1 item como failed
+         -- no mesmo tick — a validação exigia a campanha running e o catch
+         -- marcava o item como falho por um motivo que não era dele. LEFT
+         -- JOIN de propósito: item sem campanha/sessão (dado incompleto)
+         -- continua reservando e falha como dados_de_envio_incompletos,
+         -- como antes — a guarda só barra o que EXISTE e está fora do ar.
+         LEFT JOIN public.prospecting_campaigns c
+           ON c.id = q.campaign_id AND c.organization_id = q.organization_id
+         LEFT JOIN public.channel_sessions s
+           ON s.id = q.channel_session_id AND s.organization_id = q.organization_id
+           AND s.archived_at IS NULL
          WHERE q.organization_id = $1
            AND q.status = 'pending'
            AND q.external_id IS NULL
            AND b.revoked_at IS NULL
            AND (q.next_send_at IS NULL OR q.next_send_at <= now())
+           AND (c.id IS NULL OR c.status = 'running')
+           AND (s.id IS NULL OR s.status = 'WORKING')
          ORDER BY q.priority DESC, q.created_at ASC
          FOR UPDATE OF q SKIP LOCKED
          LIMIT 1
@@ -702,12 +717,17 @@ async function lerUltimaMensagemEnviada(
  * 1. Respeita estritamente a janela 08:00–19:00 America/Sao_Paulo (seg–sáb, domingo suspenso);
  * 2. Recupera automaticamente itens presos em 'reserved' (>10min);
  * 3. Valida cadência anti-ban na tabela prospecting_send_batches (pausas entre mensagens e lotes);
- * 4. Reserva atomicamente via FOR UPDATE SKIP LOCKED;
+ * 4. Reserva atomicamente via FOR UPDATE SKIP LOCKED — só com a campanha
+ *    `running` e a sessão `WORKING` (guarda de sessão: sem WhatsApp conectado,
+ *    nenhum item é tocado — a campanha pausa antes, e a fila não queima lead);
  * 5. Se houver dados de envio (conversation_id e canal), executa o envio real via sendMessageHandler
  *    com assertServiceBoundarySupabase e assertProspectingDelivery — a mensagem é ESCRITA PELO
  *    AGENTE DA ORIGEM na hora (rewire), nunca texto fixo; respeita o teto diário da campanha;
  * 6. Registra external_id e status 'sent' ou marca status de falha com evento auditável —
  *    falha do canal (`msg.status === 'failed'`) falha o ITEM, não o esconde como `sent`;
+ *    `queued`/`sending` devolve o item a `pending` (nada saiu) — só `sent`,
+ *    `delivered` e `read` contam como envio aceito. Se a campanha pausar entre
+ *    a reserva e o envio, o item também volta a `pending`, sem falhar;
  * 7. Grava o agente da origem como ativo na conversa e agenda o follow-up (2 dias, se não responder).
  */
 export async function validarEnvioItemFilaB2B(
@@ -1007,6 +1027,27 @@ export async function processarItemFilaB2BNoTick(
         return { processed: true, queueItemId: item.id, status: "failed", reason: motivo };
       }
 
+      // `queued` NÃO É ENVIO: o canal aceita a mensagem na fila SEM entregar
+      // (sessão fora do ar, número sem WhatsApp) e o item marcava 'sent' sem
+      // nada sair. `queued`, `sending` e qualquer status que não seja um dos
+      // terminais de entrega devolvem o item a `pending` — sem queimar a
+      // tentativa, sem avançar a cadência, sem agendar follow-up. Só `sent`,
+      // `delivered` e `read` contam como envio aceito.
+      if (msg.status !== "sent" && msg.status !== "delivered" && msg.status !== "read") {
+        await pool.query(
+          `UPDATE public.prospecting_queue_items
+           SET status = 'pending', updated_at = now()
+           WHERE id = $1 AND organization_id = $2`,
+          [item.id, organizationId],
+        );
+        logger.warn("[fila-b2b] mensagem ficou em fila no canal; item devolvido a pending", {
+          organization_id: organizationId,
+          queue_item_id: item.id,
+          status_no_canal: msg.status,
+        });
+        return { processed: false, queueItemId: item.id, reason: "mensagem_em_fila_no_canal" };
+      }
+
       const externalId = msg.external_id ?? msg.id ?? `sent-${randomUUID()}`;
       await registrarEnvioAceitoFilaB2B(pool, organizationId, item.id, externalId, requestId);
 
@@ -1092,6 +1133,38 @@ export async function processarItemFilaB2BNoTick(
           motivo: "followup_respondido",
         }).catch(() => {});
         return { processed: true, queueItemId: item.id, status: "cancelled", reason: "followup_respondido" };
+      }
+      if (err instanceof ProspectingError && err.message === "campanha_pausada_ou_dados_indisponiveis") {
+        // A CAMPANHA PAUSOU ENTRE A RESERVA E O ENVIO (o botão no admin, ou
+        // o próprio tick na pausa automática): o item NÃO falhou — volta a
+        // `pending` para a próxima rodada, quando a campanha voltar. Sem
+        // isto, o erro caía no catch geral e o item era marcado 'failed' por
+        // um motivo que não é dele (o tick pausava e queimava 1 item no
+        // mesmo tick). Só vale quando a campanha ESTÁ pausada — campanha
+        // ainda `running` com dado faltando (agente, contato) não é pausa:
+        // cai no caminho geral abaixo e falha como antes.
+        const campanha = await pool
+          .query<{ status: string }>(
+            "select status from prospecting_campaigns where organization_id=$1 and id=$2",
+            [organizationId, item.campaign_id],
+          )
+          .catch(() => ({ rows: [] as Array<{ status: string }> }));
+        if (campanha.rows[0]?.status === "paused") {
+          await pool
+            .query(
+              `UPDATE public.prospecting_queue_items
+               SET status = 'pending', updated_at = now()
+               WHERE id = $1 AND organization_id = $2`,
+              [item.id, organizationId],
+            )
+            .catch(() => {});
+          logger.info("[fila-b2b] campanha pausou no meio do envio; item devolvido a pending", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            campanha_id: item.campaign_id,
+          });
+          return { processed: false, queueItemId: item.id, reason: "campanha_pausada" };
+        }
       }
       const errMsg = err instanceof Error ? err.message : String(err);
       await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, { erro: errMsg }).catch(() => {});

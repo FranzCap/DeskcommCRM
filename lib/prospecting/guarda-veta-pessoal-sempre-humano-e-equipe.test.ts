@@ -131,6 +131,11 @@ vi.mock("@/lib/prospecting/store", () => ({
   synchronizeSearch: vi.fn(),
   validateConfig: vi.fn().mockResolvedValue(undefined),
   prepararCandidatoNoEnvio: vi.fn(),
+  // A pausa do tick compara o motivo com esta frase para marcar a pausa por
+  // falta de WhatsApp; sem ela o acesso à exportação some no mock e o tick
+  // lança antes de pausar. Valor igual ao de `store.ts`.
+  MSG_CANAL_DESCONECTADO:
+    "A conexão de saída está desconectada e precisa ser reconectada antes de a campanha continuar.",
 }));
 
 import {
