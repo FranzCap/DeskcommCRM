@@ -35,6 +35,7 @@ const CAMPANHA = "71000000-0000-4000-8000-000000000072";
 const SESSAO = "71000000-0000-4000-8000-000000000073";
 const BASE_LEGAL = "71000000-0000-4000-8000-000000000074";
 const CONTATO = "71000000-0000-4000-8000-000000000075";
+const CONTATO_ABORDAGEM = "71000000-0000-4000-8000-00000000007b";
 const AGENTE = "71000000-0000-4000-8000-000000000076";
 const CONVERSA_RESERVA = "71000000-0000-4000-8000-000000000077";
 const CONVERSA_ABORDAGEM = "71000000-0000-4000-8000-000000000078";
@@ -113,20 +114,28 @@ beforeAll(() => {
     VALUES ('${ORG}', 'fila-b2b-uuid-9523', 'Fila UUID 9523 LTDA', 'Fila UUID 9523')
     ON CONFLICT (id) DO NOTHING;
 
-    INSERT INTO public.prospecting_campaigns (id, organization_id, request_id, name, search, status)
-    VALUES ('${CAMPANHA}', '${ORG}', '${CAMPANHA}', 'Fila UUID 9523', '{}'::jsonb, 'running')
-    ON CONFLICT (id) DO NOTHING;
-
     INSERT INTO public.channel_sessions (id, organization_id, waha_session_name, webhook_secret_encrypted, status)
     VALUES ('${SESSAO}', '${ORG}', 'fila-b2b-uuid-9523', decode('00112233445566778899aabbccddeeff', 'hex'), 'WORKING')
+    ON CONFLICT (id) DO NOTHING;
+
+    -- A constraint prospecting_campaigns_running_tem_canal exige canal para
+    -- campanha running (status <> 'running' OR channel_session_id IS NOT NULL):
+    -- a campanha da fixture leva o canal da sessão semeada logo acima.
+    INSERT INTO public.prospecting_campaigns (id, organization_id, request_id, name, search, status, channel_session_id)
+    VALUES ('${CAMPANHA}', '${ORG}', '${CAMPANHA}', 'Fila UUID 9523', '{}'::jsonb, 'running', '${SESSAO}')
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.prospecting_legal_bases (id, organization_id, tenant_id, lead_id, origin, reference)
     VALUES ('${BASE_LEGAL}', '${ORG}', 2, 'lead-fila-uuid-9523', 'site_gerado', 'legitimo_interesse:lead-fila-uuid-9523')
     ON CONFLICT (id) DO NOTHING;
 
+    -- Dois contatos, um por conversa: a constraint
+    -- uniq_conversations_1to1_per_contact_session impõe 1 conversa por
+    -- (organização, contato, sessão) — a reserva e a abordagem precisam de
+    -- conversas distintas e não podem dividir o contato.
     INSERT INTO public.contacts (id, organization_id, name)
-    VALUES ('${CONTATO}', '${ORG}', 'Contato Fila UUID 9523')
+    VALUES ('${CONTATO}', '${ORG}', 'Contato Fila UUID 9523 Reserva'),
+           ('${CONTATO_ABORDAGEM}', '${ORG}', 'Contato Fila UUID 9523 Abordagem')
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.ai_agents (id, organization_id, name, system_prompt)
@@ -138,7 +147,7 @@ beforeAll(() => {
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.conversations (id, organization_id, contact_id, channel_session_id, status, last_outbound_at)
-    VALUES ('${CONVERSA_ABORDAGEM}', '${ORG}', '${CONTATO}', '${SESSAO}', 'open', now() - interval '3 days')
+    VALUES ('${CONVERSA_ABORDAGEM}', '${ORG}', '${CONTATO_ABORDAGEM}', '${SESSAO}', 'open', now() - interval '3 days')
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.prospecting_queue_items
@@ -155,7 +164,7 @@ beforeAll(() => {
        campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
        legal_basis_id, idempotency_key, sent_at)
     VALUES ('${ITEM_ABORDAGEM}', '${ORG}', 2, 'lead-abordagem-9523', 'site_gerado', 'abordagem_inicial', 10, 'sent',
-            '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO}', '${CONVERSA_ABORDAGEM}',
+            '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_ABORDAGEM}', '${CONVERSA_ABORDAGEM}',
             '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem', now() - interval '3 days')
     ON CONFLICT (id) DO NOTHING;
   `);
@@ -183,7 +192,9 @@ describe("fila B2B: as colunas de id são uuid, não text (migration 9523)", () 
 
   it("a reserva planeja e executa com a sessão WORKING de verdade", () => {
     const saida = sql(`${RESERVA_SQL};`);
-    const linhas = saida.split("\n").filter(Boolean);
+    // O psql imprime a linha devolvida E a tag `UPDATE 1` — a tag é artefato
+    // do cliente, não resultado da query; só as linhas de dados contam.
+    const linhas = saida.split("\n").filter((l) => l && !l.startsWith("UPDATE "));
     expect(
       linhas,
       `a reserva não devolveu o item pendente — o join com channel_sessions recusou ou a guarda barrou: ${saida}`,

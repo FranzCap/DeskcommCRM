@@ -766,7 +766,9 @@ beforeAll(() => {
           insert into public.prospecting_queue_items
             (organization_id, tenant_id, lead_id, origin, priority, status, legal_basis_id, idempotency_key, channel_session_id)
           values
-            (v_org, 2, 'lead-rls-inv-' || v_org::text, 'site_gerado', 10, 'pending', v_prospect_legal_id, 'idem-rls-inv-' || v_org::text, v_sess::text)
+            -- migration 9523: channel_session_id é uuid, não text — o cast
+            -- para text quebrava o planejamento (uuid = text) e o seed morria.
+            (v_org, 2, 'lead-rls-inv-' || v_org::text, 'site_gerado', 10, 'pending', v_prospect_legal_id, 'idem-rls-inv-' || v_org::text, v_sess)
           returning id into v_prospect_item_id;
         else
           select id into v_prospect_item_id from public.prospecting_queue_items where organization_id = v_org limit 1;
