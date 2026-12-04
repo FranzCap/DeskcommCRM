@@ -22,6 +22,7 @@ import {
   janelaEnvioAbertaSaoPaulo,
   calcularProximoEnvioNaJanela,
   calcularFollowUpNaJanela,
+  DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP,
   garantirMinutoESegundoDiferentes,
   type ChannelKnobsJanela,
   type OrigemFilaB2B,
@@ -603,6 +604,132 @@ export async function agendarFollowUpFilaB2B(
     finalidade: "followup",
     nextSendAt: calcularFollowUpNaJanela(agora, knobsDaFilaParaJanela(knobs), dias),
   });
+}
+
+export interface VarreduraFollowUpsVencidosResultado {
+  /** Abordagens vencidas encontradas (com conversa elegível para follow-up). */
+  verificados: number;
+  /** Follow-ups enfileirados de verdade (item novo na fila). */
+  agendados: number;
+  /** Já tinham follow-up (o dedupe do enqueue barrou) — nada a fazer. */
+  ignorados: number;
+  /** Falhas ao enfileirar um lead (a varredura seguiu para o próximo). */
+  erros: number;
+}
+
+/**
+ * Varredura de follow-ups vencidos da Fila B2B (decisão do usuário, 04/dez/2026):
+ * o follow-up passa a ir PELA FILA, no ritmo dela, para TODOS os tenants.
+ *
+ * Por que ela existe: o follow-up só era agendado no passo 7 do
+ * `processarItemFilaB2BNoTick`, logo depois de uma abordagem ENVIADA PELA
+ * FILA. A abordagem que saiu POR FORA da fila — envio direto pelo canal (os 22
+ * follow-ups de 04/dez, que ainda calaram o agente por 60 min cada um),
+ * turno ao vivo, ou antes do rewire — nunca ganhou item de follow-up, e sem
+ * varredura ela morria sem próximo passo: ninguém re-agendava, ninguém via.
+ *
+ * O que ela faz, por organização (então a regra vale para todo tenant com
+ * fila, sem tocar em provisionamento): procura abordagens enviadas há
+ * `DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP` dias ou mais, sem resposta do lead e
+ * SEM nenhum item de follow-up para o mesmo lead/campanha, e enfileira o
+ * follow-up chamando `agendarFollowUpFilaB2B` — o mesmo caminho do passo 7,
+ * com as mesmas proteções (dedupe por lead+campaign, chave de idempotência
+ * com a finalidade, mesma base legal, texto escrito pelo agente na hora do
+ * envio, nunca texto fixo).
+ *
+ * A elegibilidade da conversa é a MESMA da validação do follow-up no tick
+ * (`validarEnvioItemFilaB2B`): tem que ter a nossa abordagem
+ * (`last_outbound_at`), NÃO ter resposta (`last_inbound_at`), não estar
+ * silenciada, fechada nem com humano. O resto — campanha ligada, veto do
+ * contato, base legal, janela, teto diário — o tick re-valida na hora do
+ * envio; a varredura só não enfileira o que já nasceu inútil. Um lead com
+ * problema ao enfileirar não para a varredura: ele é contado em `erros` e
+ * a próxima rodada tenta de novo.
+ *
+ * Idempotência: a varredura só lista abordagens SEM follow-up, e o enqueue
+ * barra o segundo item ativo para o mesmo lead+campaign — rodar duas vezes
+ * (dois ticks, dois workers) não duplica nada.
+ */
+export async function varrerFollowUpsVencidosFilaB2B(
+  pool: pg.Pool,
+  organizationId: string,
+  requestId: string,
+  opcoes?: { limite?: number },
+): Promise<VarreduraFollowUpsVencidosResultado> {
+  const limite = Math.max(1, Math.min(opcoes?.limite ?? 20, 100));
+  const resultado: VarreduraFollowUpsVencidosResultado = {
+    verificados: 0,
+    agendados: 0,
+    ignorados: 0,
+    erros: 0,
+  };
+
+  const { rows } = await pool.query<ReservedQueueItem & { sent_at: string }>(
+    `SELECT q.id, q.organization_id, q.tenant_id, q.lead_id, q.origin,
+            q.finalidade, q.priority, q.status, q.campaign_id,
+            q.channel_session_id, q.agent_id, q.contact_id,
+            q.conversation_id, q.site_url, q.external_id, q.attempts,
+            q.sent_at, b.reference AS reference
+       FROM public.prospecting_queue_items q
+       JOIN public.prospecting_legal_bases b ON b.id = q.legal_basis_id
+       JOIN public.conversations c
+         ON c.id = q.conversation_id AND c.organization_id = q.organization_id
+      WHERE q.organization_id = $1
+        AND q.finalidade = 'abordagem_inicial'
+        AND q.status = 'sent'
+        AND q.sent_at <= now() - interval '1 day' * $2
+        AND NOT EXISTS (
+          SELECT 1 FROM public.prospecting_queue_items f
+           WHERE f.organization_id = q.organization_id
+             AND f.lead_id = q.lead_id
+             AND f.campaign_id IS NOT DISTINCT FROM q.campaign_id
+             AND f.finalidade = 'followup'
+        )
+        AND c.last_outbound_at IS NOT NULL
+        AND c.last_inbound_at IS NULL
+        AND c.assigned_to_user_id IS NULL
+        AND c.status NOT IN ('closed', 'resolved', 'archived', 'claimed')
+        AND (c.bot_silenced_until IS NULL OR c.bot_silenced_until < now())
+      ORDER BY q.sent_at ASC
+      LIMIT $3`,
+    [organizationId, DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP, limite],
+  );
+
+  resultado.verificados = rows.length;
+  for (const abordagem of rows) {
+    try {
+      // O follow-up vence na data da ABORDAGEM + 2 dias (não "agora + 2
+      // dias"): a abordagem já saiu há 2+ dias, então o item nasce elegível
+      // na hora — ou na próxima abertura da janela, se a data cair fora dela.
+      const res = await agendarFollowUpFilaB2B(
+        pool,
+        abordagem,
+        requestId,
+        new Date(abordagem.sent_at),
+      );
+      if (res.created) {
+        resultado.agendados += 1;
+      } else {
+        resultado.ignorados += 1;
+      }
+    } catch (err) {
+      resultado.erros += 1;
+      logger.warn("[fila-b2b] varredura de follow-up: lead pulado por falha ao enfileirar", {
+        organization_id: organizationId,
+        queue_item_id: abordagem.id,
+        lead_id: abordagem.lead_id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (resultado.verificados > 0) {
+    logger.info("[fila-b2b] varredura de follow-ups vencidos", {
+      organization_id: organizationId,
+      ...resultado,
+    });
+  }
+  return resultado;
 }
 
 /**

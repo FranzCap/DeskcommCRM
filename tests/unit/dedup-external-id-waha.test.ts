@@ -45,13 +45,22 @@
  * ⚠️ O teste entra pelo CAMINHO DE PRODUÇÃO (`dispatchWahaEvent`): a função do
  * caso é privada e o roteador é onde `fromMe` decide o ramo.
  */
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // ingest.ts importa @/lib/audit (→ supabase/server → validação de env);
 // o mock corta a cadeia sem tocar no que está sob teste.
 vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
 
+// A pausa é o observável do teste novo (eco da fila não pode calar a IA):
+// o resto do módulo continua real, só a função que cala vira espiã.
+vi.mock("@/lib/escalacao/atendimento-manual", async (importOriginal) => {
+  const real: typeof ModuloAtendimentoManual = await importOriginal();
+  return { ...real, pausarIaPorAtendimentoManual: vi.fn(async () => true) };
+});
+
 import { dispatchWahaEvent, type WahaEnvelope, type WahaPayload } from "@/lib/waha/ingest";
+import { pausarIaPorAtendimentoManual } from "@/lib/escalacao/atendimento-manual";
+import type * as ModuloAtendimentoManual from "@/lib/escalacao/atendimento-manual";
 
 interface LinhaMessage {
   id: string;
@@ -303,5 +312,41 @@ describe("eco do próprio envio — a mesma string de identidade nas duas trilha
 
     expect(messages).toHaveLength(1);
     expect(messages[0]!.external_id).toBe(BARE);
+  });
+});
+
+describe("eco do envio da fila não cala a IA — o silêncio de 'resposta fora do CRM'", () => {
+  const pausa = vi.mocked(pausarIaPorAtendimentoManual);
+
+  beforeEach(() => {
+    pausa.mockClear();
+  });
+
+  it("o eco do envio que o CRM já conhece (linha com external_id) não pausa nada", async () => {
+    // O envio da fila: a linha nasceu no CRM ANTES de falar com o canal e
+    // já carimba o id que o WAHA vai devolver no eco. É exatamente o que o
+    // envio direto NÃO fazia — e por isso cada envio direto de 04/dez virava
+    // "humano respondendo pelo celular" e calava o agente por 60 minutos,
+    // e as respostas que chegaram nessa hora ficaram sem turno e sem resposta.
+    const { admin, messages } = bancoDeMentira([{ ...ENVIO_EM_VOO, external_id: BARE }]);
+
+    await dispatchWahaEvent(admin as never, SESSION as never, envelope(ECO), "req-1");
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.external_id).toBe(BARE);
+    expect(pausa, "o eco do envio da fila calou a IA — é o defeito dos 22").not.toHaveBeenCalled();
+  });
+
+  it("controle: mensagem digitada de verdade no celular continua calando a IA", async () => {
+    // Sem este controle, um mock que nunca pausasse passaria no caso acima.
+    // Aqui não há linha nossa: o eco é uma fala humana de verdade, e a pausa
+    // tem que acontecer.
+    const { admin, messages } = bancoDeMentira();
+
+    await dispatchWahaEvent(admin as never, SESSION as never, envelope(ECO), "req-1");
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.sent_via).toBe("external_device");
+    expect(pausa).toHaveBeenCalledTimes(1);
   });
 });
