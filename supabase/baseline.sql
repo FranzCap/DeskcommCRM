@@ -93260,3 +93260,59 @@ alter table public.suporte_proativo_outbox enable row level security;
 
 revoke all on public.suporte_proativo_outbox from anon, authenticated, public;
 grant select, insert, update, delete on public.suporte_proativo_outbox to service_role;
+
+-- 9523: Fila B2B — colunas de id em texto viram uuid
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9523 (mesmo DDL). `channel_session_id` e
+-- `conversation_id` nasceram text na 9514 e os joins com `channel_sessions`
+-- e `conversations` (uuid) recusam a query no planejamento (`operator does
+-- not exist: uuid = text`), parando o tick em silêncio. `contact_id` e
+-- `agent_id` tinham o mesmo defeito latente. A guarda `data_type <> 'uuid'`
+-- faz o bloco reaplicável e no-op onde a coluna já é uuid.
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'prospecting_queue_items'
+      AND column_name = 'channel_session_id'
+      AND data_type <> 'uuid'
+  ) THEN
+    ALTER TABLE public.prospecting_queue_items
+      ALTER COLUMN channel_session_id TYPE uuid USING channel_session_id::uuid;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'prospecting_queue_items'
+      AND column_name = 'conversation_id'
+      AND data_type <> 'uuid'
+  ) THEN
+    ALTER TABLE public.prospecting_queue_items
+      ALTER COLUMN conversation_id TYPE uuid USING conversation_id::uuid;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'prospecting_queue_items'
+      AND column_name = 'contact_id'
+      AND data_type <> 'uuid'
+  ) THEN
+    ALTER TABLE public.prospecting_queue_items
+      ALTER COLUMN contact_id TYPE uuid USING contact_id::uuid;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'prospecting_queue_items'
+      AND column_name = 'agent_id'
+      AND data_type <> 'uuid'
+  ) THEN
+    ALTER TABLE public.prospecting_queue_items
+      ALTER COLUMN agent_id TYPE uuid USING agent_id::uuid;
+  END IF;
+END $$;
