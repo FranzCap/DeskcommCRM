@@ -37,8 +37,8 @@ function fakeAdmin(jaAberto: boolean, erroDoInsert: { message: string } | null =
     eq: () => chain,
     limit: () => chain,
     maybeSingle: async () => ({ data: jaAberto ? { id: "aviso-1" } : null, error: null }),
-    insert: async (linha: Record<string, unknown>) => {
-      inserts.push(linha);
+    insert: async (linha: unknown) => {
+      inserts.push(linha as Record<string, unknown>);
       return { error: erroDoInsert };
     },
   };
@@ -115,13 +115,13 @@ describe("avisarHandoffParado — um aviso por conversa parada", () => {
 
 describe("resolverAvisoDeHandoffParado — a assunção fecha o aviso", () => {
   it("resolve só o aberto desta conversa", async () => {
-    const query = vi.fn(async () => ({ rowCount: 1 }));
+    const query = vi.fn(async (_sql: string, _params: unknown[]) => ({ rowCount: 1 }));
     const resolvidos = await resolverAvisoDeHandoffParado({ query } as never, {
       tenantId: ORG,
       conversationId: CONVERSA,
     });
     expect(resolvidos).toBe(1);
-    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    const [sql, params] = query.mock.calls[0]!;
     expect(sql).toContain("status = 'resolved'");
     expect(sql).toContain("status = 'open'");
     expect(params).toEqual([ORG, REF_KIND_HANDOFF_PARADO, CONVERSA]);

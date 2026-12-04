@@ -18,7 +18,10 @@ import { describe, expect, it, vi } from "vitest";
  * par guarda+turno); nem o Postgres real.
  */
 
-import { tentarDestravarHandoffVencido } from "@/lib/escalacao/destrava-no-turno";
+import {
+  tentarDestravarHandoffVencido,
+  type DevolverHandoffVencido,
+} from "@/lib/escalacao/destrava-no-turno";
 import { prazoDoNumeroValido } from "@/lib/escalacao/devolucao-automatica";
 
 const ORG = "22222222-2222-4222-8222-222222222222";
@@ -71,7 +74,7 @@ function fakePool(c: Cenario) {
   return { query } as never;
 }
 
-const devolver = vi.fn(async () => ({ ok: true as const }));
+const devolver = vi.fn<DevolverHandoffVencido>(async () => ({ ok: true }));
 
 async function tentar(c: Cenario = {}) {
   devolver.mockClear();
