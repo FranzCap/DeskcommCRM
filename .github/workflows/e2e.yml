@@ -286,7 +286,7 @@ jobs:
       # uma rodada por parte.
       fail-fast: false
       matrix:
-        parte: [1, 2, 3, 4, 5, 6, 7, 8]
+        parte: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     # ─────────────────────────────────────────────────────────────────────────
     # A COBERTURA DEIXA DE SER PROSA DIGITADA À MÃO.
     #
@@ -782,6 +782,75 @@ jobs:
     # antes da mudança; liberar o nativo primeiro recupera folga também nela.
     # NÃO MEDIDO aqui: a nova vizinhança e o tempo real após as duas mudanças.
     # Quem os prova é o próximo e2e completo, sem rerodar o head antigo.
+    #
+    # ── 2026-12-04: uma NONA parte, porque a 7 estourou o teto ──────────────
+    #
+    # O gatilho (b) acima DISPAROU: dois cortes por relógio sem caso vermelho
+    # em 24h, os dois na parte 7 — e2e #51 (PR #23, run 47367842248: preparo
+    # 596s, suíte cortada aos 1084s, job 1682s) e e2e #52 (PR #20, run
+    # 47378754075: preparo 616s, suíte cortada aos 1065s, job 1682s). Nas duas
+    # rodadas seguintes a 7 passou, mas acima do orçamento: e2e #53 (run
+    # 47378770357: preparo 437s, suíte 1132s, job 1569s) e e2e #54 (main, run
+    # 47378842198: preparo 443s, suíte 1144s, job 1587s). A suíte da 7 precisa
+    # de ~1130–1150s; com preparo mediano (~440s) o job fica em ~1580s, e com
+    # preparo ruim (~600s, uma tentativa a mais do APT no browser) o corte
+    # chega antes do fim. Nenhum caso vermelho até o corte nas duas: a parte
+    # cresceu, não o produto.
+    #
+    # ⚠️ POR QUE NÃO BASTOU REDISTRIBUIR (a conta, com os 4 runs acima): a
+    # suíte comum soma ~6800–7400s — 7 (~1140s) + 6 (~1000s) + 1/2/3/5/8 com
+    # teto superior de ~1000–1150s cada (job verde ≤1440s menos o preparo
+    # medido). Sete partes comuns, com preparo mediano de ~420s, têm ~1020s
+    # de capacidade de suíte cada — ~7140s no total. A carga está NA
+    # capacidade: tirar 200–300s da 7 e pôr em qualquer outra a levaria a
+    # ~1250–1400s de suíte, e no dia de preparo ruim o job dela passaria de
+    # 1700s. É o argumento de 19/09 outra vez — trocar o estouro de lugar não
+    # é consertar. A nona parte soma ~1020s de capacidade; o custo é mais um
+    # job por run, ~6–7 min de preparo de runner a mais.
+    #
+    # Duas specs saem da 7 para a 9, escolhidas pelo relógio e pela vizinhança:
+    # `navegacao` (329s medidos na main em 26/10, 12 casos; 239–329s no
+    # histórico) e `prova-painel-provedores` (239s estáveis, medidos em 22/10;
+    # 199–242s no histórico). Juntas, ~568s.
+    #
+    #   parte │ suíte antes (medida) │ suíte depois (estimada) │ job depois (estimado)
+    #     7   │        ~1140s         │           ~570s         │   ~1010s (mediano) · ~1190s (preparo ruim)
+    #     9   │           —           │           ~568s         │   ~1010s (mediano) · ~1190s (preparo ruim)
+    #
+    # "Depois" é estimativa: suíte medida da 7 menos a soma das medianas das
+    # duas specs, mais o preparo mediano (~440s) ou o pior medido (616s).
+    # Todas as demais partes ficam como estão.
+    #
+    # POR QUE ESTAS DUAS PODEM IR JUNTAS PARA UMA PARTE VAZIA:
+    #   · `navegacao` reprova na parte 1 por estado do banco (run 35345305473,
+    #     menu em 900px), mas passa nas partes 2 e 7 — e a 9 é parte comum com
+    #     os MESMOS seeds das duas (`if: matrix.parte != 4`). O dado que
+    #     empurrava o menu na parte 1 não existe numa parte que só tem estas
+    #     duas specs; e o caso do menu (linha 222) roda ANTES do caso que
+    #     instala o módulo financeiro (linha 295), que é o único estado que a
+    #     spec deixa gravado — nenhuma outra spec o lê.
+    #   · `prova-painel-provedores` precisa do catálogo OpenRouter, que o passo
+    #     "Semear as fixtures que as specs não semeiam sozinhas" semeia em
+    #     TODA parte comum, 9 incluída. O caso sensível a vizinhança
+    #     ("instalação sem agente publicado") monta a própria precondição
+    #     (arquiva os publicados) desde o run 39774289053 — não herda ordem
+    #     da suíte, então numa parte sem publicador ele só não acha nada para
+    #     arquivar.
+    #   · Nenhuma das duas precisa de passo preso a número de parte (provas da
+    #     1, dublê da 2, ffmpeg da 6, causal da 8, tipos da 3, artefato da 5).
+    #   · As duas já moraram juntas nas partes 1, 2 e 7 — e a 7 fica sem o
+    #     vazamento do módulo financeiro, que nenhuma das 14 restantes lê.
+    #
+    # NÃO MEDIDO: se as duas passam na vizinhança da parte 9. Quem responde é
+    # o e2e deste PR — não esta previsão. Se `navegacao` reprovar por estado
+    # do banco na 9 como reprovou na 1, a troca medida é voltar só ela para a
+    # 7 (~900s de suíte) e deixar `prova-painel-provedores` sozinha na 9.
+    #
+    # PRÓXIMA A VIGIAR (fora deste PR): a parte 6 mediu job 1485s (#51),
+    # 1451s (#53) e 1490s (#54) — acima do orçamento de 1440s, sem corte.
+    # Com preparo ruim ela encosta no corte; quando cortar, a alavanca é a
+    # mesma desta: medir por spec e abrir a décima, não redistribuir às cegas.
+    #
     env:
       # Provider controlado; preview/assistência executam core, ferramentas e gates reais.
       INTERNAL_AGENT_RUN_STUB: "true"
@@ -1532,6 +1601,9 @@ jobs:
       # conversa `projeto` pelo service role, gera o relatório pela tela e
       # apaga tudo no fim. Não fala com WAHA nem com o Graph. PREVISÃO, não
       # medida no CI: ~60 s de caso (quatro logins).
+      # `navegacao` e `prova-painel-provedores` saíram daqui em 2026-12-04
+      # para a PARTE_9 (ver o bloco "2026-12-04" no cabeçalho): a parte 7
+      # estourou o teto duas vezes em 24h e redistribuir não cabia mais.
       SPECS_PARTE_7: >-
         celular-toque-nos-controles.spec.ts
         agente-novo-e-uso.spec.ts
@@ -1541,8 +1613,6 @@ jobs:
         extensoes-versao.spec.ts
         ia-no-celular.spec.ts
         inbox-mensagem-por-modelo.spec.ts
-        navegacao.spec.ts
-        prova-painel-provedores.spec.ts
         comercial-no-celular.spec.ts
         propostas-de-campos-do-card.spec.ts
         aviso-pelo-numero-oficial.spec.ts
@@ -1589,6 +1659,22 @@ jobs:
         respostas-rapidas-conteudos.spec.ts
         b2b-vinculos-pela-tela.spec.ts
         mcp-oauth-chatgpt.spec.ts
+
+      # ─── PARTE 9 — nasceu em 2026-12-04 como desdobramento da 7 ───
+      #
+      # É uma parte COMUM, sem desvio de ambiente: os seeds comuns
+      # (`if: matrix.parte != 4`) rodam aqui como nas demais, e nenhum passo
+      # preso a número de parte a alcança. As duas specs vieram da 7 (ver o
+      # bloco "2026-12-04" no cabeçalho): `navegacao` (~329s) e
+      # `prova-painel-provedores` (~239s), ~568s de suíte estimada. A 9 existe
+      # porque a 7 estourou o teto duas vezes em 24h e a carga comum já estava
+      # na capacidade das sete partes — redistribuir trocaria o estouro de
+      # lugar. Se `navegacao` reprovar aqui por estado do banco como reprovou
+      # na 1, a troca medida é voltar só ela para a 7 e deixar a prova sozinha
+      # na 9.
+      SPECS_PARTE_9: >-
+        navegacao.spec.ts
+        prova-painel-provedores.spec.ts
 
       # ─── FORA_DO_CI — as que ficaram fora, e o motivo de cada uma ───
       #
@@ -2595,6 +2681,7 @@ jobs:
             6) LISTA="$SPECS_PARTE_6" ;;
             7) LISTA="$SPECS_PARTE_7" ;;
             8) LISTA="$SPECS_PARTE_8" ;;
+            9) LISTA="$SPECS_PARTE_9" ;;
             *) echo "::error::parte ${{ matrix.parte }} sem lista"; exit 1 ;;
           esac
           # Falha alto se a variável vier vazia: sem isto, um typo no nome faria
@@ -2966,7 +3053,7 @@ jobs:
                       dentro { exit }
                     ' .github/workflows/e2e.yml | grep -oE "[a-z0-9-]+\.spec\.ts" | sort -u; }
           NO_DISCO=$(ls tests/e2e/*.spec.ts | wc -l | tr -d " ")
-          RODOU=$( { bloco SPECS_PARTE_1; bloco SPECS_PARTE_2; bloco SPECS_PARTE_3; bloco SPECS_PARTE_4; bloco SPECS_PARTE_5; bloco SPECS_PARTE_6; bloco SPECS_PARTE_7; bloco SPECS_PARTE_8; } | sort -u | wc -l | tr -d " ")
+          RODOU=$( { bloco SPECS_PARTE_1; bloco SPECS_PARTE_2; bloco SPECS_PARTE_3; bloco SPECS_PARTE_4; bloco SPECS_PARTE_5; bloco SPECS_PARTE_6; bloco SPECS_PARTE_7; bloco SPECS_PARTE_8; bloco SPECS_PARTE_9; } | sort -u | wc -l | tr -d " ")
           FORA_LISTA=$(bloco FORA_DO_CI)
           FORA=$(echo "$FORA_LISTA" | grep -c . || true)
           # E o recorte passa a ter CONTROLE, não só um piso.
