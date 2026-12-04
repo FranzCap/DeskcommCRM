@@ -52,6 +52,10 @@ import {
   proximaAberturaDaJanelaDaCampanha,
   retomarCampanhasNaJanela,
 } from "./janela-da-campanha";
+import {
+  pausarCampanhasSemWhatsapp,
+  retomarCampanhasComWhatsapp,
+} from "./pausa-sem-whatsapp";
 import { fusoUtilizavel } from "@/lib/tempo/fusos";
 // O carimbo do pedido da prospecção: `prospecting:` — nunca `rule:` (#3072).
 import { pedidoDaProspeccao } from "./pedido-da-prospeccao";
@@ -137,9 +141,12 @@ async function fusoDaOrganizacaoNoBanco(db: pg.PoolClient, org: string): Promise
  * A campanha é da FILA B2B quando existe uma fonte de webhook apontando para
  * ela (`fila_b2b_campaign_id`): é a fonte que diz de quem a campanha é
  * (`fila_b2b_campaign_id` → `fila_b2b_tenant_id`). A fila nunca se desliga
- * sozinha — só o tenant pausa no admin — então o tick não pode marcá-la como
- * `completed` quando a fila esvazia: nenhum caminho a reativa depois, e o
- * próximo `site_ready` falharia ao enviar.
+ * sozinha POR FALTA DE TRABALHO — só o tenant pausa no admin — então o tick
+ * não pode marcá-la como `completed` quando a fila esvazia: nenhum caminho a
+ * reativa depois, e o próximo `site_ready` falharia ao enviar. A ÚNICA pausa
+ * automática é a falta de WhatsApp (`pausada_por_falta_de_whatsapp`, decisão
+ * do usuário 03/dez/2026): sem número conectado a campanha fica desligada, e
+ * volta sozinha quando o número voltar.
  */
 export async function ehCampanhaDaFilaB2B(
   db: pg.PoolClient,
@@ -321,9 +328,12 @@ export async function sendNextCandidate(
     // validação do envio exige a campanha `running` — completar aqui faria o
     // item falhar com `campanha_pausada_ou_dados_indisponiveis`. Sem item
     // pendente, a campanha terminou de verdade e completa como antes — EXCETO
-    // a campanha da fila B2B, que nunca se desliga sozinha: sem candidato e
-    // sem item ela fica `running` e ociosa, esperando o próximo `site_ready`.
-    // Só o tenant desliga, pausando no admin. Completar aqui deixaria o
+    // a campanha da fila B2B, que nunca se desliga sozinha POR FALTA DE
+    // TRABALHO: sem candidato e sem item ela fica `running` e ociosa,
+    // esperando o próximo `site_ready`. A ÚNICA pausa automática dela é a
+    // falta de WhatsApp (`pausada_por_falta_de_whatsapp`) — e ela volta
+    // sozinha quando o número voltar. A pausa do tenant, no botão do admin,
+    // é separada e nunca é desfeita pelo tick. Completar aqui deixaria o
     // próximo item sem caminho de volta — nenhum código reativa a campanha.
     const { rows: fila } = await db.query<{ tem_pendente: boolean }>(
       "select exists(select 1 from public.prospecting_queue_items where organization_id=$1 and campaign_id=$2 and status='pending') as tem_pendente",
@@ -984,7 +994,7 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
   // e bloqueio próprio. Dentro do bloqueio elas seguravam a organização por
   // minutos (409 na tela) com 100+ leads; fora, o envio e a tela não esperam.
   const { rows: organizations } = await pool.query<{ organization_id: string }>(
-    "select pc.organization_id from prospecting_campaigns pc where (pc.status='running' or pc.search_status in ('starting','running') or pc.pausada_pela_janela) and public.fn_org_operante(pc.organization_id) group by pc.organization_id order by min(pc.updated_at) limit 20",
+    "select pc.organization_id from prospecting_campaigns pc where (pc.status='running' or pc.search_status in ('starting','running') or pc.pausada_pela_janela or pc.pausada_por_falta_de_whatsapp) and public.fn_org_operante(pc.organization_id) group by pc.organization_id order by min(pc.updated_at) limit 20",
   );
   // Segunda consulta, à parte (a primeira não muda): quem só tem rascunho/pausada.
   // Fail-open: se ela falhar, as organizações que já rodam seguem como antes.
@@ -1061,6 +1071,15 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
         const agoraDaJanela = new Date();
         await pausarCampanhasForaDaJanela(db, org, agoraDaJanela, fuso);
         await retomarCampanhasNaJanela(db, org, agoraDaJanela, fuso);
+        // O WHATSAPP DA CAMPANHA (decisão do usuário, 03/dez/2026): sem
+        // WhatsApp conectado a campanha fica DESLIGADA; conectou, ela LIGA
+        // AUTOMÁTICA — assim nenhum lead é queimado. Mesma ordem da janela
+        // (pausa antes da retomada) e antes da seleção de envio — e a marca
+        // `pausada_por_falta_de_whatsapp` é o que autoriza a volta
+        // automática. A pausa MANUAL do tenant (sem a marca) nunca é desfeita
+        // aqui.
+        await pausarCampanhasSemWhatsapp(db, org);
+        await retomarCampanhasComWhatsapp(db, org, agoraDaJanela, fuso);
         // TODAS as campanhas `running` da organização, em ordem determinística
         // (#3896). Antes era `.rows[0]` SEM `order by`: com duas campanhas em
         // números diferentes, só UMA enviava por rodada — e qual delas não era
@@ -1143,8 +1162,11 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
                 ? new Date(c.channel_down_since).getTime()
                 : null;
               if (desde !== null && Date.now() - desde >= TETO_DO_ADIAMENTO_MS) {
+                // A pausa do teto É uma pausa por falta de WhatsApp — grava a
+                // marca, senão a campanha ficaria parada até alguém notar e a
+                // volta automática (quando a sessão voltar) nunca aconteceria.
                 await db.query(
-                  "update prospecting_campaigns set status='paused',error=$3,channel_down_since=null,updated_at=now() where organization_id=$1 and id=$2",
+                  "update prospecting_campaigns set status='paused',pausada_por_falta_de_whatsapp=true,error=$3,channel_down_since=null,updated_at=now() where organization_id=$1 and id=$2",
                   [org, c.id, MSG_CANAL_DESCONECTADO],
                 );
                 logger.warn("[prospecting] reconexão além do teto; a campanha foi pausada", {
@@ -1182,10 +1204,16 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
               });
             } else {
               // Vale para todos: pausar é o certo, e o erro fica na campanha
-              // para a tela explicar a quem for retomar.
+              // para a tela explicar a quem for retomar. A marca só vai
+              // quando o motivo é EXATAMENTE o canal desconectado (a recusa
+              // de `validateConfig` para `SCAN_QR_CODE`/`FAILED`): é a pausa
+              // automática por falta de WhatsApp, que volta sozinha. Qualquer
+              // outro motivo (configuração, agente sem versão) é defeito que
+              // alguém precisa consertar — retomar sozinho faria a campanha
+              // pausar de novo no tick seguinte, em loop.
               await db.query(
-                "update prospecting_campaigns set status='paused',error=$3,updated_at=now() where organization_id=$1 and id=$2",
-                [org, c.id, motivo],
+                "update prospecting_campaigns set status='paused',pausada_por_falta_de_whatsapp=$4,error=$3,updated_at=now() where organization_id=$1 and id=$2",
+                [org, c.id, motivo, motivo === MSG_CANAL_DESCONECTADO],
               );
             }
           }
@@ -1225,7 +1253,7 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
         }
 
         await db.query(
-          "update prospecting_campaigns set updated_at=now() where organization_id=$1 and (status='running' or search_status='running' or pausada_pela_janela)",
+          "update prospecting_campaigns set updated_at=now() where organization_id=$1 and (status='running' or search_status='running' or pausada_pela_janela or pausada_por_falta_de_whatsapp)",
           [org],
         );
         processed++;

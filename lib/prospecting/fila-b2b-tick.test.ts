@@ -17,7 +17,9 @@ import { processarItemFilaB2BNoTick } from "./fila-b2b-store";
  *  5. modelo indisponível adia o item 15 min — nunca cai para texto fixo;
  *  6. follow-up respondido é CANCELADO, não falho.
  *  7. a fila NUNCA desliga sozinha: com a fila vazia o tick só volta sem
- *     item — nenhuma query toca a campanha (só o botão do admin pausa).
+ *     item — a única query que toca a campanha é a LEITURA da guarda de
+ *     sessão na reserva (só reserva com a campanha `running`); nenhuma
+ *     ESCRITA nela (só o botão do admin pausa).
  *
  * Segunda-feira 10h SP: dentro da janela (08–19h seg–sáb).
  */
@@ -361,17 +363,26 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
  */
 describe("processarItemFilaB2BNoTick — a fila nunca desliga sozinha", () => {
   it("fila vazia NÃO pausa (nem completa) a campanha: o tick só volta sem item", async () => {
-    // Sem item elegível: a reserva volta vazia e o tick para por aí. Nenhuma
-    // query toca `prospecting_campaigns` — o estado da campanha só muda pelo
-    // botão do admin (sync com `queue.enabled`). O auto-complete do worker
-    // (campanha → completed com a fila vazia) é outra PR e não é tocado aqui.
+    // Sem item elegível: a reserva volta vazia e o tick para por aí. A
+    // reserva LÊ a campanha (o LEFT JOIN da guarda de sessão: só reserva
+    // com a campanha `running` e a sessão WORKING) — e é a ÚNICA query que
+    // toca `prospecting_campaigns` aqui. O que o tick NÃO pode é ESCREVER
+    // nela: pausar ou completar a campanha com a fila vazia seria desligar
+    // a fila sozinha, e só o botão do admin pausa. O auto-complete do
+    // worker (campanha → completed com a fila vazia) é outra PR e não é
+    // tocado aqui.
     mocks.item = null;
 
     const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
 
     expect(res).toEqual({ processed: false, reason: "sem_itens_elegiveis" });
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
-    expect(chamadasCom("prospecting_campaigns")).toHaveLength(0);
+    const toquesNaCampanha = chamadasCom("prospecting_campaigns");
+    expect(toquesNaCampanha).toHaveLength(1);
+    expect(toquesNaCampanha[0]?.sql).toContain("FOR UPDATE OF q SKIP LOCKED");
+    expect(
+      toquesNaCampanha.some((c) => c.sql.toLowerCase().includes("update prospecting_campaigns")),
+    ).toBe(false);
   });
 });
 

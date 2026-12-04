@@ -78,6 +78,12 @@ vi.mock("@/lib/prospecting/store", () => ({
   synchronizeSearch: vi.fn(),
   validateConfig: vi.fn().mockResolvedValue(undefined),
   prepararCandidatoNoEnvio: mocks.prepare,
+  // O valor REAL de `store.ts`: o `catch` do tick compara o motivo da falha
+  // com ele para decidir se a pausa é por falta de WhatsApp (volta sozinha)
+  // ou defeito que alguém precisa consertar. Sem esta chave, o `vi.mock`
+  // parcial lança quando o ramo da pausa roda — e a pausa nunca é gravada.
+  MSG_CANAL_DESCONECTADO:
+    "A conexão de saída está desconectada e precisa ser reconectada antes de a campanha continuar.",
 }));
 // O preparo automático (B2) tem a suíte própria em lib/prospecting/preparo.test.ts;
 // aqui só se mede QUANDO o tick o chama (ordem, fora do bloqueio, fail-open).
@@ -86,7 +92,7 @@ import { confereWhatsapp, sendNextCandidate, tickProspecting } from "@/lib/prosp
 import { rodapeDeSaida } from "@/lib/prospecting/rodape-de-saida";
 import { ProspectingError } from "@/lib/prospecting/provider";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
-import { withProspectingLock } from "@/lib/prospecting/store";
+import { MSG_CANAL_DESCONECTADO, withProspectingLock } from "@/lib/prospecting/store";
 import { provedoresQueConferemNumero } from "@/lib/channels";
 import type { Campaign } from "@/lib/prospecting/store";
 import {
@@ -1017,6 +1023,27 @@ describe("tick da prospecção × organização que para no meio do envio", () =
     await rodar();
     expect(gravou(db, "status='paused'")).toBe(true);
     expect(gravou(db, "update prospecting_candidates set status='failed',error=$3")).toBe(true);
+    // Falha genérica NÃO é falta de WhatsApp: a pausa não leva a marca, então
+    // o tick não a retoma sozinho — alguém precisa consertar e retomar à mão.
+    const pausa = db.query.mock.calls.find(([sql]) =>
+      String(sql).includes("pausada_por_falta_de_whatsapp=$4"),
+    ) as unknown[] | undefined;
+    expect((pausa?.[1] as unknown[] | undefined)?.[3]).toBe(false);
+  });
+
+  it("falha por canal desconectado pausa COM a marca: a campanha volta sozinha quando o número voltar", async () => {
+    // A recusa de `validateConfig` para `SCAN_QR_CODE`/`FAILED` chega aqui
+    // como `ProspectingError` com a frase do canal desconectado — o mesmo
+    // motivo que o teto de 30 minutos grava. O `$4` é o que separa esta pausa
+    // automática da pausa manual do tenant.
+    const { db, rodar } = tickComEnvioQueFalha(new ProspectingError(MSG_CANAL_DESCONECTADO));
+    await rodar();
+    expect(gravou(db, "status='paused'")).toBe(true);
+    expect(gravou(db, "update prospecting_candidates set status='failed',error=$3")).toBe(true);
+    const pausa = db.query.mock.calls.find(([sql]) =>
+      String(sql).includes("pausada_por_falta_de_whatsapp=$4"),
+    ) as unknown[] | undefined;
+    expect((pausa?.[1] as unknown[] | undefined)?.[3]).toBe(true);
   });
 });
 
