@@ -62,7 +62,7 @@ import {
   TETO_DIARIO_DE_MIDIA_POR_NUMERO,
 } from "./midia-da-abordagem";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
-import { processarItemFilaB2BNoTick } from "./fila-b2b-store";
+import { processarItemFilaB2BNoTick, varrerFollowUpsVencidosFilaB2B } from "./fila-b2b-store";
 import {
   withProspectingLock,
   synchronizeSearch,
@@ -1195,6 +1195,30 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
           await processarItemFilaB2BNoTick(pool, org, requestId ?? randomUUID());
         } catch (filaErr) {
           logger.warn("[prospecting] processamento da fila b2b no tick encontrou erro não-bloqueante", {
+            organization_id: org,
+            error: filaErr instanceof Error ? filaErr.message : String(filaErr),
+          });
+        }
+        // ─── Varredura de follow-ups vencidos da Fila B2B ────────────────────
+        //
+        // A abordagem que sai pela fila agenda o follow-up na hora (passo 7
+        // do `processarItemFilaB2BNoTick`). A que saiu POR FORA da fila — WAHA
+        // direto, turno ao vivo, ou antes do rewire — nunca ganhou item de
+        // follow-up, e sem varredura ela morria sem próximo passo. A varredura
+        // encontra essas abordagens vencidas (2 dias sem resposta) e as
+        // enfileira, por organização: a regra vale para todos os tenants com
+        // fila, sem tocar em provisionamento. Erro aqui nunca impede o resto
+        // do tick — a próxima rodada tenta de novo.
+        try {
+          const varredura = await varrerFollowUpsVencidosFilaB2B(pool, org, requestId ?? randomUUID());
+          if (varredura.agendados > 0) {
+            logger.info("[prospecting] follow-ups vencidos enfileirados no tick", {
+              organization_id: org,
+              ...varredura,
+            });
+          }
+        } catch (filaErr) {
+          logger.warn("[prospecting] varredura de follow-ups da fila b2b encontrou erro não-bloqueante", {
             organization_id: org,
             error: filaErr instanceof Error ? filaErr.message : String(filaErr),
           });
