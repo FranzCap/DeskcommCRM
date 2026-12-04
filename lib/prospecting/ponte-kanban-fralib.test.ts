@@ -169,7 +169,7 @@ describe("notificarStageParaFralib", () => {
     );
     expect(r).toEqual({ ok: true });
     expect(fetchImpl).toHaveBeenCalledOnce();
-    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://fralib.test/api/leads/42/sdr-stage");
     expect((init.headers as Record<string, string>)["X-Fralib-Sync-Token"]).toBe("t".repeat(32));
     expect(JSON.parse(String(init.body))).toEqual({ tenant_id: 2, sdr_stage: "qualificado" });
@@ -180,7 +180,7 @@ describe("notificarStageParaFralib", () => {
       { tenantId: 2, fralibLeadId: 42, stage: "won", status: "convertido" },
       { ...deps, fetchImpl: fetchImpl as unknown as typeof fetch },
     );
-    expect(JSON.parse(String((fetchImpl.mock.calls[0] as [string, RequestInit])[1].body))).toEqual({
+    expect(JSON.parse(String((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({
       tenant_id: 2,
       sdr_stage: "won",
       status: "convertido",

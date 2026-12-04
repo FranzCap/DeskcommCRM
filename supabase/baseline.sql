@@ -93119,7 +93119,9 @@ begin
   end if;
 end $$;
 
-revoke all on public.fralib_tenant_settings from anon, public;
+revoke all on public.fralib_tenant_settings from anon, authenticated, public;
+
+grant select, insert, update, delete on public.fralib_tenant_settings to service_role;
 
 alter table public.prospecting_queue_events
   drop constraint if exists prospecting_queue_events_event_type_check;

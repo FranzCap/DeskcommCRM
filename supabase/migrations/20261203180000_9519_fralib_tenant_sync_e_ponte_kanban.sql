@@ -26,7 +26,9 @@ BEGIN
   END IF;
 END $$;
 
-REVOKE ALL ON public.fralib_tenant_settings FROM anon, public;
+REVOKE ALL ON public.fralib_tenant_settings FROM anon, authenticated, public;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.fralib_tenant_settings TO service_role;
 
 -- Rastro da ponte Deskcomm → kanban da FraLib: o tick registra aqui o envio
 -- (ou a falha) da notificação de stage, por item da fila. O CHECK é

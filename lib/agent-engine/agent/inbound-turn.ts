@@ -6312,20 +6312,25 @@ async function executarTurnoDoAgente(
                 idioma: idiomaDaOrg,
               });
             }
+            // PONTE PARA O KANBAN (C1): o modelo julgou e avançou o `lead_state`
+            // com evidência — o card da FraLib acompanha. "Oi" sem conteúdo não
+            // avança o passo (o `applyLeadStateUpdate` acima não retorna
+            // transição) e NADA move; sem julgamento humano nesse passo
+            // (decisão do usuário, 03/dez). `lost` não tem stage aqui: perda
+            // por desinteresse exige motivo humano — a ponte não move para
+            // PERDIDOS nesse caso. Best-effort: nunca derruba o turno.
+            //
+            // O espelho só devolve o negócio quando FALHA tendo resolvido
+            // (`MirrorResult` é `{ ok: true }` sem id no sucesso): no sucesso
+            // passa `null` e a ponte resolve o vínculo pelo contato
+            // (`resolverVinculoFralib`, passo 3 — lead mais recente do contato).
+            void notificarEventoDaPonte(
+              pool,
+              tenantId,
+              { crmLeadId: !mirror.ok ? (mirror.negocioId ?? null) : null, contactId: leadId },
+              { tipo: "avanço_do_lead_state", passo: update.transition.to },
+            ).catch(() => {});
           }
-          // PONTE PARA O KANBAN (C1): o modelo julgou e avançou o `lead_state`
-          // com evidência — o card da FraLib acompanha. "Oi" sem conteúdo não
-          // avança o passo (o `applyLeadStateUpdate` acima não retorna
-          // transição) e NADA move; sem julgamento humano nesse passo
-          // (decisão do usuário, 03/dez). `lost` não tem stage aqui: perda
-          // por desinteresse exige motivo humano — a ponte não move para
-          // PERDIDOS nesse caso. Best-effort: nunca derruba o turno.
-          void notificarEventoDaPonte(
-            pool,
-            tenantId,
-            { crmLeadId: mirror.negocioId ?? null, contactId: leadId },
-            { tipo: "avanço_do_lead_state", passo: update.transition.to },
-          ).catch(() => {});
           // F3-11: o estágio que o modelo confirmou (a máquina F2-10 gravou) — base da
           // comparação com a sugestão do classificador no fechamento do run.
           confirmedStage = update.state.stage;
