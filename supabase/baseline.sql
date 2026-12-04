@@ -93055,9 +93055,9 @@ UPDATE public.webhook_sources ws
    AND EXISTS (SELECT 1 FROM public.ai_agents a WHERE a.id = '22222222-2222-4222-2222-222222222222');
 
 -- ---------------------------------------------------------------------------
--- 9517: Outbox do suporte proativo (aviso de erro de geração de site)
+-- 9522: Outbox do suporte proativo (aviso de erro de geração de site)
 -- ---------------------------------------------------------------------------
--- Espelho idempotente da migration 9517 (mesmo DDL, mesmos grants). Tabela SÓ
+-- Espelho idempotente da migration 9522 (mesmo DDL, mesmos grants). Tabela SÓ
 -- DO SERVIDOR: RLS ligada, NENHUMA policy, REVOKE de anon/authenticated/
 -- public, GRANT dos quatro verbos só ao service_role.
 
