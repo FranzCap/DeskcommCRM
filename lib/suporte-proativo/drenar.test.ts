@@ -8,10 +8,18 @@ import type { Message } from "@/lib/types/messaging";
 const h = vi.hoisted(() => ({
   encontrar: vi.fn(async () => null as { id: string; phone_number: string | null; name: string | null } | null),
   audit: vi.fn(async () => undefined),
+  canal: null as { id: string; organization_id: string; status: string | null } | null,
 }));
 
 vi.mock("@/lib/channels/contato-por-telefone", () => ({
   encontrarContatoPorTelefoneComNome: h.encontrar,
+}));
+// A resolução da sessão (coluna do provider) mora em `lib/channels/` e é
+// provada pelo teste do próprio helper — aqui o drenador só precisa do canal
+// resolvido (ou da falta dele).
+vi.mock("@/lib/channels/sessao-por-ref", () => ({
+  buscarSessaoPorRef: async () =>
+    h.canal ? { id: h.canal.id, organization_id: h.canal.organization_id, status: h.canal.status } : null,
 }));
 vi.mock("@/lib/atendimento/origem", () => ({
   readServiceBoundarySupabase: async () => null,
@@ -85,6 +93,8 @@ function adminFalso(cfg: {
   canal: { id: string; organization_id: string; status: string | null } | null;
   conversaExistente: { id: string } | null;
 }) {
+  // O canal que o `buscarSessaoPorRef` mockado devolve nesta rodada.
+  h.canal = cfg.canal;
   const updatesConversas: Array<Record<string, unknown>> = [];
   const insertsContatos: Array<Record<string, unknown>> = [];
   const from = (tabela: string) => {

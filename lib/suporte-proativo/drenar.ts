@@ -5,8 +5,11 @@
  * Ordem por item (fail-closed em cada degrau — nada é enviado sem passar por
  * todos eles):
  * 1. o canal de suporte está `WORKING` (lido UMA vez por rodada, da tabela —
- *    nunca do WAHA direto, mesma regra do `session-watchdog`); fora do ar,
+ *    nunca direto do transporte, mesma regra do `session-watchdog`); fora do ar,
  *    a rodada inteira espera e os itens ficam `pending`, sem gastar tentativa;
+ * 1b. só entram itens de organização OPERANTE (`fn_org_operante` no SQL,
+ *    antes do `limit`): org parada não gasta nem fala — e filtrar depois
+ *    deixaria a org parada no topo para sempre, como no tick da fila B2B;
  * 2. o item é reivindicado (`pending → sending`, atômico; quem perdeu a
  *    corrida não toca no item);
  * 3. o contato do tenant é resolvido pelo `telefone_tenant` na organização
@@ -46,6 +49,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { audit } from "@/lib/audit";
 import { readServiceBoundarySupabase, assertServiceBoundarySupabase } from "@/lib/atendimento/origem";
+import { buscarSessaoPorRef } from "@/lib/channels/sessao-por-ref";
 import { encontrarContatoPorTelefoneComNome } from "@/lib/channels/contato-por-telefone";
 import { logger } from "@/lib/logger";
 import type { LlmEdgeConfig } from "@/lib/agent-engine/edge/llm/run-model-call";
@@ -55,7 +59,7 @@ import {
   CANAL_SUPORTE_ID_PREFIXO,
   LIMITE_POR_RODADA,
   MAX_TENTATIVAS_ENVIO,
-  SESSAO_WAHA_SUPORTE,
+  SESSAO_SUPORTE,
 } from "./constantes";
 import { gerarTextoDoAviso, resolverAgenteSuporte, type ItemDaOutbox, type TextoGerado } from "./mensagem";
 
@@ -73,15 +77,9 @@ export type ResumoDoDreno = {
 type CanalDeSuporte = { id: string; organization_id: string; status: string | null };
 
 async function resolverCanalDeSuporte(admin: SupabaseClient): Promise<CanalDeSuporte | null> {
-  const { data, error } = await admin
-    .from("channel_sessions")
-    .select("id, organization_id, status")
-    .eq("waha_session_name", SESSAO_WAHA_SUPORTE)
-    .is("archived_at", null)
-    .limit(1)
-    .maybeSingle();
-  if (error || !data) return null;
-  return data as CanalDeSuporte;
+  // A coluna do identificador do provider é detalhe de `lib/channels/`:
+  // aqui só vai o ref (a sessão do número de suporte).
+  return buscarSessaoPorRef(admin, SESSAO_SUPORTE);
 }
 
 function linhaParaItem(linha: Record<string, unknown>): ItemDaOutbox {
@@ -183,9 +181,14 @@ export async function drenarSuporteProativo(deps: DepsDoDreno): Promise<ResumoDo
   }
   const organizacaoDoSuporteId = canal.organization_id;
 
+  // Organização parada não gasta nem fala: o corte é no SQL, antes do
+  // `limit` (mesmo motivo do tick da fila B2B — filtrar depois deixaria a
+  // org parada no topo para sempre). O item da org parada fica `pending` e
+  // volta a ser elegível quando a org voltar a operar.
   const { rows } = await deps.pool.query(
     `select * from public.suporte_proativo_outbox
       where status = 'pending'
+        and public.fn_org_operante(organization_id)
       order by created_at asc
       limit $1`,
     [limite],

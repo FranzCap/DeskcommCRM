@@ -163,10 +163,12 @@ describe("o servidor grava e lê — e o dedup por external_id segura o reenvio"
       `insert into public.${TABELA}(organization_id, external_id, telefone_tenant, erro_tipo) values ('${ORG}', 'fralib_lead_x_falha_j1', '5511999990000', 'modelo_fora_do_ar')`,
     );
     expect(erro, "service_role não conseguiu inserir — o servidor não enfileira o aviso").toBeNull();
+    // Sem `reset role` no fim: o psql (`-tA`, sem `-q`) imprime a tag de
+    // cada comando, e o `.pop()` leria a tag `RESET` — não a contagem. A
+    // sessão morre com o script, então não há papel para restaurar.
     const quantas = sql(`
       set role service_role;
       select count(*) from public.${TABELA} where organization_id = '${ORG}' and external_id = 'fralib_lead_x_falha_j1';
-      reset role;
     `).trim().split("\n").pop();
     expect(quantas).toBe("1");
     // O reenvio exato do mesmo evento cai no índice único — sem segunda tarefa.

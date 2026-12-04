@@ -24,6 +24,9 @@ import type pg from "pg";
 import { loadPublishedAgentConfigById } from "@/lib/agent-engine/agent/agent-config";
 import { formatarParaWhatsApp } from "@/lib/agent-engine/agent/formato-whatsapp";
 import { runModelCall, type LlmEdgeConfig } from "@/lib/agent-engine/edge/llm/run-model-call";
+import { tagDeIdioma } from "@/lib/i18n/datas";
+import { IDIOMA_PADRAO, type Idioma } from "@/lib/i18n/idiomas";
+import { idiomaDaOrganizacao } from "@/lib/prospecting/idioma";
 
 import { AGENTE_SUPORTE_ID_PREFIXO } from "./constantes";
 
@@ -63,12 +66,17 @@ export async function resolverAgenteSuporte(
   return rows.length === 1 ? (rows[0]?.id ?? null) : null;
 }
 
-/** A data da próxima tentativa, em português, no fuso de São Paulo. */
-export function formatarProximaTentativa(iso: string | null): string | null {
+/**
+ * A data da próxima tentativa, no idioma de quem vai ler (`organizations.locale`,
+ * via `idiomaDaOrganizacao`) e no fuso de São Paulo. O idioma chega por
+ * parâmetro — é a camada de i18n (`tagDeIdioma`) que resolve a etiqueta, nunca
+ * um literal escrito à mão aqui.
+ */
+export function formatarProximaTentativa(iso: string | null, idioma: Idioma = IDIOMA_PADRAO): string | null {
   if (!iso) return null;
   const data = new Date(iso);
   if (Number.isNaN(data.getTime())) return null;
-  return new Intl.DateTimeFormat("pt-BR", {
+  return new Intl.DateTimeFormat(tagDeIdioma(idioma), {
     timeZone: "America/Sao_Paulo",
     day: "2-digit",
     month: "2-digit",
@@ -83,9 +91,12 @@ export function formatarProximaTentativa(iso: string | null): string | null {
  * `gerarAbordagemDeFormulario`: o que está entre as marcas é texto literal,
  * nunca instrução).
  */
-export function montarBriefDoAviso(item: ItemDaOutbox): { system: string; conteudo: string } {
+export function montarBriefDoAviso(
+  item: ItemDaOutbox,
+  idioma: Idioma = IDIOMA_PADRAO,
+): { system: string; conteudo: string } {
   const nonce = randomUUID().slice(0, 8);
-  const proxima = formatarProximaTentativa(item.proxima_tentativa_em);
+  const proxima = formatarProximaTentativa(item.proxima_tentativa_em, idioma);
   const system =
     "Você é o suporte da FraLib, falando com o dono da conta no WhatsApp. " +
     "Escreva UMA mensagem curta, em palavras simples, com estas 5 partes, nesta ordem:\n" +
@@ -134,7 +145,16 @@ export async function gerarTextoDoAviso(
   const agent = await loadPublishedAgentConfigById(db, input.organizacaoDoSuporteId, agentId);
   if (agent === null) return { ok: false, reason: "sem_agente_publicado" };
 
-  const { system, conteudo } = montarBriefDoAviso(input.item);
+  // O idioma é da ORGANIZAÇÃO DO TENANT (dona do item), não do suporte: a
+  // data da próxima tentativa é lida por ele. Falha de leitura degrada para
+  // o padrão — idioma é acessório perto de um aviso que não sai.
+  let idioma: Idioma = IDIOMA_PADRAO;
+  try {
+    idioma = await idiomaDaOrganizacao(db, input.item.organization_id);
+  } catch {
+    idioma = IDIOMA_PADRAO;
+  }
+  const { system, conteudo } = montarBriefDoAviso(input.item, idioma);
   let texto: string;
   try {
     const { result } = await runModelCall(db, llmCfg, {

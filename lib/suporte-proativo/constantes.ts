@@ -3,15 +3,17 @@
  *
  * A identidade do suporte vem do desenho (`suporte-proativo-desenho.md` §0):
  * agente de suporte 3737aff9 (clone Support, org FraLib Atendimento) e número
- * 85, canal d5254b71, sessão WAHA
+ * 85, canal d5254b71, sessão
  * `org_564954c8_e738ab43ae5f4e139cc538a72501bd6a`.
  *
  * ⚠️ Os UUIDs COMPLETOS do agente e do canal NÃO estão neste repositório
  * (só os 8 primeiros caracteres, medidos no desenho) — nenhum id foi
  * completado com zeros nem inventado aqui. A resolução é por chaves que
  * existem de verdade no banco:
- * - canal: `channel_sessions.waha_session_name` (valor completo conhecido)
- *   com conferência do prefixo do id (`d5254b71`); divergiu, não envia;
+ * - canal: a sessão do número de suporte (valor completo conhecido),
+ *   resolvida por `buscarSessaoPorRef` (`lib/channels/`) — a coluna do
+ *   identificador do provider é detalhe de lá — com conferência do prefixo
+ *   do id (`d5254b71`); divergiu, não envia;
  * - agente: prefixo do id (`3737aff9-`) dentro da organização do canal, com
  *   exatamente um resultado; sem ele, não envia.
  * A ORGANIZAÇÃO do suporte também não é fixada: o drenador lê a organização
@@ -21,8 +23,8 @@
  */
 export const AGENTE_SUPORTE_ID_PREFIXO = "3737aff9";
 
-/** Sessão WAHA do número de suporte (85) — chave de resolução do canal. */
-export const SESSAO_WAHA_SUPORTE = "org_564954c8_e738ab43ae5f4e139cc538a72501bd6a";
+/** Sessão do número de suporte (85) — chave de resolução do canal. */
+export const SESSAO_SUPORTE = "org_564954c8_e738ab43ae5f4e139cc538a72501bd6a";
 
 /** Prefixo do id do canal do suporte (85) em `channel_sessions` — conferência, não chave. */
 export const CANAL_SUPORTE_ID_PREFIXO = "d5254b71";

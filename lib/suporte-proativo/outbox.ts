@@ -138,7 +138,7 @@ export type ResultadoEnfileiramento =
 /**
  * Enfileira o aviso na outbox, com o dedup das duas camadas.
  *
- * `leadIdDeskcomm` é o id do card no Deskcomm (ou null quando o lead não
+ * `leadIdDoCard` é o id do card no CRM (ou null quando o lead não
  * existe aqui): é ele que o cooldown usa, e não o uuid da FraLib — dois
  * leads diferentes da FraLib nunca dividem um card, e o card é o que o
  * suporte vê na tela.
@@ -148,11 +148,11 @@ export async function enfileirarAvisoErroGeracao(
   input: {
     organizationId: string;
     evento: EventoFalhaGeracao;
-    leadIdDeskcomm: string | null;
+    leadIdDoCard: string | null;
     requestId: string;
   },
 ): Promise<ResultadoEnfileiramento> {
-  const { organizationId, evento, leadIdDeskcomm, requestId } = input;
+  const { organizationId, evento, leadIdDoCard, requestId } = input;
 
   const { data: existente } = await admin
     .from("suporte_proativo_outbox")
@@ -168,13 +168,13 @@ export async function enfileirarAvisoErroGeracao(
   // Cooldown de 24h por lead+erro: item ainda vivo (pending/sending) ou já
   // enviado nas últimas 24h barra o segundo aviso do mesmo erro no mesmo
   // lead. `blocked`/`uncertain` NÃO barram: o tenant nunca foi avisado.
-  if (leadIdDeskcomm) {
+  if (leadIdDoCard) {
     const desde = new Date(Date.now() - COOLDOWN_POR_LEAD_ERRO_HORAS * 60 * 60 * 1000).toISOString();
     const { data: noCooldown } = await admin
       .from("suporte_proativo_outbox")
       .select("id")
       .eq("organization_id", organizationId)
-      .eq("lead_id", leadIdDeskcomm)
+      .eq("lead_id", leadIdDoCard)
       .eq("erro_tipo", evento.erroTipo)
       .in("status", ["pending", "sending", "sent"])
       .gt("created_at", desde)
@@ -192,7 +192,7 @@ export async function enfileirarAvisoErroGeracao(
       tenant_id: evento.tenantId,
       external_id: evento.externalId,
       kind: "site_generation_failed",
-      lead_id: leadIdDeskcomm,
+      lead_id: leadIdDoCard,
       lead_nome: evento.leadNome,
       telefone_tenant: evento.telefoneTenant,
       erro_tipo: evento.erroTipo,

@@ -30,6 +30,13 @@ describe("formatarProximaTentativa", () => {
     expect(formatarProximaTentativa(null)).toBeNull();
     expect(formatarProximaTentativa("não-uma-data")).toBeNull();
   });
+
+  it("a data segue o idioma da organização — o parâmetro decide, não um literal", () => {
+    // Em espanhol o dia sai sem o zero à esquerda: a diferença prova que a
+    // etiqueta vem da camada de i18n (`tagDeIdioma`), não de "pt-BR" fixo.
+    expect(formatarProximaTentativa("2026-12-03T18:00:00-03:00", "es")).toBe("3/12, 18:00");
+    expect(formatarProximaTentativa("2026-12-03T18:00:00-03:00", "pt-BR")).toBe("03/12, 18:00");
+  });
 });
 
 describe("montarBriefDoAviso", () => {

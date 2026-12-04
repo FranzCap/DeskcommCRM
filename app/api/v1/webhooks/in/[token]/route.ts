@@ -433,7 +433,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
     const resultado = await enfileirarAvisoErroGeracao(admin, {
       organizationId: source.organization_id as string,
       evento,
-      leadIdDeskcomm: lead?.id ?? null,
+      leadIdDoCard: lead?.id ?? null,
       requestId,
     });
     return ok(

@@ -96,7 +96,7 @@ describe("enfileirarAvisoErroGeracao", () => {
     const resultado = await enfileirarAvisoErroGeracao(admin, {
       organizationId: "org-1",
       evento,
-      leadIdDeskcomm: "lead-1",
+      leadIdDoCard: "lead-1",
       requestId: "req-1",
     });
     expect(resultado).toEqual({ inserido: true, id: "outbox-1", duplicado: false });
@@ -119,7 +119,7 @@ describe("enfileirarAvisoErroGeracao", () => {
     const resultado = await enfileirarAvisoErroGeracao(admin, {
       organizationId: "org-1",
       evento,
-      leadIdDeskcomm: "lead-1",
+      leadIdDoCard: "lead-1",
       requestId: "req-1",
     });
     expect(resultado).toEqual({ inserido: false, duplicado: true, motivo: "external_id", id: "outbox-1" });
@@ -137,7 +137,7 @@ describe("enfileirarAvisoErroGeracao", () => {
     const resultado = await enfileirarAvisoErroGeracao(admin, {
       organizationId: "org-1",
       evento: { ...evento, externalId: "fralib_lead_11111111-1111-4111-8111-111111111111_falha_job-2" },
-      leadIdDeskcomm: "lead-1",
+      leadIdDoCard: "lead-1",
       requestId: "req-1",
     });
     expect(resultado).toEqual({ inserido: false, duplicado: true, motivo: "cooldown_24h", id: "outbox-antiga" });
@@ -177,7 +177,7 @@ describe("enfileirarAvisoErroGeracao", () => {
     const resultado = await enfileirarAvisoErroGeracao(adminCorrida, {
       organizationId: "org-1",
       evento,
-      leadIdDeskcomm: "lead-1",
+      leadIdDoCard: "lead-1",
       requestId: "req-1",
     });
     expect(resultado).toEqual({ inserido: false, duplicado: true, motivo: "external_id", id: "outbox-vencedora" });
