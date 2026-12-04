@@ -2603,7 +2603,7 @@ export async function deteccoesDeterministicasDoAssistido(
  *
  * O handoff cala o bot para sempre (`bot_silenced_until = 'infinity'`), e a
  * guarda de handoff pula o turno. Mas se o prazo sem sinal humano já venceu
- * (padrão 24 h, configurável por organização e por número), o bot tem de
+ * (padrão 1 h, configurável por organização e por número), o bot tem de
  * voltar AGORA — a mensagem que chegou é a prova de que o cliente ainda está
  * ali, e esperar o cron de 5 em 5 min a deixaria sem resposta até lá.
  *
@@ -3048,7 +3048,7 @@ async function executarTurnoDoAgente(
   // F4-06 (acceptance 2): lead em handoff humano → NO-OP no INÍCIO do turno, antes de
   // qualquer chamada de modelo/CRM. O bot silenciou (bot_silenced_until='infinity', cache
   // do force_human do CRM) e só o humano/CRM libera — EXCETO quando o prazo sem
-  // sinal humano já venceu (padrão 24 h): aí o bot volta sozinho e o turno segue,
+  // sinal humano já venceu (padrão 1 h): aí o bot volta sozinho e o turno segue,
   // para a mensagem que chegou não ficar sem resposta até o cron passar.
   if (!preview && (await isLeadInHandoff(pool, tenantId, leadId, { conversationId: input.conversationId }))) {
     if (

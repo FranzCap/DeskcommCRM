@@ -315,9 +315,9 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     expect(auditar).toHaveBeenCalledTimes(1);
   });
 
-  it("organização sem o prazo CONFIGURADO: entra com 24 h — a de 61 min fica, a de 3 dias volta", async () => {
+  it("organização sem o prazo CONFIGURADO: entra com 1 h — a de 30 min fica, a de 61 min volta", async () => {
     banco.organizations = [{ id: ORG, settings: { routing: {} } }];
-    banco.conversations = [conversa(VENCIDA, 61), conversa(RECENTE, 3 * 24 * 60)];
+    banco.conversations = [conversa(VENCIDA, 61), conversa(RECENTE, 30)];
 
     const res = await chamar();
     expect(res.status).toBe(200);
@@ -326,14 +326,14 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
 
     expect(devolver).toHaveBeenCalledTimes(1);
     expect(devolver.mock.calls[0]?.[1]).toMatchObject({
-      conversationId: RECENTE,
-      origem: { automatica: { minutos: 1440 } },
+      conversationId: VENCIDA,
+      origem: { automatica: { minutos: 60 } },
     });
     expect(avisar).toHaveBeenCalledTimes(1);
     expect(avisar.mock.calls[0]?.[1]).toMatchObject({
-      conversationId: RECENTE,
-      minutosParado: 3 * 24 * 60,
-      prazoMinutos: 1440,
+      conversationId: VENCIDA,
+      minutosParado: 61,
+      prazoMinutos: 60,
     });
   });
 
@@ -464,19 +464,19 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
 });
 
 /**
- * O ELO QUE NENHUM CASO ACIMA EXERCIA — REESCRITO COM O PADRÃO DE 24 H.
+ * O ELO QUE NENHUM CASO ACIMA EXERCIA — REESCRITO COM O PADRÃO DE 1 H.
  *
  * Antes, `prazosPorOrganizacao` reduzia as organizações NO BANCO com
  * `.not("settings->routing->handoff_return_after_minutes", "is", null)`: quem
  * nunca configurou o prazo era cortado ali, e o leitor em memória só confirmava.
- * Com o padrão de 24 h, a chave AUSENTE tem de chegar — um predicado que a
+ * Com o padrão de 1 h, a chave AUSENTE tem de chegar — um predicado que a
  * cortasse sumiria com a organização da varredura sem log e sem auditoria, com
  * a rodada respondendo 200 com `organizacoes: 0`. Falha em silêncio, que é a
  * pior. Por isso NÃO há mais predicado no banco: a rota lê todas as
  * organizações e quem decide é o leitor em memória (`lerPrazoDeDevolucaoMinutos`).
  *
  * O que este bloco prende é a nova divisão de trabalho: o banco não corta
- * nada, e o leitor aceita a ausência (24 h) e recusa o `null` explícito e a
+ * nada, e o leitor aceita a ausência (1 h) e recusa o `null` explícito e a
  * faixa inválida.
  */
 describe("o leitor decide, não o predicado", () => {
@@ -485,9 +485,9 @@ describe("o leitor decide, não o predicado", () => {
     expect(filtrosPorTabela.organizations ?? []).toEqual([]);
   });
 
-  it("o leitor aceita a ausência (24 h) e recusa o null explícito e a faixa inválida", () => {
-    expect(lerPrazoDeDevolucaoMinutos({ routing: {} })).toBe(1440);
-    expect(lerPrazoDeDevolucaoMinutos({})).toBe(1440);
+  it("o leitor aceita a ausência (1 h) e recusa o null explícito e a faixa inválida", () => {
+    expect(lerPrazoDeDevolucaoMinutos({ routing: {} })).toBe(60);
+    expect(lerPrazoDeDevolucaoMinutos({})).toBe(60);
     expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: null } })).toBeNull();
     expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: 2 } })).toBeNull();
     expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: 5000 } })).toBe(5000);

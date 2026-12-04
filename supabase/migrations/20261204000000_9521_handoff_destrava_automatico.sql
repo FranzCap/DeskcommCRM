@@ -1,7 +1,7 @@
--- 9521_handoff_destrava_automatico — o handoff expira sozinho (padrão 24 h),
+-- 9521_handoff_destrava_automatico — o handoff expira sozinho (padrão 1 h),
 -- com prazo próprio por número e aviso quando fica parado.
 --
--- manifest: **O handoff humano expira sozinho: passado o prazo sem nenhum sinal humano, o bot volta sozinho — no cron de 5 em 5 min e no turno, quando uma mensagem nova chega depois do prazo (decisão do dono, dez/2026; o caso medido é Jocélio Garcia, esperando remarcação desde 30/nov porque ninguém devolveu a conversa e nenhum alerta disparou).** O prazo padrão é 24 h para quem nunca configurou; só o `null` explícito desliga. Coluna nova `channel_routing_policies.handoff_return_after_minutes` (nula = sem prazo próprio, herda a organização; 5 a 43200 = liga o prazo próprio do número), gravada por `fn_set_channel_handoff_return` com as mesmas guardas de `fn_set_channel_ai_wait` (gestor, suporte com escrita, MFA provada). A regra pura mora em `lib/escalacao/devolucao-automatica.ts` (`PRAZO_PADRAO_MINUTOS_DEVOLUCAO`); o aviso da Central sai por `avisarHandoffParado` (kind `other`, `ref_kind` `handoff_parado`, sem kind novo). Idempotente: `add column if not exists`, constraint em bloco DO com `if not exists`, `create or replace`. Espelho no `baseline.sql`, antes da VARREDURA anon.
+-- manifest: **O handoff humano expira sozinho: passado o prazo sem nenhum sinal humano, o bot volta sozinho — no cron de 5 em 5 min e no turno, quando uma mensagem nova chega depois do prazo (decisão do dono, dez/2026; o caso medido é Jocélio Garcia, esperando remarcação desde 30/nov porque ninguém devolveu a conversa e nenhum alerta disparou).** O prazo padrão é 1 h para quem nunca configurou; só o `null` explícito desliga. Coluna nova `channel_routing_policies.handoff_return_after_minutes` (nula = sem prazo próprio, herda a organização; 5 a 43200 = liga o prazo próprio do número), gravada por `fn_set_channel_handoff_return` com as mesmas guardas de `fn_set_channel_ai_wait` (gestor, suporte com escrita, MFA provada). A regra pura mora em `lib/escalacao/devolucao-automatica.ts` (`PRAZO_PADRAO_MINUTOS_DEVOLUCAO`); o aviso da Central sai por `avisarHandoffParado` (kind `other`, `ref_kind` `handoff_parado`, sem kind novo). Idempotente: `add column if not exists`, constraint em bloco DO com `if not exists`, `create or replace`. Espelho no `baseline.sql`, antes da VARREDURA anon.
 --
 -- Idempotente: `add column if not exists`, constraint em bloco DO com
 -- `if not exists`, `create or replace`. Espelho no `baseline.sql`, antes da
@@ -9,7 +9,7 @@
 
 alter table public.channel_routing_policies add column if not exists handoff_return_after_minutes integer;
 comment on column public.channel_routing_policies.handoff_return_after_minutes is
-  'Prazo próprio do NÚMERO para devolver ao agente a conversa que ficou com uma pessoa sem nenhum sinal dela, em minutos. NULL = sem prazo próprio, herda a organização (padrão 24 h). Inteiro entre 5 e 43200 (30 dias); valor inválido cai no prazo da organização.';
+  'Prazo próprio do NÚMERO para devolver ao agente a conversa que ficou com uma pessoa sem nenhum sinal dela, em minutos. NULL = sem prazo próprio, herda a organização (padrão 1 h). Inteiro entre 5 e 43200 (30 dias); valor inválido cai no prazo da organização.';
 do $$
 begin
   if not exists (

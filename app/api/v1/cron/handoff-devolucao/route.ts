@@ -7,7 +7,7 @@
  * Para cada organização, varre as conversas que estão com humano de forma
  * durável — handoff formal (`bot_silenced_until = 'infinity'`),
  * `assignee_kind = 'user'` ou `assigned_to_user_id` preenchido — e devolve as
- * que passaram do prazo contado do ÚLTIMO sinal humano. O prazo padrão é 24 h
+ * que passaram do prazo contado do ÚLTIMO sinal humano. O prazo padrão é 1 h
  * (organização que nunca configurou); o prazo pode ser outro por organização
  * (`settings.routing.handoff_return_after_minutes`) ou por número
  * (`channel_routing_policies.handoff_return_after_minutes`, que vence o da
@@ -73,10 +73,10 @@ export interface DevolucaoResultado {
 
 /**
  * As organizações com prazo em vigor. NÃO há predicado no banco de propósito:
- * o padrão é 24 h para quem nunca configurou, então a chave AUSENTE tem de
+ * o padrão é 1 h para quem nunca configurou, então a chave AUSENTE tem de
  * chegar aqui — um `.not(..., "is", null)` cortaria justamente ela, e a
  * organização sumiria da varredura sem log e sem auditoria. O filtro é feito
- * em memória por `lerPrazoDeDevolucaoMinutos`: ausente vira 24 h, `null`
+ * em memória por `lerPrazoDeDevolucaoMinutos`: ausente vira 1 h, `null`
  * explícito e fora da faixa ficam de fora.
  */
 async function prazosPorOrganizacao(admin: SupabaseClient): Promise<Map<string, number>> {

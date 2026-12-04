@@ -86,7 +86,7 @@ describe("responsáveis por número na tela",()=>{
  it("o prazo de volta da IA é do número: digitado vai no corpo, apagado herda a organização",async()=>{
   render(<ChannelRoutingForm initial={initial}/>);
   const a=within(screen.getByRole("group",{name:"Número A"}));
-  // Sem prazo próprio: o campo nasce vazio (herda a organização, padrão 24 h).
+  // Sem prazo próprio: o campo nasce vazio (herda a organização, padrão 1 h).
   expect(a.getByTestId("volta-da-ia-a")).toHaveValue(null);
   fireEvent.change(a.getByTestId("volta-da-ia-a"),{target:{value:"120"}});
   fireEvent.click(a.getByRole("button",{name:"Salvar responsáveis"}));

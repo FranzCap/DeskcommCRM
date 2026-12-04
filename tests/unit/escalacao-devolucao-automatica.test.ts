@@ -21,7 +21,7 @@ import {
  *      vence sozinha por conta própria. Devolver por cima seria encurtá-la.
  *   3. Sessão sem agente publicado não recebe devolução: seria tirar a conversa
  *      da fila humana para deixá-la muda.
- *   4. Organização sem prazo CONFIGURADO devolve em 24 h (o padrão). Só o
+ *   4. Organização sem prazo CONFIGURADO devolve em 1 h (o padrão). Só o
  *      `null` explícito é "nunca" — a IA-06 de sempre, para quem desligou de
  *      propósito. O prazo próprio do número vence o da organização.
  */
@@ -56,11 +56,11 @@ const selecao = (prazo = 60) => ({
 });
 
 describe("lerPrazoDeDevolucaoMinutos — o knob no jsonb", () => {
-  it("ausente é o PADRÃO de 24 h — quem nunca configurou devolve em 24 h", () => {
+  it("ausente é o PADRÃO de 1 h — quem nunca configurou devolve em 1 h", () => {
     expect(lerPrazoDeDevolucaoMinutos(null)).toBe(PRAZO_PADRAO_MINUTOS_DEVOLUCAO);
     expect(lerPrazoDeDevolucaoMinutos({})).toBe(PRAZO_PADRAO_MINUTOS_DEVOLUCAO);
     expect(lerPrazoDeDevolucaoMinutos({ routing: {} })).toBe(PRAZO_PADRAO_MINUTOS_DEVOLUCAO);
-    expect(PRAZO_PADRAO_MINUTOS_DEVOLUCAO).toBe(1440);
+    expect(PRAZO_PADRAO_MINUTOS_DEVOLUCAO).toBe(60);
   });
 
   it("só o null EXPLÍCITO desliga — é a IA-06 de sempre", () => {
@@ -146,7 +146,7 @@ describe("avaliarDevolucao — quem vence", () => {
   it("organização sem prazo no mapa (desligado explícito): nunca", () => {
     // No mapa, a ausência só acontece para quem desligou de propósito (null
     // explícito) ou gravou valor inválido — quem nunca configurou chega aqui
-    // com 24 h, porque o leitor aplica o padrão antes de montar o mapa.
+    // com 1 h, porque o leitor aplica o padrão antes de montar o mapa.
     const sel = { ...selecao(60), prazoPorOrg: new Map<string, number>() };
     expect(avaliarDevolucao(conversa({ last_handoff_at: min(500) }), sel)).toEqual({
       devolver: false,

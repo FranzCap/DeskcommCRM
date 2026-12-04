@@ -28,7 +28,7 @@ export function ChannelRoutingForm({ initial, setores }: { initial: ChannelRouti
           // #3966: `undefined` some do JSON e a rota preserva o que valia.
           ai_wait_minutes: alvo?.ai_wait_minutes,
           // Prazo próprio da volta da IA neste número: `undefined` preserva o
-          // que valia, `null` volta a herdar a organização (padrão 24 h).
+          // que valia, `null` volta a herdar a organização (padrão 1 h).
           handoff_return_after_minutes: alvo?.handoff_return_after_minutes,
           sector_id: setores ? alvo?.sector_id ?? null : undefined }) });
       const result = await response.json();
@@ -50,7 +50,7 @@ export function ChannelRoutingForm({ initial, setores }: { initial: ChannelRouti
   // Vazio = opção desligada (o padrão). Um campo só: não existe esperar sem prazo.
   const trocarEspera = (id: string, valor: string) => setChannels((current) => current.map((c) => c.id === id
     ? { ...c, ai_wait_minutes: valor.trim() === "" || !Number.isFinite(Number(valor)) ? null : Math.trunc(Number(valor)) } : c));
-  // Vazio = sem prazo próprio (herda a organização, padrão 24 h). Um campo só.
+  // Vazio = sem prazo próprio (herda a organização, padrão 1 h). Um campo só.
   const trocarRetorno = (id: string, valor: string) => setChannels((current) => current.map((c) => c.id === id
     ? { ...c, handoff_return_after_minutes: valor.trim() === "" || !Number.isFinite(Number(valor)) ? null : Math.trunc(Number(valor)) } : c));
   const trocarDestino = (id: string, valor: string) => setChannels((current) => current.map((c) => c.id === id
@@ -105,10 +105,10 @@ export function ChannelRoutingForm({ initial, setores }: { initial: ChannelRouti
       <div className="space-y-1">
         <label className="block text-sm font-medium" htmlFor={`retorno-ia-${channel.id}`}>{t("A IA volta sozinha neste número depois de (minutos)")}</label>
         <input id={`retorno-ia-${channel.id}`} data-testid={`volta-da-ia-${channel.id}`} type="number" inputMode="numeric"
-          min={PRAZO_MIN_MINUTOS} max={PRAZO_MAX_MINUTOS_DEVOLUCAO} step={1} placeholder={t("Padrão da organização (24 h)")}
+          min={PRAZO_MIN_MINUTOS} max={PRAZO_MAX_MINUTOS_DEVOLUCAO} step={1} placeholder={t("Padrão da organização (1 h)")}
           className="w-full rounded-md border bg-background p-2 text-sm sm:w-48"
           value={channel.handoff_return_after_minutes ?? ""} onChange={(e) => trocarRetorno(channel.id, e.target.value)} />
-        <p className="text-xs text-muted-foreground">{t("Vazio, vale o prazo da organização (padrão 24 horas). Com um prazo, entre 5 minutos e 30 dias, a conversa deste número volta sozinha para a IA depois desse tempo sem resposta de uma pessoa — e a Central avisa o dono.")}</p>
+        <p className="text-xs text-muted-foreground">{t("Vazio, vale o prazo da organização (padrão 1 hora). Com um prazo, entre 5 minutos e 30 dias, a conversa deste número volta sozinha para a IA depois desse tempo sem resposta de uma pessoa — e a Central avisa o dono.")}</p>
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
         {initial.members.map((member) => <label key={member.id} className="flex items-center gap-2 rounded-md p-2 hover:bg-muted">

@@ -77044,10 +77044,10 @@ $$;
 revoke all on function public.fn_set_channel_ai_wait(uuid,uuid,integer) from public,anon;
 grant execute on function public.fn_set_channel_ai_wait(uuid,uuid,integer) to authenticated;
 
--- 9521 — o handoff expira sozinho (padrão 24 h), com prazo próprio por número.
+-- 9521 — o handoff expira sozinho (padrão 1 h), com prazo próprio por número.
 alter table public.channel_routing_policies add column if not exists handoff_return_after_minutes integer;
 comment on column public.channel_routing_policies.handoff_return_after_minutes is
-  'Prazo próprio do NÚMERO para devolver ao agente a conversa que ficou com uma pessoa sem nenhum sinal dela, em minutos. NULL = sem prazo próprio, herda a organização (padrão 24 h). Inteiro entre 5 e 43200 (30 dias); valor inválido cai no prazo da organização.';
+  'Prazo próprio do NÚMERO para devolver ao agente a conversa que ficou com uma pessoa sem nenhum sinal dela, em minutos. NULL = sem prazo próprio, herda a organização (padrão 1 h). Inteiro entre 5 e 43200 (30 dias); valor inválido cai no prazo da organização.';
 do $$
 begin
   if not exists (

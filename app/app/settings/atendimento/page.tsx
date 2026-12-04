@@ -132,7 +132,7 @@ export default async function AtendimentoSettingsPage() {
         initial={{
           ...routing,
           // A tela mostra o que o servidor APLICA (mesma régua do #2593/#3644):
-          // o prazo efetivo — 24 h para quem nunca configurou, `null` só para
+          // o prazo efetivo — 1 h para quem nunca configurou, `null` só para
           // quem desligou de propósito. Mostrar o `null` do parse faria a tela
           // dizer "desligado" com a devolução ligada.
           handoff_return_after_minutes: lerPrazoDeDevolucaoMinutos(settings),

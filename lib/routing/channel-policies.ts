@@ -20,7 +20,7 @@ export interface ChannelRoutingSettings {
     /**
      * "A IA volta sozinha" por número: o prazo, em minutos, para devolver ao
      * agente a conversa que ficou com uma pessoa neste número sem nenhum sinal
-     * dela. null/ausente = sem prazo próprio, herda a organização (padrão 24 h).
+     * dela. null/ausente = sem prazo próprio, herda a organização (padrão 1 h).
      */
     handoff_return_after_minutes?: number | null;
     sector_id?: string | null;

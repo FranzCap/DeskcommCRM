@@ -14,7 +14,7 @@ import {
  * configuração tem superfície"). O que se prova aqui: desligado, o corpo do
  * PATCH leva `null` (a IA-06 de sempre); ligado, leva os minutos digitados — e
  * o campo de minutos só aparece quando está ligado. Ligar sugere o PADRÃO de
- * 24 h (1.440 min); quem nunca configurou chega aqui com 1.440, porque a
+ * 1 h (60 min); quem nunca configurou chega aqui com 60, porque a
  * página passa o prazo efetivo (`lerPrazoDeDevolucaoMinutos`).
  */
 
@@ -57,18 +57,18 @@ describe("Distribuição de atendimento — devolver ao agente sozinho", () => {
     expect(corpoDoPatch()).toMatchObject({ mode: "manual", handoff_return_after_minutes: null });
   });
 
-  it("empresa que nunca configurou vê o padrão de 24 h ligado", () => {
-    render(<AtendimentoForm initial={{ ...inicial, handoff_return_after_minutes: 1440 }} />);
+  it("empresa que nunca configurou vê o padrão de 1 h ligado", () => {
+    render(<AtendimentoForm initial={{ ...inicial, handoff_return_after_minutes: 60 }} />);
     expect(screen.getByTestId("devolver-sozinho")).toBeChecked();
-    expect(screen.getByLabelText("Minutos sem resposta da equipe")).toHaveValue(1440);
+    expect(screen.getByLabelText("Minutos sem resposta da equipe")).toHaveValue(60);
   });
 
-  it("ligar sugere 24 h (1.440 min), aceita outro valor e o corpo salvo leva os minutos", async () => {
+  it("ligar sugere 1 h (60 min), aceita outro valor e o corpo salvo leva os minutos", async () => {
     render(<AtendimentoForm initial={inicial} />);
     fireEvent.click(screen.getByTestId("devolver-sozinho"));
 
     const minutos = screen.getByLabelText("Minutos sem resposta da equipe");
-    expect(minutos).toHaveValue(1440);
+    expect(minutos).toHaveValue(60);
     fireEvent.change(minutos, { target: { value: "45" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Salvar" }));

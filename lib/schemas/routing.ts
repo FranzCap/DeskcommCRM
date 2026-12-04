@@ -38,8 +38,8 @@ export const routingConfigSchema = z.object({
    * com uma pessoa e não teve mais nenhum sinal dela. `null` = nunca — a regra
    * IA-06 de sempre (o bot não reassume até alguém clicar "Devolver"), e só
    * vale quando a pessoa DESLIGOU de propósito na tela. Ausente = o padrão de
-   * 24 h (`PRAZO_PADRAO_MINUTOS_DEVOLUCAO`): quem nunca configurou devolve em
-   * 24 h. Quem devolve é o cron `handoff-devolucao` e o próprio turno, quando
+   * 1 h (`PRAZO_PADRAO_MINUTOS_DEVOLUCAO`): quem nunca configurou devolve em
+   * 1 h. Quem devolve é o cron `handoff-devolucao` e o próprio turno, quando
    * uma mensagem nova chega depois do prazo; a regra pura está em
    * `lib/escalacao/devolucao-automatica.ts`, e a faixa (5 min – 30 dias)
    * também. O prazo pode ser outro POR NÚMERO
@@ -81,7 +81,8 @@ export const routingConfigSchema = z.object({
    * nenhuma mensagem humana (`sent_via` `user` ou `external_device`) e devolve a
    * conversa à distribuição; a pessoa devolvida fica fora DESTA conversa por
    * 24 h. A regra pura está em `lib/escalacao/devolucao-ao-rodizio.ts`, e a
-   * faixa (5 min – 24 h) é a MESMA da devolução ao agente.
+   * faixa (5 min – 24 h) é mais curta que a da devolução ao agente
+   * (5 min – 30 dias).
    *
    * A string nova de i18n não existe de propósito: esta fatia não tem tela (é a
    * fatia 2) nem aviso (fatia 3) — nenhum texto novo chega ao usuário.
@@ -430,7 +431,7 @@ export const channelRoutingPatchSchema = z.object({
    * "A IA volta sozinha" POR NÚMERO — o prazo, em minutos, para devolver ao
    * agente a conversa que ficou com uma pessoa neste número sem nenhum sinal
    * dela. Mesma faixa da organização (5 min – 30 dias). `null` = sem prazo
-   * próprio, herda a organização (que tem o padrão de 24 h); OMITIDO preserva
+   * próprio, herda a organização (que tem o padrão de 1 h); OMITIDO preserva
    * o que o número já tinha, para um cliente antigo da API não apagar por
    * omissão. Gravado por `fn_set_channel_handoff_return`, como o
    * `ai_wait_minutes` é gravado por `fn_set_channel_ai_wait`.

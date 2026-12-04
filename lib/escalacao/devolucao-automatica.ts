@@ -8,8 +8,8 @@
  * automático". Ela continua valendo para quem DESLIGOU a devolução de propósito
  * (`handoff_return_after_minutes = null`).
  *
- * O PADRÃO, desde dez/2026 (decisão do dono), é devolver sozinho em 24 horas:
- * organização que nunca configurou o prazo — chave ausente — devolve em 24 h.
+ * O PADRÃO, desde dez/2026 (decisão do dono, corrigida em 04/dez/2026 para 1 h), é devolver sozinho em 1 hora:
+ * organização que nunca configurou o prazo — chave ausente — devolve em 1 h.
  * O que este arquivo acrescenta é esse prazo, por organização
  * (`organizations.settings.routing.handoff_return_after_minutes`) e, por
  * número, (`channel_routing_policies.handoff_return_after_minutes`): passado
@@ -78,14 +78,14 @@ export const PRAZO_MAX_MINUTOS = 24 * 60;
 export const PRAZO_MAX_MINUTOS_DEVOLUCAO = 30 * 24 * 60;
 
 /**
- * O PRAZO PADRÃO da devolução automática: 24 horas. Vale para a organização
+ * O PRAZO PADRÃO da devolução automática: 1 hora. Vale para a organização
  * que nunca configurou o prazo — chave ausente em `settings.routing`. O `null`
  * EXPLÍCITO continua sendo "nunca" (a tela grava `null` quando a pessoa desliga
  * a opção). Não confunda os dois: ausente é "nunca mexi", nulo é "desliguei de
  * propósito". Decisão do dono, dez/2026: o handoff parado não pode mais calar
  * o bot para sempre por omissão.
  */
-export const PRAZO_PADRAO_MINUTOS_DEVOLUCAO = 24 * 60;
+export const PRAZO_PADRAO_MINUTOS_DEVOLUCAO = 60;
 
 /** Status em que faz sentido devolver — os mesmos de `retomada.ts`. */
 const STATUS_DEVOLVIVEIS = new Set(["open", "pending", "claimed", "ai_handling"]);
@@ -138,7 +138,7 @@ export function prazoDoNumeroValido(valor: unknown): number | null {
  * Lê o prazo de `organizations.settings`.
  *
  * - Chave AUSENTE (ou `routing` ausente, ou `settings` sem forma) é o PADRÃO
- *   de 24 h (`PRAZO_PADRAO_MINUTOS_DEVOLUCAO`): a organização nunca mexeu, e
+ *   de 1 h (`PRAZO_PADRAO_MINUTOS_DEVOLUCAO`): a organização nunca mexeu, e
  *   o handoff parado não pode calar o bot para sempre por omissão.
  * - `null` EXPLÍCITO é "nunca" — a pessoa desligou a opção na tela, e é a
  *   IA-06 de sempre.

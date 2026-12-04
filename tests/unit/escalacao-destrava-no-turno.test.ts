@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
  *
  * O que se prova, com o banco dublado:
  * - handoff vencido (org com prazo, número com prazo próprio, org sem
- *   configurar com o padrão de 24 h): devolve pela função injetada, com a
+ *   configurar com o padrão de 1 h): devolve pela função injetada, com a
  *   origem automática, o prazo que venceu e o corte "agora − prazo";
  * - dentro do prazo, sem prazo (null explícito), sem agente na sessão, sem
  *   conversa: NÃO devolve;
@@ -113,17 +113,17 @@ describe("tentarDestravarHandoffVencido", () => {
     expect(devolver).not.toHaveBeenCalled();
   });
 
-  it("org sem configurar: o padrão de 24 h segura a de 61 min e devolve a de 3 dias", async () => {
-    const dentro = await tentar({
+  it("org sem configurar: o padrão de 1 h devolve a de 61 min e segura a de 30 min", async () => {
+    const vencida = await tentar({
       settings: { routing: {} },
       conversa: { last_handoff_at: min(61), status_changed_at: min(61) },
     });
-    expect(dentro).toEqual({ destravou: false, motivo: "dentro_do_prazo" });
-    const vencida = await tentar({
+    expect(vencida).toEqual({ destravou: true, minutos: 60, minutosParado: 61 });
+    const dentro = await tentar({
       settings: {},
-      conversa: { last_handoff_at: min(3 * 24 * 60), status_changed_at: min(3 * 24 * 60) },
+      conversa: { last_handoff_at: min(30), status_changed_at: min(30) },
     });
-    expect(vencida).toEqual({ destravou: true, minutos: 1440, minutosParado: 3 * 24 * 60 });
+    expect(dentro).toEqual({ destravou: false, motivo: "dentro_do_prazo" });
   });
 
   it("org que desligou (null explícito): nunca", async () => {

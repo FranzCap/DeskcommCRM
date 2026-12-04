@@ -1105,7 +1105,7 @@ Default IA-06: bot **não reassume antes do prazo**. `conversations.bot_silenced
 
 Próxima conversation no mesmo contact (status=resolved + nova abertura) começa com bot, exceto `contacts.force_human=true`.
 
-**Retomada por prazo (padrão 24 h, por organização).** A IA-06 continua valendo — o bot não reassume *antes* do prazo — mas o prazo agora vem LIGADO por padrão: 24 h sem sinal humano (`organizations.settings.routing.handoff_return_after_minutes` ausente = 1440; 5 min – 30 dias; `null` explícito = nunca). Cada número pode ter prazo próprio em `channel_routing_policies.handoff_return_after_minutes`, que vence o da organização. A tela mostra o prazo efetivo.
+**Retomada por prazo (padrão 1 h, por organização).** A IA-06 continua valendo — o bot não reassume *antes* do prazo — mas o prazo agora vem LIGADO por padrão: 1 h sem sinal humano (`organizations.settings.routing.handoff_return_after_minutes` ausente = 60; 5 min – 30 dias; `null` explícito = nunca). Cada número pode ter prazo próprio em `channel_routing_policies.handoff_return_after_minutes`, que vence o da organização. A tela mostra o prazo efetivo.
 Com o prazo vencido, o cron `app/api/v1/cron/handoff-devolucao` (a cada 5 min) devolve ao agente
 a conversa que está com humano de forma durável — `bot_silenced_until = 'infinity'`,
 `assignee_kind = 'user'` ou `assigned_to_user_id` preenchido — e ficou o prazo inteiro sem

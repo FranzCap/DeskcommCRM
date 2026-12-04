@@ -32,7 +32,7 @@ export interface AtendimentoConfig {
   backoff_seconds: number;
   visibility_mode: VisibilityMode;
   /** `null` = nunca devolve sozinho (desligado de propósito na tela). Quem
-   * nunca configurou vê o padrão de 24 h — a página passa o prazo efetivo. */
+   * nunca configurou vê o padrão de 1 h — a página passa o prazo efetivo. */
   handoff_return_after_minutes: number | null;
   /** "A conversa fica com quem atendeu" — desligado é o padrão do produto. */
   conversation_stays_with_attendant: boolean;
@@ -369,7 +369,7 @@ export function AtendimentoForm({
             />
             <p className="text-xs text-muted-foreground">
               {t(
-                "De 5 minutos a 30 dias. O padrão é 24 horas (1.440 minutos). Uma cotação com fornecedor leva dias — 5.000 minutos são três dias e meio.",
+                "De 5 minutos a 30 dias. O padrão é 1 hora (60 minutos). Uma cotação com fornecedor leva dias — 5.000 minutos são três dias e meio.",
               )}
             </p>
           </div>

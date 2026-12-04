@@ -424,10 +424,10 @@ owner: Rafael Melgaço
 - **Enforcement**: Worker IA.
 - **Exceção**: Tenant pode desativar G2 (sentiment) ou G4 (estágio) individualmente; G1 e G3 são always-on.
 
-### IA-06 — Bot não reassume após handoff antes do prazo (default 24 h)
+### IA-06 — Bot não reassume após handoff antes do prazo (default 1 h)
 - **Origem**: Sub-PRD 05 §3.8
 - **Tipo**: Default com override
-- **Regra**: GIVEN handoff foi triggered numa conversation; WHEN cliente continua respondendo; THEN bot NÃO reassume antes do prazo de retorno. O prazo padrão é 24 h sem sinal humano; a organização pode mudar o prazo ou desligar (null explícito = nunca), e cada número pode ter prazo próprio. Humano fica responsável até `conversation.status='resolved'` ou até o prazo vencer.
+- **Regra**: GIVEN handoff foi triggered numa conversation; WHEN cliente continua respondendo; THEN bot NÃO reassume antes do prazo de retorno. O prazo padrão é 1 h sem sinal humano; a organização pode mudar o prazo ou desligar (null explícito = nunca), e cada número pode ter prazo próprio. Humano fica responsável até `conversation.status='resolved'` ou até o prazo vencer.
 - **Enforcement**: Worker IA (verifica `last_handoff_at` antes de processar); cron de devolução + guarda do turno devolvem ao agente quando o prazo vence.
 - **Override**: Atendente clica botão "passar pra IA" → audit + bot reassume; ou o prazo vence → devolução automática + aviso na Central.
 
