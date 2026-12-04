@@ -5892,6 +5892,15 @@ export const DICIONARIO: Traducoes = {
   "O lead entra pelo formulário, a automação roda, e a mensagem de abordagem nunca é escrita — o contato fica no funil sem ninguém falar com ele.": {
     es: "El lead llega por el formulario y la automatización se ejecuta, pero el mensaje inicial nunca se escribe. El contacto queda en el embudo sin que nadie le hable.",
   },
+  "Avisar o tenant do erro na geração": {
+    es: "Avisar al tenant del error en la generación",
+  },
+  "Escreve o aviso que o suporte manda no WhatsApp quando a geração do site de um tenant falha, com o que aconteceu e o que o tenant precisa fazer.": {
+    es: "Escribe el aviso que el equipo de soporte envía por WhatsApp cuando falla la generación del sitio de un tenant, con lo que pasó y lo que el tenant necesita hacer.",
+  },
+  "Quando a geração do site de um tenant falha, ele não recebe o aviso no WhatsApp e fica sem saber que precisa de ajuda.": {
+    es: "Cuando falla la generación del sitio de un tenant, no recibe el aviso por WhatsApp y se queda sin saber que necesita ayuda.",
+  },
   "Sugerir resposta ao atendente": {
     es: "Sugerir respuesta al asesor humano",
   },

@@ -284,6 +284,20 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
     registraEm: "llm_calls",
   },
   {
+    id: "suporte_proativo_aviso_erro",
+    rotulo: "Avisar o tenant do erro na geração",
+    oQueFaz:
+      "Escreve o aviso que o suporte manda no WhatsApp quando a geração do site de um tenant falha, com o que aconteceu e o que o tenant precisa fazer.",
+    papel: "atender",
+    // Sem tools: o texto vem e quem envia é o drenador, com cooldown de 24h
+    // por tenant e erro. Dar `send_message` ao modelo faria dele o remetente.
+    exige: {},
+    emissor: "lib/suporte-proativo/mensagem.ts",
+    sintomaDeFalha:
+      "Quando a geração do site de um tenant falha, ele não recebe o aviso no WhatsApp e fica sem saber que precisa de ajuda.",
+    registraEm: "llm_calls",
+  },
+  {
     id: "prospecting_agent_setup_chat",
     rotulo: "Montar agente por conversa",
     oQueFaz: "Conversa com o administrador e prepara uma proposta de agente para uma campanha. A criação depende da confirmação no resumo.",
