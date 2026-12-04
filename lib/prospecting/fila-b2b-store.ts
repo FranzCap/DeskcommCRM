@@ -34,7 +34,7 @@ import {
   type KnobsDaFila,
 } from "./tenant-config-fralib";
 import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
-import { wahaAdapter } from "@/lib/channels/adapters/waha";
+import { consultaPelaConexao } from "./whatsapp";
 
 /** `KnobsDaFila` → o shape de janela que as regras puras esperam. */
 export function knobsDaFilaParaJanela(knobs: KnobsDaFila): ChannelKnobsJanela {
@@ -159,12 +159,19 @@ export interface SendBatchState {
  *
  * O Caio qualifica e valida se o número fixo tem ou não WhatsApp; o hunter
  * traz dados brutos — e o número que não tem WhatsApp nem entra na fila.
- * Pergunta ao canal (`numeroTemConta` do adapter WAHA, tri-state) pelo
- * telefone de `contacts.phone_number` e pela sessão do item. Tri-state com
- * fail-open: `false` é resposta ("não tem"), `null` é "não deu para saber"
+ * Pergunta ao canal (`numeroTemConta`, tri-state) pelo telefone de
+ * `contacts.phone_number` e pela sessão do item. Tri-state com fail-open:
+ * `false` é resposta ("não tem"), `null` é "não deu para saber"
  * (transporte fora, sessão caindo, sem telefone) — e `null` NUNCA recusa.
  * Sem contato ou sem sessão, nem pergunta: o item segue como antes e o
  * canal decide no envio.
+ *
+ * A pergunta sai pela porta do seam (`consultaPelaConexao`, em
+ * `./whatsapp`): ela carrega a sessão da org pelo id, resolve o
+ * identificador dela no canal e pede o adapter que sabe perguntar — sem
+ * nomear o provider aqui (a cerca de canal reprova o import direto do
+ * adapter). De quebra, corrige o `sessionRef`: antes ia o id da sessão
+ * (UUID), que o canal não conhece — agora vai o nome da sessão resolvido.
  */
 async function telefoneDoContatoTemWhatsapp(
   pool: pg.Pool,
@@ -180,12 +187,9 @@ async function telefoneDoContatoTemWhatsapp(
     );
     const telefone = contato.rows[0]?.phone_number?.trim() || null;
     if (!telefone) return null;
-    if (typeof wahaAdapter.numeroTemConta !== "function") return null;
-    return await wahaAdapter.numeroTemConta({
-      organizationId,
-      sessionRef: channelSessionId,
-      phone: telefone,
-    });
+    const consultar = await consultaPelaConexao(pool, organizationId, channelSessionId);
+    if (!consultar) return null;
+    return await consultar(telefone);
   } catch {
     // Transporte fora ou contato ilegível: "não deu para saber", nunca "não tem".
     return null;

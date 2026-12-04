@@ -275,7 +275,7 @@ describe("notificarEventoDaPonte", () => {
     );
     expect(r).toEqual({ ok: true });
     expect(fetchImpl).toHaveBeenCalledOnce();
-    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://fralib.test/api/leads/42/sdr-stage");
     expect(JSON.parse(String(init.body))).toEqual({ tenant_id: 2, sdr_stage: "sem_whatsapp" });
   });

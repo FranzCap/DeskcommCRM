@@ -81,10 +81,13 @@ vi.mock("@/lib/atendimento/origem", () => ({
   assertServiceBoundarySupabase: vi.fn(async () => undefined),
 }));
 
-vi.mock("@/lib/channels/adapters/waha", () => ({
-  wahaAdapter: {
+/** O canal é pedido pela porta do seam (`@/lib/channels`), nunca pelo nome do provider. */
+vi.mock("@/lib/channels", () => ({
+  provedoresQueConferemNumero: () => ["canal-pareado"],
+  getAdapter: () => ({
     numeroTemConta: vi.fn(async () => mocks.whatsappTemConta),
-  },
+  }),
+  resolveSessionRef: (c: { ref: string }) => c.ref,
 }));
 
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
@@ -209,6 +212,10 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   // Checagem da ingestão (H2O, Parte 4): telefone do contato.
   if (s.includes("FROM public.contacts") && s.includes("phone_number"))
     return { rows: [{ phone_number: "556635319833" }] };
+  // A sessão do canal, carregada pela porta do seam (`consultaPelaConexao`)
+  // quando o tick enfileira o follow-up.
+  if (s.includes("from channel_sessions") && s.includes("provider = any"))
+    return { rows: [{ id: "chan-1", provider: "canal-pareado", ref: "sessao-1" }] };
   if (s.includes("prospecting_queue_events")) return { rows: [] };
   // UPDATEs de status / next_send_at / sticky
   if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
