@@ -8,7 +8,9 @@
  * Dicionário canônico de `sdr_stage` — NÃO inventar outros (são os que o
  * agrupamento do kanban reconhece; ver `mapa-kanban-correto.md` §2):
  * `pendente_wpp`, `hook`, `intro`, `f1`, `f2`, `qualificado`, `handoff`,
- * `negotiation`, `won`, `lost`.
+ * `negotiation`, `won`, `lost` — e `sem_whatsapp`, que o kanban SÓ reconhece
+ * depois da PR do vocabulário no fralib-core (`sdr_stage_vocab.py`): até lá
+ * a FraLib devolve 422 e a ponte só registra e segue (best-effort).
  *
  * Fail-closed, best-effort com rastro: evento sem tenant resolvido, sem
  * vínculo com o lead da FraLib ou com falha na chamada → log + retorno
@@ -32,6 +34,9 @@ export const SDR_STAGES_CANONICOS = [
   "negotiation",
   "won",
   "lost",
+  // H2O, Parte 5 — número sem WhatsApp: o stage sai desde já, mas a FraLib
+  // só o aceita depois da PR do vocabulário (fralib-core); até lá, 422.
+  "sem_whatsapp",
 ] as const;
 export type SdrStageCanonica = (typeof SDR_STAGES_CANONICOS)[number];
 
@@ -79,7 +84,9 @@ export type EventoDaPonte =
   | { tipo: "followup_enviado"; nextSendAt?: string | null }
   | { tipo: "avanço_do_lead_state"; passo: PassoDoAgente }
   | { tipo: "optout_explicito" }
-  | { tipo: "handoff" };
+  | { tipo: "handoff" }
+  /** H2O, Parte 5 — o envio falhou porque o número não tem WhatsApp. */
+  | { tipo: "numero_sem_whatsapp" };
 
 export interface StageParaEvento {
   stage: SdrStageCanonica;
@@ -96,6 +103,9 @@ export interface StageParaEvento {
  * - opt-out explícito do lead → `lost` + status `descartado` (decisão: opt-out
  *   vai para PERDIDOS);
  * - handoff → `handoff`.
+ * - envio falhou por número sem WhatsApp → `sem_whatsapp` (H2O, Parte 5).
+ *   O stage só é aceito pela FraLib depois da PR do vocabulário no
+ *   fralib-core; até lá a FraLib devolve 422 e a ponte só registra e segue.
  * Evento sem stage correspondente → `null` (nada a notificar).
  */
 export function mapearEventoParaStage(evento: EventoDaPonte): StageParaEvento | null {
@@ -111,6 +121,8 @@ export function mapearEventoParaStage(evento: EventoDaPonte): StageParaEvento | 
       return { stage: "lost", status: "descartado" };
     case "handoff":
       return { stage: "handoff" };
+    case "numero_sem_whatsapp":
+      return { stage: "sem_whatsapp" };
   }
 }
 
