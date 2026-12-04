@@ -93053,3 +93053,46 @@ UPDATE public.webhook_sources ws
    AND EXISTS (SELECT 1 FROM public.prospecting_campaigns c WHERE c.id = '46facf0b-a233-48c9-abb2-22aa3a685d46')
    AND EXISTS (SELECT 1 FROM public.channel_sessions cs WHERE cs.id = '60a87f28-0489-4af1-8ffb-cb962cb84bde')
    AND EXISTS (SELECT 1 FROM public.ai_agents a WHERE a.id = '22222222-2222-4222-2222-222222222222');
+
+-- ---------------------------------------------------------------------------
+-- 9517: Outbox do suporte proativo (aviso de erro de geração de site)
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9517 (mesmo DDL, mesmos grants). Tabela SÓ
+-- DO SERVIDOR: RLS ligada, NENHUMA policy, REVOKE de anon/authenticated/
+-- public, GRANT dos quatro verbos só ao service_role.
+
+create table if not exists public.suporte_proativo_outbox (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  tenant_id integer,
+  external_id text not null,
+  kind text not null default 'site_generation_failed' check (kind = 'site_generation_failed'),
+  lead_id uuid,
+  lead_nome text,
+  telefone_tenant text not null,
+  erro_tipo text not null,
+  erro_codigo text,
+  mensagem_amigavel text,
+  proxima_tentativa_em timestamptz,
+  status text not null default 'pending'
+    check (status in ('pending', 'sending', 'sent', 'blocked', 'uncertain')),
+  tentativas integer not null default 0 check (tentativas >= 0),
+  last_error text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  sent_at timestamptz
+);
+
+create unique index if not exists uniq_suporte_proativo_outbox_org_external
+  on public.suporte_proativo_outbox (organization_id, external_id);
+
+create index if not exists idx_suporte_proativo_outbox_dreno
+  on public.suporte_proativo_outbox (organization_id, status, created_at);
+
+create index if not exists idx_suporte_proativo_outbox_cooldown
+  on public.suporte_proativo_outbox (organization_id, lead_id, erro_tipo, created_at);
+
+alter table public.suporte_proativo_outbox enable row level security;
+
+revoke all on public.suporte_proativo_outbox from anon, authenticated, public;
+grant select, insert, update, delete on public.suporte_proativo_outbox to service_role;
