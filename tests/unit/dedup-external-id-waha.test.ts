@@ -45,7 +45,7 @@
  * ⚠️ O teste entra pelo CAMINHO DE PRODUÇÃO (`dispatchWahaEvent`): a função do
  * caso é privada e o roteador é onde `fromMe` decide o ramo.
  */
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // ingest.ts importa @/lib/audit (→ supabase/server → validação de env);
 // o mock corta a cadeia sem tocar no que está sob teste.
@@ -54,7 +54,7 @@ vi.mock("@/lib/audit", () => ({ audit: vi.fn() }));
 // A pausa é o observável do teste novo (eco da fila não pode calar a IA):
 // o resto do módulo continua real, só a função que cala vira espiã.
 vi.mock("@/lib/escalacao/atendimento-manual", async (importOriginal) => {
-  const real = await importOriginal<ModuloAtendimentoManual>();
+  const real: typeof ModuloAtendimentoManual = await importOriginal();
   return { ...real, pausarIaPorAtendimentoManual: vi.fn(async () => true) };
 });
 

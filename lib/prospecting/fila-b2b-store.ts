@@ -623,7 +623,7 @@ export interface VarreduraFollowUpsVencidosResultado {
  *
  * Por que ela existe: o follow-up só era agendado no passo 7 do
  * `processarItemFilaB2BNoTick`, logo depois de uma abordagem ENVIADA PELA
- * FILA. A abordagem que saiu POR FORA da fila — WAHA direto (os 22
+ * FILA. A abordagem que saiu POR FORA da fila — envio direto pelo canal (os 22
  * follow-ups de 04/dez, que ainda calaram o agente por 60 min cada um),
  * turno ao vivo, ou antes do rewire — nunca ganhou item de follow-up, e sem
  * varredura ela morria sem próximo passo: ninguém re-agendava, ninguém via.

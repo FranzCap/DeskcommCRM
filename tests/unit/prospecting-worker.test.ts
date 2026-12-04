@@ -1303,7 +1303,10 @@ describe("tick × preparo automático (B2)", () => {
   it("a segunda consulta é barata, filtra operante e limita 20, e a primeira ficou como era", async () => {
     const { pool, sqls } = montar({ segundaConsulta: [ORG_B] });
     await tickProspecting(pool as never, {} as never);
-    expect(sqls).toHaveLength(2);
+    // 3 consultas, não 2: a varredura de follow-ups vencidos (PR #20) roda
+    // no mesmo tick, uma por organização com campanha ligada, depois de
+    // drenar — a 3ª é o SELECT dela, não uma segunda listagem de organizações.
+    expect(sqls).toHaveLength(3);
     expect(sqls[0]).toMatch(/pc\.status='running' or pc\.search_status in \('starting','running'\)/);
     expect(sqls[0]).not.toContain("'draft'");
     const segunda = sqls[1]!;
@@ -1313,6 +1316,10 @@ describe("tick × preparo automático (B2)", () => {
     expect(segunda).toContain("exists");
     expect(segunda).toContain("selected is not false");
     expect(segunda).toContain("data->'previa' is null");
+    const varredura = sqls[2]!;
+    expect(varredura).toContain("prospecting_queue_items");
+    expect(varredura).toContain("abordagem_inicial");
+    expect(varredura).toContain("followup");
   });
 
   it("espelho SQL de `opcoesDoPreparo` (doc 163, B): sem a chave, a prévia NÃO entra; a verificação do site, sim", async () => {

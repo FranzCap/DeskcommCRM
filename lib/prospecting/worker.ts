@@ -1202,8 +1202,8 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
         // ─── Varredura de follow-ups vencidos da Fila B2B ────────────────────
         //
         // A abordagem que sai pela fila agenda o follow-up na hora (passo 7
-        // do `processarItemFilaB2BNoTick`). A que saiu POR FORA da fila — WAHA
-        // direto, turno ao vivo, ou antes do rewire — nunca ganhou item de
+        // do `processarItemFilaB2BNoTick`). A que saiu POR FORA da fila — envio
+        // direto pelo canal, turno ao vivo, ou antes do rewire — nunca ganhou item de
         // follow-up, e sem varredura ela morria sem próximo passo. A varredura
         // encontra essas abordagens vencidas (2 dias sem resposta) e as
         // enfileira, por organização: a regra vale para todos os tenants com

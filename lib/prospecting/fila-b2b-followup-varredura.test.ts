@@ -8,7 +8,7 @@ import { varrerFollowUpsVencidosFilaB2B } from "./fila-b2b-store";
  *
  * O defeito que ela fecha: o follow-up só era agendado no passo 7 do tick,
  * logo depois de uma abordagem ENVIADA PELA FILA. A abordagem que saiu POR
- * FORA da fila — WAHA direto (os 22 follow-ups de 04/dez), turno ao vivo,
+ * FORA da fila — envio direto pelo canal (os 22 follow-ups de 04/dez), turno ao vivo,
  * ou antes do rewire — nunca ganhou item de follow-up, e sem varredura ela
  * morria sem próximo passo. A varredura encontra essas abordagens vencidas
  * (2 dias sem resposta) e as enfileira.
