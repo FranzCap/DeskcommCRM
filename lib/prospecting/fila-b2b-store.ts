@@ -34,6 +34,7 @@ import {
   type KnobsDaFila,
 } from "./tenant-config-fralib";
 import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
+import { wahaAdapter } from "@/lib/channels/adapters/waha";
 
 /** `KnobsDaFila` → o shape de janela que as regras puras esperam. */
 export function knobsDaFilaParaJanela(knobs: KnobsDaFila): ChannelKnobsJanela {
@@ -154,6 +155,44 @@ export interface SendBatchState {
 }
 
 /**
+ * CHECAGEM NA INGESTÃO (H2O, Parte 4): o telefone do contato tem WhatsApp?
+ *
+ * O Caio qualifica e valida se o número fixo tem ou não WhatsApp; o hunter
+ * traz dados brutos — e o número que não tem WhatsApp nem entra na fila.
+ * Pergunta ao canal (`numeroTemConta` do adapter WAHA, tri-state) pelo
+ * telefone de `contacts.phone_number` e pela sessão do item. Tri-state com
+ * fail-open: `false` é resposta ("não tem"), `null` é "não deu para saber"
+ * (transporte fora, sessão caindo, sem telefone) — e `null` NUNCA recusa.
+ * Sem contato ou sem sessão, nem pergunta: o item segue como antes e o
+ * canal decide no envio.
+ */
+async function telefoneDoContatoTemWhatsapp(
+  pool: pg.Pool,
+  organizationId: string,
+  contactId: string,
+  channelSessionId: string,
+): Promise<boolean | null> {
+  try {
+    const contato = await pool.query<{ phone_number: string | null }>(
+      `SELECT phone_number FROM public.contacts
+        WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+      [organizationId, contactId],
+    );
+    const telefone = contato.rows[0]?.phone_number?.trim() || null;
+    if (!telefone) return null;
+    if (typeof wahaAdapter.numeroTemConta !== "function") return null;
+    return await wahaAdapter.numeroTemConta({
+      organizationId,
+      sessionRef: channelSessionId,
+      phone: telefone,
+    });
+  } catch {
+    // Transporte fora ou contato ilegível: "não deu para saber", nunca "não tem".
+    return null;
+  }
+}
+
+/**
  * Ingere um item na Fila B2B de forma transacional e idempotente:
  * 1) valida isolamento de tenant (somente Tenant 2 aceita hunter_b2b);
  * 2) registra base legal LGPD (legitimo_interesse) na mesma transação;
@@ -214,6 +253,34 @@ export async function enfileirarItemFilaB2B(
       agente_informado: input.agentId,
       agente_da_origem: agentId,
     });
+  }
+
+  // CHECAGEM NA INGESTÃO (H2O, Parte 4): telefone sem WhatsApp nem entra
+  // na fila — recusado aqui, ANTES da transação, sem base legal e sem item.
+  // Decisão de produto: recusar, não criar como bloqueado/descartado — o
+  // lead sem WhatsApp não é um lead perdido, é um dado que o Caio valida
+  // (o fixo pode ter WhatsApp Business; só a pergunta ao canal diz).
+  // Fail-open: sem contato, sem telefone, sem sessão ou com a consulta
+  // indisponível, o item segue como antes.
+  if (input.contactId && input.channelSessionId) {
+    const temConta = await telefoneDoContatoTemWhatsapp(
+      pool,
+      input.organizationId,
+      input.contactId,
+      input.channelSessionId,
+    );
+    if (temConta === false) {
+      logger.warn("[fila-b2b] telefone sem WhatsApp; item recusado na ingestão", {
+        request_id: input.requestId,
+        tenant_id: input.tenantId,
+        organization_id: input.organizationId,
+        origin: input.origin,
+        etapa: "ingestao",
+        duracao_ms: Date.now() - startedAt,
+        status: "rejected_sem_whatsapp",
+      });
+      return { created: false, queueItemId: null, legalBasisId: null, reason: "sem_whatsapp" };
+    }
   }
 
   const client = await pool.connect();
@@ -1103,6 +1170,25 @@ export async function processarItemFilaB2BNoTick(
           queue_item_id: item.id,
           motivo,
         });
+        // CIRCUITO DE RETORNO (H2O, Parte 5): número sem WhatsApp → avisa a
+        // FraLib para o card sair da FILA (`sem_whatsapp`). Mesmo padrão do
+        // hook de follow-up: fire-and-forget + rastro, e a ponte NUNCA
+        // derruba o tick. Best-effort: enquanto a FraLib não aceitar o
+        // stage (PR do vocabulário no fralib-core), o 422 só registra e
+        // segue — o item já está `failed` com o motivo, com ou sem ponte.
+        if (motivo === "numero_sem_whatsapp") {
+          const idDoItem = item.id;
+          const leadDoItem = item.lead_id;
+          void (async () => {
+            const resultado = await notificarEventoDaPonte(
+              pool,
+              organizationId,
+              { crmLeadId: leadDoItem, queueItemId: idDoItem },
+              { tipo: "numero_sem_whatsapp" },
+            );
+            await registrarRastroDaPonte(pool, organizationId, idDoItem, requestId, resultado.ok, "sem_whatsapp");
+          })().catch(() => {});
+        }
         return { processed: true, queueItemId: item.id, status: "failed", reason: motivo };
       }
 
