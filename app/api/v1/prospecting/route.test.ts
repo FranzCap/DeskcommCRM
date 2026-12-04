@@ -53,6 +53,7 @@ import { requireRole } from "@/lib/auth/require-role";
 import { audit } from "@/lib/audit";
 import { ProspectingError } from "@/lib/prospecting/provider";
 import { retomarCampanhasNaJanela } from "@/lib/prospecting/janela-da-campanha";
+import { retomarCampanhasComWhatsapp } from "@/lib/prospecting/pausa-sem-whatsapp";
 import { withProspectingLock } from "@/lib/prospecting/store";
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -136,13 +137,23 @@ describe("POST /api/v1/prospecting por token", () => {
    * sem o `pausada_pela_janela=false` no `set`, a marca sobrevive e o tick a
    * retoma na abertura seguinte.
    */
-  type LinhaPause = { status: string; pausada_pela_janela: boolean; error: string | null };
+  type LinhaPause = {
+    status: string;
+    pausada_pela_janela: boolean;
+    pausada_por_falta_de_whatsapp: boolean;
+    error: string | null;
+  };
   /** O `where` do update, interpretado contra o estado da linha (de verdade). */
   function linhaAceita(onde: string, estado: LinhaPause): boolean {
-    if (/\(status='running' or \(status='paused' and pausada_pela_janela\)\)/.test(onde))
+    if (
+      /\(status='running' or \(status='paused' and \(pausada_pela_janela or pausada_por_falta_de_whatsapp\)\)\)/.test(
+        onde,
+      )
+    )
       return (
         estado.status === "running" ||
-        (estado.status === "paused" && estado.pausada_pela_janela)
+        (estado.status === "paused" &&
+          (estado.pausada_pela_janela || estado.pausada_por_falta_de_whatsapp))
       );
     if (/and status='running'/.test(onde)) return estado.status === "running";
     if (/and status='paused'/.test(onde)) {
@@ -172,6 +183,20 @@ describe("POST /api/v1/prospecting por token", () => {
               : [],
         };
       }
+      if (sql.startsWith("select") && sql.includes("pausada_por_falta_de_whatsapp and coalesce")) {
+        // A varredura da retomada por falta de WhatsApp no tick: só quem tem
+        // a marca volta sozinho quando o número voltar.
+        return {
+          rows:
+            estado.pausada_por_falta_de_whatsapp && estado.status === "paused"
+              ? [{ id: ID, name: "WhatsApp", channel_session_id: ID, config: {} }]
+              : [],
+        };
+      }
+      if (sql.startsWith("select") && sql.includes("from channel_sessions")) {
+        // A sessão da campanha na retomada: conectada, para o caso feliz.
+        return { rows: [{ status: "WORKING" }] };
+      }
       if (sql.startsWith("select") && sql.includes("and status='paused'")) {
         // A leitura que a ROTA faz antes de retomar: a campanha pausada, com
         // configuração (a `validateConfig` da loja é dublê neste arquivo).
@@ -186,13 +211,17 @@ describe("POST /api/v1/prospecting por token", () => {
       if (
         /then null else error end/.test(set) &&
         estado.status === "paused" &&
-        estado.pausada_pela_janela
+        (estado.pausada_pela_janela || estado.pausada_por_falta_de_whatsapp)
       )
         estado.error = null;
       if (/set status='paused'/.test(set)) estado.status = "paused";
       if (/set status='running'/.test(set)) estado.status = "running";
       if (/pausada_pela_janela=false/.test(set)) estado.pausada_pela_janela = false;
       if (/pausada_pela_janela=true/.test(set)) estado.pausada_pela_janela = true;
+      if (/pausada_por_falta_de_whatsapp=false/.test(set))
+        estado.pausada_por_falta_de_whatsapp = false;
+      if (/pausada_por_falta_de_whatsapp=true/.test(set))
+        estado.pausada_por_falta_de_whatsapp = true;
       void params;
       return { rows: [{ id: ID }], rowCount: 1 };
     });
@@ -202,7 +231,15 @@ describe("POST /api/v1/prospecting por token", () => {
   const PAUSA_DA_JANELA: LinhaPause = {
     status: "paused",
     pausada_pela_janela: true,
+    pausada_por_falta_de_whatsapp: false,
     error: "Fora do horário da campanha. Ela volta sozinha na próxima abertura.",
+  };
+
+  const PAUSA_SEM_WHATSAPP: LinhaPause = {
+    status: "paused",
+    pausada_pela_janela: false,
+    pausada_por_falta_de_whatsapp: true,
+    error: "O WhatsApp desta campanha está desconectado. Ela volta sozinha quando o número for reconectado.",
   };
 
   it("A1: PAUSE numa campanha pausada pela janela responde 200 e grava a marca false", async () => {
@@ -218,7 +255,12 @@ describe("POST /api/v1/prospecting por token", () => {
   });
 
   it("A1: CONTROLE — pausar uma running segue aceitando pelo mesmo update", async () => {
-    const banco = bancoPause({ status: "running", pausada_pela_janela: false, error: null });
+    const banco = bancoPause({
+      status: "running",
+      pausada_pela_janela: false,
+      pausada_por_falta_de_whatsapp: false,
+      error: null,
+    });
     deps.pool.mockReturnValue({ query: banco.query });
     const res = await POST(tokenPost({ action: "pause", id: ID }));
     expect(res.status).toBe(200);
@@ -226,10 +268,59 @@ describe("POST /api/v1/prospecting por token", () => {
   });
 
   it("A1: CONTROLE — campanha pausada SEM a marca (pausa da pessoa) não é reaceita: 404 como sempre", async () => {
-    const banco = bancoPause({ status: "paused", pausada_pela_janela: false, error: null });
+    const banco = bancoPause({
+      status: "paused",
+      pausada_pela_janela: false,
+      pausada_por_falta_de_whatsapp: false,
+      error: null,
+    });
     deps.pool.mockReturnValue({ query: banco.query });
     const res = await POST(tokenPost({ action: "pause", id: ID }));
     expect(res.status).toBe(404);
+  });
+
+  it("A1: PAUSE numa campanha pausada por falta de WhatsApp responde 200 e zera a marca", async () => {
+    const banco = bancoPause({ ...PAUSA_SEM_WHATSAPP });
+    deps.pool.mockReturnValue({ query: banco.query });
+    const res = await POST(tokenPost({ action: "pause", id: ID }));
+    expect(res.status).toBe(200);
+    // A pausa é DEFINITIVA: a marca da volta automática cai, e o motivo que
+    // prometia "volta sozinha quando o número voltar" sai do cartão.
+    expect(banco.estado.pausada_por_falta_de_whatsapp).toBe(false);
+    expect(banco.estado.status).toBe("paused");
+    expect(banco.estado.error).toBeNull();
+  });
+
+  it("A2: a pausa manual de campanha pausada por falta de WhatsApp NÃO volta sozinha na varredura do tick seguinte", async () => {
+    // Se a marca sobreviver à pausa manual, a varredura de retomada do tick
+    // (`retomarCampanhasComWhatsapp`, o módulo REAL, pelo mesmo UPDATE que o
+    // tick roda) devolve a campanha a `running` quando o número voltar —
+    // exatamente o que a pessoa tentou impedir ao apertar Pausar.
+    const banco = bancoPause({ ...PAUSA_SEM_WHATSAPP });
+    deps.pool.mockReturnValue({ query: banco.query });
+    const res = await POST(tokenPost({ action: "pause", id: ID }));
+    expect(res.status).toBe(200);
+    await retomarCampanhasComWhatsapp(
+      { query: banco.query } as never,
+      "99999999-9999-4999-8999-999999999999",
+      new Date(),
+      "America/Sao_Paulo",
+    );
+    // A campanha continua pausada: sem a marca, a varredura nem a enxerga.
+    expect(banco.estado.status).toBe("paused");
+    expect(banco.estado.pausada_por_falta_de_whatsapp).toBe(false);
+  });
+
+  it("A2-CONTROLE: uma campanha SEM pausa manual, pausada por falta de WhatsApp, volta sozinha na varredura quando o número voltar (a marca é o sujeito)", async () => {
+    // O lado que NÃO pode quebrar: a pausa automática continua reversível só.
+    const banco = bancoPause({ ...PAUSA_SEM_WHATSAPP });
+    await retomarCampanhasComWhatsapp(
+      { query: banco.query } as never,
+      "99999999-9999-4999-8999-999999999999",
+      new Date(),
+      "America/Sao_Paulo",
+    );
+    expect(banco.estado.status).toBe("running");
   });
 
   it("A3: o RESUME da rota limpa a marca — retomar por clique apaga a volta automática", async () => {

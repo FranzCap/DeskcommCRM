@@ -255,8 +255,13 @@ export async function POST(req: NextRequest) {
       // diz "volta sozinha", é limpo só nesse caso; a pausa de uma `running`
       // segue intacta, erro anterior incluso. Pausa manual, arquivamento e
       // início limpam a marca — uma campanha que a pessoa pausou não volta sozinha nunca.
+      // A MESMA régua vale para a pausa por falta de WhatsApp
+      // (`pausada_por_falta_de_whatsapp`, decisão do usuário 03/dez/2026):
+      // quem aperta o botão numa campanha que o sistema pausou por falta de
+      // número zera a marca — senão o tick a retomaria sozinho quando o número
+      // voltasse, desfazendo a pausa de quem apertou.
       const changed = await pool.query(
-        "update prospecting_campaigns set status='paused',pausada_pela_janela=false,error=case when status='paused' and pausada_pela_janela then null else error end,updated_at=now() where organization_id=$1 and id=$2 and (status='running' or (status='paused' and pausada_pela_janela)) returning id",
+        "update prospecting_campaigns set status='paused',pausada_pela_janela=false,pausada_por_falta_de_whatsapp=false,error=case when status='paused' and (pausada_pela_janela or pausada_por_falta_de_whatsapp) then null else error end,updated_at=now() where organization_id=$1 and id=$2 and (status='running' or (status='paused' and (pausada_pela_janela or pausada_por_falta_de_whatsapp))) returning id",
         [org, body.id],
       );
       if (!changed.rows.length)
