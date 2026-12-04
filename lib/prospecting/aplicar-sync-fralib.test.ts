@@ -8,8 +8,9 @@ import type { PayloadSyncFralib } from "./tenant-config-fralib";
  * O que estes testes provam:
  * - tenant desconhecido → 404, NADA aplicado (fail-closed);
  * - a cópia por tenant é guardada (upsert por tenant_id, com origem);
- * - schedule grava janela + dias + domingo nos DOIS lados em channel_knobs
- *   (prospeccao_dias sem 0 + allow_sunday=false, ou com 0 + true);
+ * - schedule grava janela + dias + domingo em channel_knobs, com os dois
+ *   controles separados: prospeccao_dias vem só de blocked_days e
+ *   allow_sunday só de work_sunday ("responder no domingo");
  * - response_mode grava resposta_start/end (always → 0/24; same_as_outbound
  *   → janela de envio);
  * - queue grava daily_limit/followup_days no config da campanha e
@@ -184,7 +185,7 @@ describe("aplicarSyncFralib", () => {
     expect(status).toHaveLength(0);
   });
 
-  it("work_sunday true grava os dois lados ligados", async () => {
+  it("domingo livre + resposta ligada: prospecção com 0 e allow_sunday true", async () => {
     const pool = poolCom(rotearComDestino(destino89));
     await aplicarSyncFralib(pool, {
       tenant_id: 89,
@@ -194,6 +195,43 @@ describe("aplicarSyncFralib", () => {
     const valores = knobs?.values as unknown[];
     expect(valores).toContainEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(valores).toContain(true);
+  });
+
+  it("responder no domingo ligado + prospecção no domingo desligada (controles separados)", async () => {
+    // O caso da decisão de dez/2026: domingo bloqueado para prospecção
+    // (blocked_days [6]) NÃO desliga a resposta — allow_sunday true com
+    // prospeccao_dias sem 0. Antes, work_sunday true vencia o bloqueio e
+    // ligava o domingo na prospecção.
+    const pool = poolCom(rotearComDestino(destino89));
+    await aplicarSyncFralib(pool, {
+      tenant_id: 89,
+      schedule: { start_hour: 9, end_hour: 18, blocked_days: [6], work_sunday: true },
+    });
+    const knobs = pool.chamadas.find((c) => c.sql.includes("INSERT INTO public.channel_knobs"));
+    expect(knobs).toBeDefined();
+    const sqlKnobs = knobs?.sql ?? "";
+    const valores = knobs?.values as unknown[];
+    // Mapeia coluna → valor pela lista de colunas do INSERT (o `true`
+    // tem que ser o allow_sunday, não outro campo).
+    const colunas = sqlKnobs
+      .slice(sqlKnobs.indexOf("(") + 1, sqlKnobs.indexOf(")"))
+      .split(",")
+      .map((c) => c.trim());
+    const porColuna = Object.fromEntries(colunas.map((c, i) => [c, valores[i]]));
+    expect(porColuna["prospeccao_dias"]).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(porColuna["allow_sunday"]).toBe(true);
+  });
+
+  it("responder no domingo desligado não toca a prospecção", async () => {
+    const pool = poolCom(rotearComDestino(destino89));
+    await aplicarSyncFralib(pool, {
+      tenant_id: 89,
+      schedule: { start_hour: 9, end_hour: 18, blocked_days: [6], work_sunday: false },
+    });
+    const knobs = pool.chamadas.find((c) => c.sql.includes("INSERT INTO public.channel_knobs"));
+    const valores = knobs?.values as unknown[];
+    expect(valores).toContainEqual([1, 2, 3, 4, 5, 6]);
+    expect(valores).toContain(false);
   });
 
   it("schedule sem canal → sem_canal, mas a cópia segue guardada", async () => {

@@ -55,7 +55,11 @@ const schemaSchedule = z.object({
   end_hour: z.number().int().min(1).max(24).optional(),
   /** Dias bloqueados, convenção Python (`weekday()`: seg=0..dom=6). */
   blocked_days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
-  /** O controle único de domingo: grava os DOIS lados (envio e resposta). */
+  /**
+   * Responder no domingo: grava SÓ `allow_sunday` (resposta). A prospecção
+   * no domingo vem SÓ de `blocked_days` — os dois controles são separados
+   * desde dez/2026 (antes, um controle só gravava os dois lados).
+   */
   work_sunday: z.boolean().optional(),
 });
 
@@ -272,9 +276,9 @@ export type JanelaDeRespostaResolvida =
  * - `never` (não existe no seletor hoje; defensivo) → segurar para humano.
  * Sem modo (nativo / sem cópia) → `null`: vale o que `channel_knobs` já diz.
  *
- * Domingo NÃO muda aqui: `allowSunday` continua governando as respostas e
- * `prospeccaoDias` os envios, como hoje — o sync grava os dois lados a partir
- * do controle único de domingo do admin.
+ * Domingo NÃO muda aqui: `allowSunday` (de `work_sunday`, "responder no
+ * domingo") governa as respostas e `prospeccaoDias` (de `blocked_days`)
+ * os envios — dois controles separados desde dez/2026.
  */
 export function resolverJanelaDeResposta(
   modo: ModoDeResposta | null | undefined,
@@ -290,13 +294,14 @@ export function resolverJanelaDeResposta(
 
 /**
  * Dias bloqueados do admin (Python seg=0..dom=6) → dias em que a prospecção
- * pode abordar (JS dom=0..sáb=6). O controle único de domingo (`work_sunday`)
- * vence o `blocked_days` para o domingo: é ele que grava os DOIS lados
- * (`prospeccaoDias` sem 0 + `allowSunday=false`, ou com 0 + `true`).
+ * pode abordar (JS dom=0..sáb=6). SÓ `blocked_days` manda aqui: o domingo
+ * entra na prospecção se (e somente se) 6 NÃO estiver bloqueado. O controle
+ * "responder no domingo" (`work_sunday`) NÃO afeta esta lista — ele grava
+ * só `allow_sunday` (ver `aplicar-sync-fralib`). Payloads antigos, nos
+ * quais `work_sunday` derivava de `blocked_days`, dão o mesmo resultado.
  */
 export function converterDiasBloqueadosParaProspeccao(
   blockedDays: readonly number[] | undefined,
-  workSunday?: boolean | null,
 ): number[] {
   const bloqueadosJs = new Set(
     (blockedDays ?? [6])
@@ -305,10 +310,6 @@ export function converterDiasBloqueadosParaProspeccao(
   );
   const dias: number[] = [];
   for (let dia = 0; dia <= 6; dia++) {
-    if (dia === 0 && workSunday !== undefined && workSunday !== null) {
-      if (workSunday) dias.push(0);
-      continue;
-    }
     if (!bloqueadosJs.has(dia)) dias.push(dia);
   }
   return dias.length > 0 ? dias : [1, 2, 3, 4, 5, 6];

@@ -20,7 +20,8 @@ import {
  * - o `response_mode` do seletor mapeia: always → 0–24h, same_as_outbound →
  *   janela de envio, never → segurar para humano, sem modo → nulo (nativo);
  * - dias bloqueados (Python seg=0..dom=6) viram dias de prospecção (JS
- *   dom=0..sáb=6), com o controle único de domingo vencendo para o domingo;
+ *   dom=0..sáb=6), SÓ deles; `work_sunday` ("responder no domingo") não
+ *   muda a prospecção — os dois controles são separados desde dez/2026;
  * - knobs da fila: linha em `channel_knobs` vence; sem linha ou coluna
  *   inválida valem os defaults de hoje (8–19h seg–sáb, 180–240s);
  * - follow-up em dias: knob da campanha, default 2.
@@ -125,11 +126,14 @@ describe("converterDiasBloqueadosParaProspeccao", () => {
   it("sem blocked_days → [6] (default do admin)", () => {
     expect(converterDiasBloqueadosParaProspeccao(undefined)).toEqual([1, 2, 3, 4, 5, 6]);
   });
-  it("work_sunday true vence o bloqueio de domingo", () => {
-    expect(converterDiasBloqueadosParaProspeccao([6], true)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  it("domingo bloqueado fica fora mesmo com work_sunday true (controles separados)", () => {
+    // A prospecção vem SÓ de blocked_days: work_sunday (resposta) não a
+    // toca. Antes, work_sunday true vencia o bloqueio e ligava o domingo
+    // na prospecção.
+    expect(converterDiasBloqueadosParaProspeccao([6])).toEqual([1, 2, 3, 4, 5, 6]);
   });
-  it("work_sunday false tira o domingo mesmo sem bloqueio", () => {
-    expect(converterDiasBloqueadosParaProspeccao([], false)).toEqual([1, 2, 3, 4, 5, 6]);
+  it("domingo livre entra mesmo sem work_sunday", () => {
+    expect(converterDiasBloqueadosParaProspeccao([])).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
   it("sábado bloqueado (5, Python) → sem 6 (JS)", () => {
     expect(converterDiasBloqueadosParaProspeccao([5, 6])).toEqual([1, 2, 3, 4, 5]);

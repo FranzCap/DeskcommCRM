@@ -132,10 +132,12 @@ export async function aplicarSyncFralib(
       if (schedule?.start_hour !== undefined) campos.push(["window_start_hour", inicio]);
       if (schedule?.end_hour !== undefined) campos.push(["window_end_hour", fim]);
       if (schedule !== undefined) {
-        const dias = converterDiasBloqueadosParaProspeccao(
-          schedule.blocked_days,
-          schedule.work_sunday ?? null,
-        );
+        // Dois controles separados (dez/2026): a prospecção vem SÓ de
+        // blocked_days; a resposta, SÓ de work_sunday ("responder no
+        // domingo"). Ausente = resposta segue ligada quando o domingo
+        // está fora da prospecção (fallback pré-existente, não tocado
+        // aqui); payloads da FraLib sempre mandam work_sunday.
+        const dias = converterDiasBloqueadosParaProspeccao(schedule.blocked_days);
         const domingo = schedule.work_sunday ?? !dias.includes(0);
         campos.push(["prospeccao_dias", dias]);
         campos.push(["allow_sunday", domingo]);
