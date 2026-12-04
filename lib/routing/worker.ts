@@ -722,7 +722,7 @@ export async function carregarRegraDoNumero(
   if (!channelSessionId) return null;
   const { data, error } = await admin
     .from("channel_routing_policies")
-    .select("distribution_mode, default_assignee_user_id, ai_wait_minutes")
+    .select("distribution_mode, default_assignee_user_id, ai_wait_minutes, handoff_return_after_minutes")
     .eq("organization_id", orgId)
     .eq("channel_session_id", channelSessionId)
     .maybeSingle();
@@ -732,11 +732,13 @@ export async function carregarRegraDoNumero(
     distribution_mode: string | null;
     default_assignee_user_id: string | null;
     ai_wait_minutes?: number | null;
+    handoff_return_after_minutes?: number | null;
   };
   return {
     distribution_mode: (row.distribution_mode ?? null) as RegraDoNumero["distribution_mode"],
     default_assignee_user_id: row.default_assignee_user_id ?? null,
     ai_wait_minutes: row.ai_wait_minutes ?? null,
+    handoff_return_after_minutes: row.handoff_return_after_minutes ?? null,
   };
 }
 

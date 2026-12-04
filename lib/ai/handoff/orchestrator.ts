@@ -181,7 +181,8 @@ async function idiomaDaOrganizacao(
 }
 
 const IDEMPOTENCY_WINDOW_MS = 5_000;
-// Postgres `infinity` literal — bot must never reassume after handoff (IA-06).
+// Postgres `infinity` literal — the handoff silences the bot until the return
+// deadline (default 24h) or a manual reactivate; the bot never reassumes here (IA-06).
 const SILENCE_INFINITY = "infinity";
 
 export async function triggerHandoff(

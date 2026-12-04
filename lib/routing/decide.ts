@@ -176,6 +176,13 @@ export interface RegraDoNumero {
    * minutos. `null`/ausente = opção desligada, que é o padrão de fábrica.
    */
   ai_wait_minutes?: number | null;
+  /**
+   * "A IA volta sozinha" por número: o prazo, em minutos, para devolver ao
+   * agente a conversa que ficou com uma pessoa neste número sem nenhum sinal
+   * dela. `null`/ausente = sem prazo próprio, herda a organização (padrão
+   * 24 h).
+   */
+  handoff_return_after_minutes?: number | null;
 }
 
 export interface RoteamentoEfetivo {

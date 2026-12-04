@@ -107,12 +107,32 @@ export async function PATCH(req: Request): Promise<Response> {
       return fail("internal_error", "Os responsáveis foram salvos, mas o prazo de espera pela IA não. Tente novamente.", 500, { requestId });
     }
   }
+  // "A IA volta sozinha" POR NÚMERO: o prazo próprio do número, gravado por
+  // RPC própria, DEPOIS da regra do número (ela precisa existir), e só quando
+  // o corpo traz o campo — omitir preserva o que valia, para a tela antiga não
+  // apagar ninguém por omissão. O reset já apagou a regra inteira, e o prazo
+  // foi junto. Mesmo molde do `ai_wait_minutes` acima.
+  const handoff_return_after_minutes = parsed.data.reset ? null : parsed.data.handoff_return_after_minutes;
+  if (!parsed.data.reset && handoff_return_after_minutes !== undefined) {
+    const { error: retornoErr } = await db.rpc("fn_set_channel_handoff_return", {
+      p_org: auth.org.orgId, p_channel: parsed.data.channel_session_id, p_minutes: handoff_return_after_minutes,
+    });
+    if (retornoErr) {
+      if (retornoErr.code === "42501") return fail("forbidden", "Esta sessão não pode alterar os responsáveis.", 403, { requestId });
+      if (retornoErr.code === "22023") return fail("validation_failed", "Confira o prazo de volta da IA deste número.", 422, { requestId });
+      return fail("internal_error", "Os responsáveis foram salvos, mas o prazo de volta da IA não. Tente novamente.", 500, { requestId });
+    }
+  }
   void audit({ action: "routing.config_changed", actorUserId: auth.user.id, organizationId: auth.org.orgId,
     resourceType: "channel_session", resourceId: parsed.data.channel_session_id, requestId,
     metadata: { user_ids: parsed.data.user_ids, reset: parsed.data.reset,
       distribution_mode, default_assignee_user_id,
       ...(sector_id !== undefined ? { sector_id } : {}),
-      ...(ai_wait_minutes !== undefined ? { ai_wait_minutes } : {}) } });
-  return ok(ai_wait_minutes !== undefined && data && typeof data === "object"
-    ? { ...(data as Record<string, unknown>), ai_wait_minutes } : data, { requestId });
+      ...(ai_wait_minutes !== undefined ? { ai_wait_minutes } : {}),
+      ...(handoff_return_after_minutes !== undefined ? { handoff_return_after_minutes } : {}) } });
+  return ok((ai_wait_minutes !== undefined || handoff_return_after_minutes !== undefined) && data && typeof data === "object"
+    ? { ...(data as Record<string, unknown>),
+        ...(ai_wait_minutes !== undefined ? { ai_wait_minutes } : {}),
+        ...(handoff_return_after_minutes !== undefined ? { handoff_return_after_minutes } : {}) }
+    : data, { requestId });
 }

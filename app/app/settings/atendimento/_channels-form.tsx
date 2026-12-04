@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/hooks/i18n/useT";
 import { nomeDoCanal } from "@/lib/channels/estado";
-import { ESPERA_PELA_IA_MAX_MINUTOS, ESPERA_PELA_IA_MIN_MINUTOS, ROUTING_MODES, type RoutingMode } from "@/lib/schemas/routing";
+import { ESPERA_PELA_IA_MAX_MINUTOS, ESPERA_PELA_IA_MIN_MINUTOS, PRAZO_MAX_MINUTOS_DEVOLUCAO, PRAZO_MIN_MINUTOS, ROUTING_MODES, type RoutingMode } from "@/lib/schemas/routing";
 import type { ChannelRoutingSettings } from "@/lib/routing/channel-policies";
 import { MODO_COPY } from "./_form";
 
@@ -27,6 +27,9 @@ export function ChannelRoutingForm({ initial, setores }: { initial: ChannelRouti
           default_assignee_user_id: alvo?.default_assignee_user_id ?? null,
           // #3966: `undefined` some do JSON e a rota preserva o que valia.
           ai_wait_minutes: alvo?.ai_wait_minutes,
+          // Prazo próprio da volta da IA neste número: `undefined` preserva o
+          // que valia, `null` volta a herdar a organização (padrão 24 h).
+          handoff_return_after_minutes: alvo?.handoff_return_after_minutes,
           sector_id: setores ? alvo?.sector_id ?? null : undefined }) });
       const result = await response.json();
       if (!response.ok) { setFeedback(t(result.error?.message ?? "Não foi possível salvar. Tente novamente.")); return; }
@@ -34,7 +37,8 @@ export function ChannelRoutingForm({ initial, setores }: { initial: ChannelRouti
         distribution_mode: result.data.distribution_mode ?? null,
         default_assignee_user_id: result.data.default_assignee_user_id ?? null,
         sector_id: reset ? null : result.data.sector_id === undefined ? c.sector_id : result.data.sector_id,
-        ai_wait_minutes: result.data.ai_wait_minutes === undefined ? c.ai_wait_minutes : result.data.ai_wait_minutes } : c));
+        ai_wait_minutes: result.data.ai_wait_minutes === undefined ? c.ai_wait_minutes : result.data.ai_wait_minutes,
+        handoff_return_after_minutes: result.data.handoff_return_after_minutes === undefined ? c.handoff_return_after_minutes : result.data.handoff_return_after_minutes } : c));
       setFeedback(t("Responsáveis salvos.")); router.refresh();
     } catch { setFeedback(t("Não foi possível salvar. Tente novamente.")); } finally { setBusy(null); }
   }
@@ -46,6 +50,9 @@ export function ChannelRoutingForm({ initial, setores }: { initial: ChannelRouti
   // Vazio = opção desligada (o padrão). Um campo só: não existe esperar sem prazo.
   const trocarEspera = (id: string, valor: string) => setChannels((current) => current.map((c) => c.id === id
     ? { ...c, ai_wait_minutes: valor.trim() === "" || !Number.isFinite(Number(valor)) ? null : Math.trunc(Number(valor)) } : c));
+  // Vazio = sem prazo próprio (herda a organização, padrão 24 h). Um campo só.
+  const trocarRetorno = (id: string, valor: string) => setChannels((current) => current.map((c) => c.id === id
+    ? { ...c, handoff_return_after_minutes: valor.trim() === "" || !Number.isFinite(Number(valor)) ? null : Math.trunc(Number(valor)) } : c));
   const trocarDestino = (id: string, valor: string) => setChannels((current) => current.map((c) => c.id === id
     ? { ...c, default_assignee_user_id: valor === "" ? null : valor } : c));
   return <section className="space-y-4" aria-labelledby="channel-routing-title">
@@ -94,6 +101,14 @@ export function ChannelRoutingForm({ initial, setores }: { initial: ChannelRouti
           className="w-full rounded-md border bg-background p-2 text-sm sm:w-48"
           value={channel.ai_wait_minutes ?? ""} onChange={(e) => trocarEspera(channel.id, e.target.value)} />
         <p className="text-xs text-muted-foreground">{t("Vazio, vale a regra de sempre: a conversa nova é distribuída na hora. Com um prazo, entre 15 minutos e 7 dias, a conversa deste número fica com a IA até ela passar para uma pessoa. Se o prazo vencer sem a IA passar, a conversa entra na distribuição e a Central avisa. Só vale no rodízio ou na menor carga, e não vale quando o número tem atendente de destino padrão.")}</p>
+      </div>
+      <div className="space-y-1">
+        <label className="block text-sm font-medium" htmlFor={`retorno-ia-${channel.id}`}>{t("A IA volta sozinha neste número depois de (minutos)")}</label>
+        <input id={`retorno-ia-${channel.id}`} data-testid={`volta-da-ia-${channel.id}`} type="number" inputMode="numeric"
+          min={PRAZO_MIN_MINUTOS} max={PRAZO_MAX_MINUTOS_DEVOLUCAO} step={1} placeholder={t("Padrão da organização (24 h)")}
+          className="w-full rounded-md border bg-background p-2 text-sm sm:w-48"
+          value={channel.handoff_return_after_minutes ?? ""} onChange={(e) => trocarRetorno(channel.id, e.target.value)} />
+        <p className="text-xs text-muted-foreground">{t("Vazio, vale o prazo da organização (padrão 24 horas). Com um prazo, entre 5 minutos e 30 dias, a conversa deste número volta sozinha para a IA depois desse tempo sem resposta de uma pessoa — e a Central avisa o dono.")}</p>
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
         {initial.members.map((member) => <label key={member.id} className="flex items-center gap-2 rounded-md p-2 hover:bg-muted">
