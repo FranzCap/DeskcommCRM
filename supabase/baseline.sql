@@ -93184,8 +93184,9 @@ create index if not exists prospecting_sem_whatsapp_pausada
   on public.prospecting_campaigns (organization_id)
   where status = 'paused' and pausada_por_falta_de_whatsapp;
 -- 9517: Outbox do suporte proativo (aviso de erro de geração de site)
+-- 9522: Outbox do suporte proativo (aviso de erro de geração de site)
 -- ---------------------------------------------------------------------------
--- Espelho idempotente da migration 9517 (mesmo DDL, mesmos grants). Tabela SÓ
+-- Espelho idempotente da migration 9522 (mesmo DDL, mesmos grants). Tabela SÓ
 -- DO SERVIDOR: RLS ligada, NENHUMA policy, REVOKE de anon/authenticated/
 -- public, GRANT dos quatro verbos só ao service_role.
 
