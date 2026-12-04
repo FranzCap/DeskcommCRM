@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  *   - sem o segredo → 403 e nenhum acesso ao banco;
  *   - conflito de atribuição: a corrida benigna é ignorada, o erro de banco
  *     que veste o mesmo código de erro NÃO é (ver o par de casos no fim);
- *   - o predicado que escolhe as organizações casa as linhas certas (o último
+ *   - o leitor decide quem entra na varredura, sem predicado no banco (o último
  *     bloco — era o único elo da cadeia sem prova).
  */
 
@@ -26,6 +26,7 @@ const RECENTE = "55555555-5555-4555-8555-555555555555";
 const min = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
 
 const devolver = vi.fn();
+const avisar = vi.fn();
 const auditar = vi.fn();
 const erroDeLog = vi.fn();
 let acessosAoBanco = 0;
@@ -35,6 +36,7 @@ interface Banco {
   conversations: Array<Record<string, unknown>>;
   ai_agents: Array<Record<string, unknown>>;
   ai_routers: Array<Record<string, unknown>>;
+  channel_routing_policies: Array<Record<string, unknown>>;
 }
 let banco: Banco;
 
@@ -119,6 +121,9 @@ vi.mock("@/lib/logger", () => ({
 vi.mock("@/lib/escalacao/retomada", () => ({
   devolverAtendimentoAoAgente: (...a: unknown[]) => devolver(...a),
 }));
+vi.mock("@/lib/escalacao/aviso-de-handoff-parado", () => ({
+  avisarHandoffParado: (...a: unknown[]) => avisar(...a),
+}));
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({
     from: (tabela: keyof Banco) => {
@@ -193,11 +198,13 @@ function conversa(id: string, minutosParada: number): Record<string, unknown> {
 
 beforeEach(() => {
   devolver.mockReset();
+  avisar.mockReset();
   auditar.mockReset();
   erroDeLog.mockReset();
   acessosAoBanco = 0;
   filtrosPorTabela = {};
   devolver.mockResolvedValue({ ok: true, conversationId: VENCIDA, jaEstavaComOAgente: false });
+  avisar.mockResolvedValue(1);
   banco = {
     organizations: [{ id: ORG, settings: { routing: { handoff_return_after_minutes: 60 } } }],
     conversations: [conversa(VENCIDA, 61), conversa(RECENTE, 20)],
@@ -209,6 +216,7 @@ beforeEach(() => {
       },
     ],
     ai_routers: [],
+    channel_routing_policies: [],
   };
 });
 
@@ -241,6 +249,16 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     expect(auditar.mock.calls[0]?.[0]).toMatchObject({
       action: "conversation.handoff_auto_return_run",
       metadata: { devolvidas: 1 },
+    });
+
+    // A devolução abre o aviso da Central: o dono fica sabendo que a conversa
+    // ficou parada o prazo inteiro sem ninguém da equipe responder.
+    expect(avisar).toHaveBeenCalledTimes(1);
+    expect(avisar.mock.calls[0]?.[1]).toEqual({
+      organizationId: ORG,
+      conversationId: VENCIDA,
+      minutosParado: 61,
+      prazoMinutos: 60,
     });
   });
 
@@ -297,13 +315,51 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     expect(auditar).toHaveBeenCalledTimes(1);
   });
 
-  it("organização sem o prazo: nem lê as conversas (IA-06 de sempre)", async () => {
+  it("organização sem o prazo CONFIGURADO: entra com 24 h — a de 61 min fica, a de 3 dias volta", async () => {
     banco.organizations = [{ id: ORG, settings: { routing: {} } }];
+    banco.conversations = [conversa(VENCIDA, 61), conversa(RECENTE, 3 * 24 * 60)];
+
+    const res = await chamar();
+    expect(res.status).toBe(200);
+    const corpo = (await res.json()) as { data: Record<string, number> };
+    expect(corpo.data).toEqual({ organizacoes: 1, examinadas: 2, devolvidas: 1, falhas: 0 });
+
+    expect(devolver).toHaveBeenCalledTimes(1);
+    expect(devolver.mock.calls[0]?.[1]).toMatchObject({
+      conversationId: RECENTE,
+      origem: { automatica: { minutos: 1440 } },
+    });
+    expect(avisar).toHaveBeenCalledTimes(1);
+    expect(avisar.mock.calls[0]?.[1]).toMatchObject({
+      conversationId: RECENTE,
+      minutosParado: 3 * 24 * 60,
+      prazoMinutos: 1440,
+    });
+  });
+
+  it("organização que DESLIGOU (null explícito): fora da varredura, IA-06 de sempre", async () => {
+    banco.organizations = [{ id: ORG, settings: { routing: { handoff_return_after_minutes: null } } }];
     const res = await chamar();
     expect(res.status).toBe(200);
     expect(((await res.json()) as { data: Record<string, number> }).data.organizacoes).toBe(0);
     expect(devolver).not.toHaveBeenCalled();
     expect(auditar).not.toHaveBeenCalled();
+    expect(avisar).not.toHaveBeenCalled();
+  });
+
+  it("prazo próprio do número vence o da organização no cron", async () => {
+    banco.organizations = [{ id: ORG, settings: { routing: { handoff_return_after_minutes: 60 } } }];
+    banco.channel_routing_policies = [
+      { organization_id: ORG, channel_session_id: SESSAO, handoff_return_after_minutes: 15 },
+    ];
+    banco.conversations = [conversa(VENCIDA, 30)];
+
+    const res = await chamar();
+    expect(res.status).toBe(200);
+    expect(devolver).toHaveBeenCalledTimes(1);
+    expect(devolver.mock.calls[0]?.[1]).toMatchObject({
+      origem: { automatica: { minutos: 15 } },
+    });
   });
 
   it("sessão sem agente publicado nem roteador: a vencida fica com a pessoa", async () => {
@@ -408,93 +464,32 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
 });
 
 /**
- * O ELO QUE NENHUM CASO ACIMA EXERCIA.
+ * O ELO QUE NENHUM CASO ACIMA EXERCIA — REESCRITO COM O PADRÃO DE 24 H.
  *
- * `prazosPorOrganizacao` reduz as organizações NO BANCO com
- * `.not("settings->routing->handoff_return_after_minutes", "is", null)` e depois
- * confere o valor de novo em memória (`lerPrazoDeDevolucaoMinutos`). O predicado
- * é, portanto, só um redutor — e a única coisa que ele não pode fazer é cortar
- * uma linha que o leitor aceitaria: aí a organização some da varredura, o prazo
- * que alguém ligou na tela nunca dispara, e ninguém fica sabendo, porque a
- * rodada responde 200 com `organizacoes: 0` e não audita (varredura vazia não é
- * mutação). Falha em silêncio, que é a pior.
+ * Antes, `prazosPorOrganizacao` reduzia as organizações NO BANCO com
+ * `.not("settings->routing->handoff_return_after_minutes", "is", null)`: quem
+ * nunca configurou o prazo era cortado ali, e o leitor em memória só confirmava.
+ * Com o padrão de 24 h, a chave AUSENTE tem de chegar — um predicado que a
+ * cortasse sumiria com a organização da varredura sem log e sem auditoria, com
+ * a rodada respondendo 200 com `organizacoes: 0`. Falha em silêncio, que é a
+ * pior. Por isso NÃO há mais predicado no banco: a rota lê todas as
+ * organizações e quem decide é o leitor em memória (`lerPrazoDeDevolucaoMinutos`).
  *
- * A régua sai do `route.ts`: o dublê CAPTURA o predicado que o código de
- * produção aplicou e este bloco o avalia contra formas conhecidas de `settings`.
- * Nada aqui repete a string do filtro — se ela mudar, é a avaliação que muda.
+ * O que este bloco prende é a nova divisão de trabalho: o banco não corta
+ * nada, e o leitor aceita a ausência (24 h) e recusa o `null` explícito e a
+ * faixa inválida.
  */
-describe("o predicado que escolhe as organizações", () => {
-  let filtroDasOrganizacoes: Filtro[];
-
-  beforeEach(async () => {
+describe("o leitor decide, não o predicado", () => {
+  it("a rota não aplica filtro nenhum às organizações", async () => {
     await chamar();
-    filtroDasOrganizacoes = filtrosPorTabela.organizations ?? [];
+    expect(filtrosPorTabela.organizations ?? []).toEqual([]);
   });
 
-  const sobrevive = (settings: unknown): boolean =>
-    aplicar(filtroDasOrganizacoes, [{ id: ORG, settings }]).length === 1;
-
-  const ACEITAS_PELO_LEITOR: Array<{ nome: string; settings: unknown }> = [
-    { nome: "prazo no piso da faixa", settings: { routing: { handoff_return_after_minutes: 5 } } },
-    { nome: "prazo no meio da faixa", settings: { routing: { handoff_return_after_minutes: 60 } } },
-    { nome: "prazo valendo 24 horas", settings: { routing: { handoff_return_after_minutes: 1440 } } },
-    {
-      // #3313: o teto de 24 h saiu do prazo de devolução — o predicado do banco
-      // NÃO PODE cortar a organização que escolheu dias. Este caso é o que
-      // prende o outro lado do conserto: o leitor aceita (`lerPrazo...` abaixo)
-      // e o predicado entrega a linha.
-      nome: "prazo livre, acima das 24 horas do teto antigo",
-      settings: { routing: { handoff_return_after_minutes: 5000 } },
-    },
-    {
-      nome: "prazo no teto novo, 30 dias",
-      settings: { routing: { handoff_return_after_minutes: 30 * 24 * 60 } },
-    },
-    {
-      nome: "prazo ao lado de outras chaves de routing",
-      settings: { routing: { handoff_return_after_minutes: 30, modo: "round_robin" }, branding: {} },
-    },
-  ];
-
-  it("controle positivo: o predicado existe e de fato CORTA linha", () => {
-    // Sem isto a prova seguinte seria vazia — um dublê que não aplicasse filtro
-    // nenhum a passaria inteira, e é exatamente essa a cegueira que este bloco
-    // veio consertar.
-    expect(filtroDasOrganizacoes.length).toBeGreaterThan(0);
-    expect(sobrevive({ routing: {} })).toBe(false);
-    expect(sobrevive({})).toBe(false);
-    expect(sobrevive(null)).toBe(false);
-  });
-
-  it.each(ACEITAS_PELO_LEITOR)(
-    "não corta a linha boa: $nome",
-    ({ settings }: { settings: unknown }) => {
-      // A premissa do caso: o leitor em memória aceitaria esta organização.
-      expect(lerPrazoDeDevolucaoMinutos(settings)).not.toBeNull();
-      // Logo o predicado do banco tem de entregá-la. Inverter `not`/`is`, errar
-      // o caminho jsonb ou encadear `->>` no meio derruba esta linha.
-      expect(sobrevive(settings)).toBe(true);
-    },
-  );
-
-  it("o prazo gravado como null explícito chega ao leitor (é `->`, não `->>`)", () => {
-    const settings = { routing: { handoff_return_after_minutes: null } };
-    // Com `->` o `null` do JSON não é SQL NULL, então a linha passa pelo banco e
-    // é o leitor quem a descarta. Com `->>` ela sairia já no PostgREST. As duas
-    // rotas dão o MESMO desfecho de produto (esta org não tem prazo dos dois
-    // jeitos) — esta asserção existe para que trocar o operador seja decisão
-    // registrada, não deriva silenciosa.
-    expect(sobrevive(settings)).toBe(true);
-    expect(lerPrazoDeDevolucaoMinutos(settings)).toBeNull();
-  });
-
-  it("a divisão de trabalho é essa: o banco corta a ausência, a memória corta a faixa", () => {
-    // Fora da faixa o predicado NÃO corta (o valor existe) — quem corta é
-    // `lerPrazoDeDevolucaoMinutos`. Registrar isso impede que alguém "conserte"
-    // o filtro tentando checar faixa em jsonb, que é onde ele passaria a cortar
-    // linha boa por engano.
-    const curto = { routing: { handoff_return_after_minutes: 2 } };
-    expect(sobrevive(curto)).toBe(true);
-    expect(lerPrazoDeDevolucaoMinutos(curto)).toBeNull();
+  it("o leitor aceita a ausência (24 h) e recusa o null explícito e a faixa inválida", () => {
+    expect(lerPrazoDeDevolucaoMinutos({ routing: {} })).toBe(1440);
+    expect(lerPrazoDeDevolucaoMinutos({})).toBe(1440);
+    expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: null } })).toBeNull();
+    expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: 2 } })).toBeNull();
+    expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: 5000 } })).toBe(5000);
   });
 });

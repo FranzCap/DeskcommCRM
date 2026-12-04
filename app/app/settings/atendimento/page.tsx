@@ -22,6 +22,7 @@ import { CabecalhoDaSubTela } from "@/components/settings/CabecalhoDaSubTela";
 import { requireAuth, resolveActiveOrg } from "@/lib/auth/server";
 import { DEFAULT_VISIBILITY_MODE, ROLE_RANK, type VisibilityMode } from "@/lib/auth/types";
 import { routingConfigSchema } from "@/lib/schemas";
+import { lerPrazoDeDevolucaoMinutos } from "@/lib/escalacao/devolucao-automatica";
 import { createClient } from "@/lib/supabase/server";
 import { loadChannelRoutingSettings } from "@/lib/routing/channel-policies";
 import { configAssinatura } from "@/lib/messaging/assinatura";
@@ -128,7 +129,15 @@ export default async function AtendimentoSettingsPage() {
       </CabecalhoDaSubTela>
 
       <AtendimentoForm
-        initial={{ ...routing, visibility_mode: settings.visibility_mode ?? DEFAULT_VISIBILITY_MODE }}
+        initial={{
+          ...routing,
+          // A tela mostra o que o servidor APLICA (mesma régua do #2593/#3644):
+          // o prazo efetivo — 24 h para quem nunca configurou, `null` só para
+          // quem desligou de propósito. Mostrar o `null` do parse faria a tela
+          // dizer "desligado" com a devolução ligada.
+          handoff_return_after_minutes: lerPrazoDeDevolucaoMinutos(settings),
+          visibility_mode: settings.visibility_mode ?? DEFAULT_VISIBILITY_MODE,
+        }}
         setoresLigado={setoresLigado}
       />
       <ChannelRoutingForm initial={channels} setores={setores?.data ?? undefined} />

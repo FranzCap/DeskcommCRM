@@ -196,6 +196,12 @@ import {
   isLeadInHandoff,
   performHumanHandoff,
 } from './human-handoff';
+import { avisarHandoffParado } from '@/lib/escalacao/aviso-de-handoff-parado';
+import {
+  tentarDestravarHandoffVencido,
+  type DevolverHandoffVencido,
+} from '@/lib/escalacao/destrava-no-turno';
+import { devolverAtendimentoAoAgente } from '@/lib/escalacao/retomada';
 import {
   maybeCompact,
   renderCompactedSummary,
@@ -1962,6 +1968,12 @@ export interface InboundTurnDeps {
    * organização e o egress com allowlist (`lib/ai/decisao/ponto.ts`).
    */
   jev?: DependenciasDoPonto;
+  /**
+   * Devolução do handoff vencido no turno (destrava automático): injetável só
+   * para teste. Default = `devolverAtendimentoAoAgente` com o client de admin,
+   * a organização do turno e o ator `turno:handoff-vencido`.
+   */
+  devolverHandoffVencido?: DevolverHandoffVencido;
 }
 
 /** Checkpoint mais recente do lead — a memória que atravessa sessões. */
@@ -2586,6 +2598,85 @@ export async function deteccoesDeterministicasDoAssistido(
 }
 
 /**
+ * O DESTRAVE DO HANDOFF NO TURNO — a guarda que pula o turno tenta devolver
+ * antes de desistir.
+ *
+ * O handoff cala o bot para sempre (`bot_silenced_until = 'infinity'`), e a
+ * guarda de handoff pula o turno. Mas se o prazo sem sinal humano já venceu
+ * (padrão 24 h, configurável por organização e por número), o bot tem de
+ * voltar AGORA — a mensagem que chegou é a prova de que o cliente ainda está
+ * ali, e esperar o cron de 5 em 5 min a deixaria sem resposta até lá.
+ *
+ * Devolve `true` quando destravou (o turno segue) e `false` quando não (o
+ * turno é pulado como antes). Nunca lança: erro de leitura ou da devolução
+ * vira log + `false` — o cron continua sendo a rede de segurança, e derrubar
+ * o turno do lead por causa do destrave seria trocar um handoff parado por
+ * uma pane.
+ *
+ * O aviso da Central sai aqui (e no cron): o dono fica sabendo que a conversa
+ * ficou parada o prazo inteiro. `avisarHandoffParado` nunca lança; o dedup por
+ * conversa impede o aviso duplicado quando o cron e o turno devolvem a mesma
+ * conversa em janelas diferentes.
+ */
+export async function tentarDestravarHandoffNoTurno(
+  deps: InboundTurnDeps,
+  pool: pg.Pool,
+  input: {
+    organizationId: string;
+    conversationId: string | null;
+    agoraMs: number;
+    jobId: string | null;
+  },
+): Promise<boolean> {
+  const log = deps.log;
+  try {
+    const devolver: DevolverHandoffVencido =
+      deps.devolverHandoffVencido ??
+      (async (chamada) => {
+        const r = await devolverAtendimentoAoAgente(
+          {
+            supabase: createAdminClient(),
+            organizationId: input.organizationId,
+            actor: { type: "webhook_source", id: "turno:handoff-vencido" },
+            requestId: input.jobId ?? randomUUID(),
+          },
+          chamada,
+        );
+        return { ok: r.ok, erro: r.ok ? undefined : r.erro };
+      });
+    const resultado = await tentarDestravarHandoffVencido(pool, {
+      organizationId: input.organizationId,
+      conversationId: input.conversationId,
+      agoraMs: input.agoraMs,
+      devolver,
+    });
+    if (!resultado.destravou) return false;
+    // Inalcançável na prática: sem conversa não há destrave. O guarda existe
+    // para o tipo não mentir — um `?? ""` aqui gravaria um aviso sem conversa.
+    const conversationId = input.conversationId;
+    if (!conversationId) return true;
+    log.info("handoff vencido — bot voltou sozinho no turno", {
+      conversation_id: conversationId,
+      minutos: resultado.minutos,
+      minutos_parado: resultado.minutosParado,
+    });
+    await avisarHandoffParado(createAdminClient(), {
+      organizationId: input.organizationId,
+      conversationId,
+      minutosParado: resultado.minutosParado,
+      prazoMinutos: resultado.minutos,
+    });
+    return true;
+  } catch (err) {
+    log.warn("destrave do handoff falhou — turno pulado como antes, o cron tenta de novo", {
+      conversation_id: input.conversationId,
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 160),
+    });
+    return false;
+  }
+}
+
+/**
  * O NÚCLEO DO TURNO, SEMPRE SOB A ESCOLTA DO ORÇAMENTO.
  *
  * Esta função é o único ponto do produto por onde os três kinds de turno de
@@ -2956,10 +3047,23 @@ async function executarTurnoDoAgente(
   const { fuso: fusoDaOrg, idioma: idiomaDaOrg } = await fatosDaOrganizacao(pool, tenantId, runLog);
   // F4-06 (acceptance 2): lead em handoff humano → NO-OP no INÍCIO do turno, antes de
   // qualquer chamada de modelo/CRM. O bot silenciou (bot_silenced_until='infinity', cache
-  // do force_human do CRM) e só o humano/CRM libera — o agente nunca reassume (regra dura 2).
+  // do force_human do CRM) e só o humano/CRM libera — EXCETO quando o prazo sem
+  // sinal humano já venceu (padrão 24 h): aí o bot volta sozinho e o turno segue,
+  // para a mensagem que chegou não ficar sem resposta até o cron passar.
   if (!preview && (await isLeadInHandoff(pool, tenantId, leadId, { conversationId: input.conversationId }))) {
-    runLog.info('turno pulado — lead em handoff humano (bot silenciado)', { kind: liveJob().kind });
-    return;
+    if (
+      await tentarDestravarHandoffNoTurno(deps, pool, {
+        organizationId: tenantId,
+        conversationId: input.conversationId,
+        agoraMs: clock().getTime(),
+        jobId: job?.id ?? null,
+      })
+    ) {
+      // Destravou: o turno segue e responde a mensagem que chegou.
+    } else {
+      runLog.info('turno pulado — lead em handoff humano (bot silenciado)', { kind: liveJob().kind });
+      return;
+    }
   }
 
   // GATE DE ELEGIBILIDADE (opt-in por canal — `metadata.ai_gate = 'allowlist'`).
@@ -8694,11 +8798,26 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
     // também serve follow-up e caso) — duas consultas a mais por turno, contra
     // a IA de sempre e o Jev que elas poupam numa conversa calada.
     if (await isLeadInHandoff(pool, job.organization_id, job.contact_id, { conversationId: payload.conversation_id })) {
-      deps.log.info('turno pulado — lead em handoff humano (bot silenciado)', {
-        job_id: job.id,
-        conversation_id: payload.conversation_id,
-      });
-      return;
+      // Handoff VENCIDO destrava aqui mesmo, antes de escolher o agente — senão
+      // a mensagem que chegou seria pulada nesta guarda e só respondida quando
+      // o cron de 5 em 5 min passasse. O `runAgentTurn` abaixo refaz a mesma
+      // guarda (defesa em profundidade), e lá o destrave roda de novo.
+      if (
+        await tentarDestravarHandoffNoTurno(deps, pool, {
+          organizationId: job.organization_id,
+          conversationId: payload.conversation_id,
+          agoraMs: (deps.clock?.() ?? new Date()).getTime(),
+          jobId: job.id,
+        })
+      ) {
+        // Destravou: o turno segue.
+      } else {
+        deps.log.info('turno pulado — lead em handoff humano (bot silenciado)', {
+          job_id: job.id,
+          conversation_id: payload.conversation_id,
+        });
+        return;
+      }
     }
     // O teto do visitante anônimo (Spec 36, F4) atravessa este veto: a escolta
     // (frase e passagem) mora dentro de `runAgentTurn`. No assistido ele para

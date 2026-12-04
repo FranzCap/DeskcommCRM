@@ -171,6 +171,15 @@ describe("o estado nunca lança e nunca inventa 'desligado'", () => {
     expect(estadoDoRecurso(acha("conversa_fica_com_quem_atendeu"), ligadas)).toBe("ligado");
     expect(estadoDoRecurso(acha("ia_volta_sozinha"), ligadas)).toBe("ligado");
     expect(estadoDoRecurso(acha("mfa_obrigatorio"), ligadas)).toBe("ligado");
+    // O padrão de 24 h: sem chave nenhuma, a IA volta sozinha; só o null
+    // explícito desliga.
+    expect(estadoDoRecurso(acha("ia_volta_sozinha"), vazio)).toBe("ligado");
+    expect(
+      estadoDoRecurso(acha("ia_volta_sozinha"), {
+        ...vazio,
+        settings: { routing: { handoff_return_after_minutes: null } },
+      }),
+    ).toBe("desligado");
     // Ausente = ligada; só o `false` explícito desliga (régua do banco).
     expect(estadoDoRecurso(acha("colegas_mexem_na_agenda"), ligadas)).toBe("desligado");
     expect(estadoDoRecurso(acha("colegas_mexem_na_agenda"), vazio)).toBe("ligado");

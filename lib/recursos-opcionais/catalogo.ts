@@ -38,6 +38,7 @@ import { bloqueioDeChamadasLigado } from "@/lib/organizacao/bloqueio-de-chamadas
 import { lerConfigDoJev } from "@/lib/ai/decisao/config";
 import { capacidadesLigadas, type CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
 import { conversaFicaComQuemAtendeu } from "@/lib/schemas/routing";
+import { lerPrazoDeDevolucaoMinutos } from "@/lib/escalacao/devolucao-automatica";
 import { configAssinatura } from "@/lib/messaging/assinatura";
 
 /** Quem decide: o servidor inteiro, a empresa, cada agente, ou o arquivo do servidor. */
@@ -476,10 +477,10 @@ const DA_EMPRESA: RecursoOpcional[] = [
     nome: "A IA volta sozinha sem resposta da equipe",
     oQueFaz: "Devolve a conversa ao agente depois de um tempo sem resposta de uma pessoa.",
     nivel: "organizacao",
-    padrao: "desligado",
+    padrao: "ligado",
     quemDecide: "manager",
     href: "/app/settings/atendimento",
-    ler: peloSettings((s) => typeof objeto(s.routing)?.handoff_return_after_minutes === "number"),
+    ler: peloSettings((s) => lerPrazoDeDevolucaoMinutos(s) !== null),
   },
   {
     id: "atendente_so_ve_os_seus",

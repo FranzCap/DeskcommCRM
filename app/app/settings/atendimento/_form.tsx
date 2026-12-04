@@ -20,6 +20,7 @@ import {
   PRAZO_MAX_MINUTOS,
   PRAZO_MAX_MINUTOS_DEVOLUCAO,
   PRAZO_MIN_MINUTOS,
+  PRAZO_PADRAO_MINUTOS_DEVOLUCAO,
 } from "@/lib/escalacao/devolucao-automatica";
 import { PRAZO_PADRAO_DO_SILENCIO_MINUTOS } from "@/lib/escalacao/atendimento-manual";
 import { ROUTING_MODES, VISIBILITY_MODES, type RoutingMode } from "@/lib/schemas/routing";
@@ -30,7 +31,8 @@ export interface AtendimentoConfig {
   max_retries: number;
   backoff_seconds: number;
   visibility_mode: VisibilityMode;
-  /** `null` = nunca devolve sozinho (o padrão do produto). */
+  /** `null` = nunca devolve sozinho (desligado de propósito na tela). Quem
+   * nunca configurou vê o padrão de 24 h — a página passa o prazo efetivo. */
   handoff_return_after_minutes: number | null;
   /** "A conversa fica com quem atendeu" — desligado é o padrão do produto. */
   conversation_stays_with_attendant: boolean;
@@ -323,7 +325,7 @@ export function AtendimentoForm({
           <h2 className="text-sm font-semibold">{t("Quando a pessoa some, a IA volta?")}</h2>
           <p className="text-xs text-muted-foreground">
             {t(
-              "Quando alguém assume uma conversa, o agente de IA para de responder nela até ser devolvido. Se ninguém devolve, o cliente que escreve de novo fica sem resposta.",
+              "Quando alguém assume uma conversa, o agente de IA para de responder nela até ser devolvido. Se ninguém devolve no prazo, o agente volta sozinho — o cliente que escreve de novo não fica sem resposta.",
             )}
           </p>
         </div>
@@ -334,7 +336,7 @@ export function AtendimentoForm({
             checked={devolveSozinho}
             disabled={isPending}
             onChange={(e) =>
-              setForm((f) => ({ ...f, handoff_return_after_minutes: e.target.checked ? 60 : null }))
+              setForm((f) => ({ ...f, handoff_return_after_minutes: e.target.checked ? PRAZO_PADRAO_MINUTOS_DEVOLUCAO : null }))
             }
             className="mt-1 h-4 w-4 shrink-0 accent-primary"
           />
@@ -367,7 +369,7 @@ export function AtendimentoForm({
             />
             <p className="text-xs text-muted-foreground">
               {t(
-                "De 5 minutos a 30 dias. Uma cotação com fornecedor leva dias — 5.000 minutos são três dias e meio. Sessenta minutos é a ordem de grandeza de um atendimento humano.",
+                "De 5 minutos a 30 dias. O padrão é 24 horas (1.440 minutos). Uma cotação com fornecedor leva dias — 5.000 minutos são três dias e meio.",
               )}
             </p>
           </div>

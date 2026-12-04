@@ -13,7 +13,9 @@ import {
  * O knob `handoff_return_after_minutes` nasceu com tela (invariante "toda
  * configuração tem superfície"). O que se prova aqui: desligado, o corpo do
  * PATCH leva `null` (a IA-06 de sempre); ligado, leva os minutos digitados — e
- * o campo de minutos só aparece quando está ligado.
+ * o campo de minutos só aparece quando está ligado. Ligar sugere o PADRÃO de
+ * 24 h (1.440 min); quem nunca configurou chega aqui com 1.440, porque a
+ * página passa o prazo efetivo (`lerPrazoDeDevolucaoMinutos`).
  */
 
 vi.mock("@/hooks/i18n/useT", () => ({ useT: () => (s: string) => s }));
@@ -43,7 +45,7 @@ function corpoDoPatch(): Record<string, unknown> {
 }
 
 describe("Distribuição de atendimento — devolver ao agente sozinho", () => {
-  it("desligado por padrão: sem campo de minutos, e o corpo salvo leva null", async () => {
+  it("com null no initial (desligado explícito): sem campo de minutos, e o corpo salvo leva null", async () => {
     render(<AtendimentoForm initial={{ ...inicial, mode: "round_robin" }} />);
     expect(screen.getByTestId("devolver-sozinho")).not.toBeChecked();
     expect(screen.queryByLabelText("Minutos sem resposta da equipe")).not.toBeInTheDocument();
@@ -55,12 +57,18 @@ describe("Distribuição de atendimento — devolver ao agente sozinho", () => {
     expect(corpoDoPatch()).toMatchObject({ mode: "manual", handoff_return_after_minutes: null });
   });
 
-  it("ligar sugere 60 min, aceita outro valor e o corpo salvo leva os minutos", async () => {
+  it("empresa que nunca configurou vê o padrão de 24 h ligado", () => {
+    render(<AtendimentoForm initial={{ ...inicial, handoff_return_after_minutes: 1440 }} />);
+    expect(screen.getByTestId("devolver-sozinho")).toBeChecked();
+    expect(screen.getByLabelText("Minutos sem resposta da equipe")).toHaveValue(1440);
+  });
+
+  it("ligar sugere 24 h (1.440 min), aceita outro valor e o corpo salvo leva os minutos", async () => {
     render(<AtendimentoForm initial={inicial} />);
     fireEvent.click(screen.getByTestId("devolver-sozinho"));
 
     const minutos = screen.getByLabelText("Minutos sem resposta da equipe");
-    expect(minutos).toHaveValue(60);
+    expect(minutos).toHaveValue(1440);
     fireEvent.change(minutos, { target: { value: "45" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Salvar" }));

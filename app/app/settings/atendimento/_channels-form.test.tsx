@@ -83,4 +83,23 @@ describe("responsáveis por número na tela",()=>{
   await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(1));
   expect(corpo().ai_wait_minutes).toBeNull();
  });
+ it("o prazo de volta da IA é do número: digitado vai no corpo, apagado herda a organização",async()=>{
+  render(<ChannelRoutingForm initial={initial}/>);
+  const a=within(screen.getByRole("group",{name:"Número A"}));
+  // Sem prazo próprio: o campo nasce vazio (herda a organização, padrão 24 h).
+  expect(a.getByTestId("volta-da-ia-a")).toHaveValue(null);
+  fireEvent.change(a.getByTestId("volta-da-ia-a"),{target:{value:"120"}});
+  fireEvent.click(a.getByRole("button",{name:"Salvar responsáveis"}));
+  await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(corpo().handoff_return_after_minutes).toBe(120);
+  // O número vizinho não foi tocado.
+  expect(within(screen.getByRole("group",{name:"Número B"})).getByTestId("volta-da-ia-b")).toHaveValue(null);
+  // Espera o salvamento terminar: enquanto ele corre, o bloco fica travado.
+  await waitFor(()=>expect(a.getByRole("button",{name:"Salvar responsáveis"})).toBeEnabled());
+  fetcher.mockClear();
+  fireEvent.change(a.getByTestId("volta-da-ia-a"),{target:{value:""}});
+  fireEvent.click(a.getByRole("button",{name:"Salvar responsáveis"}));
+  await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(corpo().handoff_return_after_minutes).toBeNull();
+ });
 });
