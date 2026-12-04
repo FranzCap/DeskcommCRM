@@ -30,6 +30,7 @@ import type pg from 'pg';
 import { expectativaDeAtendimento } from '@/lib/escalacao/disponibilidade';
 import { camposDoCardDoContatoNoBanco } from '@/lib/leads/campos-do-resumo-da-passagem';
 import { EVENTO_AVISO_HANDOFF, MARCA_EPISODIO_HANDOFF, MARCA_SOLICITACAO_HANDOFF } from '@/lib/escalacao/aviso-de-handoff';
+import { resolverAvisoDeHandoffParado } from '@/lib/escalacao/aviso-de-handoff-parado';
 import {
   CHAVE_DO_HANDOFF_TECNICO,
   derivacaoPendenteDoGatilho,
@@ -839,6 +840,23 @@ export async function performHumanHandoff(
   } catch (err) {
     opts.log.warn('handoff: atividade da passagem não foi gravada', {
       error: err instanceof Error ? err.message.slice(0, 200) : 'erro desconhecido',
+    });
+  }
+
+  // (f) O AVISO DE "HANDOFF PARADO" SE RESOLVE. Uma pessoa assumiu a conversa
+  // de novo — a condição que o aviso comunica ("ninguém da equipe responde há
+  // X, a IA voltou sozinha") deixou de valer. Sem isto, a equipe assumiria e
+  // o painel continuaria dizendo que a conversa está parada. Fire-and-forget
+  // com try/catch próprio: a resolução não pode derrubar a passagem, que já
+  // aconteceu (force_human gravado, conversa fora do automático).
+  try {
+    await resolverAvisoDeHandoffParado(db, {
+      tenantId: ids.tenantId,
+      conversationId: ids.conversationId,
+    });
+  } catch (err) {
+    opts.log.warn("handoff: aviso de handoff parado não foi resolvido", {
+      error: err instanceof Error ? err.message.slice(0, 200) : "erro desconhecido",
     });
   }
 

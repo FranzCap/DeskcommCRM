@@ -5,13 +5,16 @@
  *
  * A regra IA-06 (spec 05 §7) diz que o bot **não reassume** depois da passagem
  * a humano: `bot_silenced_until = 'infinity'` até alguém clicar "Devolver ao
- * automático". Ela continua sendo o PADRÃO — quem instalou e nunca mexeu em
- * nada não vê diferença.
+ * automático". Ela continua valendo para quem DESLIGOU a devolução de propósito
+ * (`handoff_return_after_minutes = null`).
  *
- * O que este arquivo acrescenta é um prazo OPCIONAL, por organização
- * (`organizations.settings.routing.handoff_return_after_minutes`): passado esse
- * tempo sem NENHUM sinal humano na conversa, o produto devolve o atendimento
- * ao agente sozinho, pela MESMA função que o botão da tela usa
+ * O PADRÃO, desde dez/2026 (decisão do dono, corrigida em 04/dez/2026 para 1 h), é devolver sozinho em 1 hora:
+ * organização que nunca configurou o prazo — chave ausente — devolve em 1 h.
+ * O que este arquivo acrescenta é esse prazo, por organização
+ * (`organizations.settings.routing.handoff_return_after_minutes`) e, por
+ * número, (`channel_routing_policies.handoff_return_after_minutes`): passado
+ * esse tempo sem NENHUM sinal humano na conversa, o produto devolve o
+ * atendimento ao agente sozinho, pela MESMA função que o botão da tela usa
  * (`devolverAtendimentoAoAgente`, que solta as três travas certas).
  *
  * Medido numa instalação real antes de escrever: 12 de 31 conversas ativas do
@@ -74,6 +77,16 @@ export const PRAZO_MAX_MINUTOS = 24 * 60;
  */
 export const PRAZO_MAX_MINUTOS_DEVOLUCAO = 30 * 24 * 60;
 
+/**
+ * O PRAZO PADRÃO da devolução automática: 1 hora. Vale para a organização
+ * que nunca configurou o prazo — chave ausente em `settings.routing`. O `null`
+ * EXPLÍCITO continua sendo "nunca" (a tela grava `null` quando a pessoa desliga
+ * a opção). Não confunda os dois: ausente é "nunca mexi", nulo é "desliguei de
+ * propósito". Decisão do dono, dez/2026: o handoff parado não pode mais calar
+ * o bot para sempre por omissão.
+ */
+export const PRAZO_PADRAO_MINUTOS_DEVOLUCAO = 60;
+
 /** Status em que faz sentido devolver — os mesmos de `retomada.ts`. */
 const STATUS_DEVOLVIVEIS = new Set(["open", "pending", "claimed", "ai_handling"]);
 
@@ -108,18 +121,42 @@ export function emModoIaComDono(c: ConversaEmHandoff): boolean {
 }
 
 /**
- * Lê o prazo de `organizations.settings`. Ausente, nulo ou fora da faixa é
- * "nunca" — a IA-06 de sempre. Defensivo porque `settings` é jsonb livre.
+ * O prazo próprio do NÚMERO (`channel_routing_policies.handoff_return_after_minutes`),
+ * quando existe e é válido. Inválido (fora da faixa, tipo errado) é ignorado —
+ * cai no prazo da organização. É a mesma faixa do leitor da organização: o
+ * número não pode ter um prazo que a tela não deixaria salvar. O `null` do
+ * número também é "sem prazo próprio" — herda a organização, não desliga.
+ */
+export function prazoDoNumeroValido(valor: unknown): number | null {
+  if (valor === null || valor === undefined) return null;
+  if (typeof valor !== "number" || !Number.isFinite(valor)) return null;
+  if (valor < PRAZO_MIN_MINUTOS || valor > PRAZO_MAX_MINUTOS_DEVOLUCAO) return null;
+  return Math.floor(valor);
+}
+
+/**
+ * Lê o prazo de `organizations.settings`.
  *
- * A faixa é a DA DEVOLUÇÃO AO AGENTE (`PRAZO_MAX_MINUTOS_DEVOLUCAO`, 30 dias),
- * não a do silêncio do celular: este leitor é o único caminho do cron, e um
- * teto de 24 h aqui descartaria em silêncio — sem log, sem auditoria, com a
- * rodada respondendo `organizacoes: 0` — o prazo que a tela deixou salvar.
+ * - Chave AUSENTE (ou `routing` ausente, ou `settings` sem forma) é o PADRÃO
+ *   de 1 h (`PRAZO_PADRAO_MINUTOS_DEVOLUCAO`): a organização nunca mexeu, e
+ *   o handoff parado não pode calar o bot para sempre por omissão.
+ * - `null` EXPLÍCITO é "nunca" — a pessoa desligou a opção na tela, e é a
+ *   IA-06 de sempre.
+ * - Fora da faixa ou de tipo errado também é "nunca": o valor que a tela não
+ *   deixaria salvar não pode ligar a devolução por acidente.
+ *
+ * Defensivo porque `settings` é jsonb livre. A faixa é a DA DEVOLUÇÃO AO
+ * AGENTE (`PRAZO_MAX_MINUTOS_DEVOLUCAO`, 30 dias), não a do silêncio do
+ * celular: este leitor é o único caminho do cron, e um teto de 24 h aqui
+ * descartaria em silêncio — sem log, sem auditoria, com a rodada respondendo
+ * `organizacoes: 0` — o prazo que a tela deixou salvar.
  */
 export function lerPrazoDeDevolucaoMinutos(settings: unknown): number | null {
   const routing = (settings as { routing?: unknown } | null)?.routing;
   const valor = (routing as { handoff_return_after_minutes?: unknown } | null)
     ?.handoff_return_after_minutes;
+  if (valor === undefined) return PRAZO_PADRAO_MINUTOS_DEVOLUCAO;
+  if (valor === null) return null;
   if (typeof valor !== "number" || !Number.isFinite(valor)) return null;
   if (valor < PRAZO_MIN_MINUTOS || valor > PRAZO_MAX_MINUTOS_DEVOLUCAO) return null;
   return Math.floor(valor);
@@ -160,6 +197,13 @@ export function ultimoSinalHumanoMs(c: ConversaEmHandoff): number | null {
 
 export interface Selecao {
   prazoPorOrg: ReadonlyMap<string, number>;
+  /**
+   * Prazo PRÓPRIO do número (`channel_routing_policies.handoff_return_after_minutes`),
+   * por `channel_session_id`. Vence o da organização: um número com prazo próprio
+   * usa o dele; sem ele, vale o da organização. Ausente = nenhum número tem
+   * prazo próprio, e a régua é só a da organização.
+   */
+  prazoPorCanal?: ReadonlyMap<string, number>;
   /** `organization_id` → sessões com agente publicado (ou roteador ativo). */
   sessoesComAgente: ReadonlyMap<string, ReadonlySet<string>>;
   agoraMs: number;
@@ -178,7 +222,12 @@ export function avaliarDevolucao(
   c: ConversaEmHandoff,
   sel: Selecao,
 ): { devolver: true; minutos: number } | { devolver: false; motivo: MotivoDeNaoDevolver } {
-  const minutos = sel.prazoPorOrg.get(c.organization_id);
+  // O prazo do NÚMERO vence o da organização; sem prazo próprio no número,
+  // vale o da organização. Ausente nos dois = a organização desligou (null
+  // explícito) ou o valor gravado é inválido: nunca devolve.
+  const minutos =
+    (c.channel_session_id ? sel.prazoPorCanal?.get(c.channel_session_id) : undefined) ??
+    sel.prazoPorOrg.get(c.organization_id);
   if (minutos === undefined) return { devolver: false, motivo: "sem_prazo" };
   // #3967: no modo "IA com o dono" a conversa tem dono E automático, e o
   // "sinal humano" que este prazo espera nunca vem — quem responde é a IA, de

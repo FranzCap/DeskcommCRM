@@ -4,13 +4,15 @@
  *
  * ## O que faz, e o que NÃO faz
  *
- * Para cada organização que ligou o prazo em Configurações › Distribuição de
- * atendimento (`settings.routing.handoff_return_after_minutes`), varre as
- * conversas que estão com humano de forma durável — handoff formal
- * (`bot_silenced_until = 'infinity'`), `assignee_kind = 'user'` ou
- * `assigned_to_user_id` preenchido — e devolve as que passaram do prazo
- * contado do ÚLTIMO sinal humano. A regra pura (quem vence, o que fica de
- * fora, e por quê) mora em `lib/escalacao/devolucao-automatica.ts`.
+ * Para cada organização, varre as conversas que estão com humano de forma
+ * durável — handoff formal (`bot_silenced_until = 'infinity'`),
+ * `assignee_kind = 'user'` ou `assigned_to_user_id` preenchido — e devolve as
+ * que passaram do prazo contado do ÚLTIMO sinal humano. O prazo padrão é 1 h
+ * (organização que nunca configurou); o prazo pode ser outro por organização
+ * (`settings.routing.handoff_return_after_minutes`) ou por número
+ * (`channel_routing_policies.handoff_return_after_minutes`, que vence o da
+ * organização). A regra pura (quem vence, o que fica de fora, e por quê) mora
+ * em `lib/escalacao/devolucao-automatica.ts`.
  *
  * NÃO tem regra própria de devolução: cada conversa vencida passa por
  * `devolverAtendimentoAoAgente`, a MESMA função do botão da tela e da tool do
@@ -18,7 +20,10 @@
  * (que retoma o follow-up pausado) e a atividade na linha do tempo. Uma
  * segunda regra aqui seria o defeito que `retomada.ts` existe para consertar.
  *
- * Organização sem o prazo ligado: nada acontece — é a IA-06 de sempre.
+ * Organização que DESLIGOU o prazo de propósito (`null` explícito): nada
+ * acontece — é a IA-06 de sempre. E cada devolução abre um aviso na Central
+ * (`avisarHandoffParado`): o dono fica sabendo que a conversa ficou parada o
+ * prazo inteiro sem ninguém da equipe responder.
  *
  * ## Por que 5 em 5 minutos
  *
@@ -39,9 +44,12 @@ import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
 import {
   lerPrazoDeDevolucaoMinutos,
+  prazoDoNumeroValido,
   selecionarVencidas,
+  ultimoSinalHumanoMs,
   type ConversaEmHandoff,
 } from "@/lib/escalacao/devolucao-automatica";
+import { avisarHandoffParado } from "@/lib/escalacao/aviso-de-handoff-parado";
 import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -64,20 +72,47 @@ export interface DevolucaoResultado {
 }
 
 /**
- * As organizações com prazo ligado. O filtro é feito em memória de propósito:
- * a leitura de `settings` é defensiva (jsonb livre) e `lerPrazoDeDevolucaoMinutos`
- * já rejeita valor fora da faixa — um `->>` no PostgREST repetiria a regra.
+ * As organizações com prazo em vigor. NÃO há predicado no banco de propósito:
+ * o padrão é 1 h para quem nunca configurou, então a chave AUSENTE tem de
+ * chegar aqui — um `.not(..., "is", null)` cortaria justamente ela, e a
+ * organização sumiria da varredura sem log e sem auditoria. O filtro é feito
+ * em memória por `lerPrazoDeDevolucaoMinutos`: ausente vira 1 h, `null`
+ * explícito e fora da faixa ficam de fora.
  */
 async function prazosPorOrganizacao(admin: SupabaseClient): Promise<Map<string, number>> {
-  const { data, error } = await admin
-    .from("organizations")
-    .select("id, settings")
-    .not("settings->routing->handoff_return_after_minutes", "is", null);
+  const { data, error } = await admin.from("organizations").select("id, settings");
   if (error) throw new Error(`organizations: ${error.message}`);
   const prazos = new Map<string, number>();
   for (const row of (data ?? []) as Array<{ id: string; settings: unknown }>) {
     const minutos = lerPrazoDeDevolucaoMinutos(row.settings);
     if (minutos !== null) prazos.set(row.id, minutos);
+  }
+  return prazos;
+}
+
+/**
+ * Os prazos PRÓPRIOS dos números (`channel_routing_policies`), por
+ * `channel_session_id`. Vencem o prazo da organização na avaliação. Valor
+ * inválido é ignorado — cai no prazo da organização — e `null` é "sem prazo
+ * próprio", não "desligado".
+ */
+async function prazosPorCanal(
+  admin: SupabaseClient,
+  orgIds: string[],
+): Promise<Map<string, number>> {
+  const { data, error } = await admin
+    .from("channel_routing_policies")
+    .select("channel_session_id, handoff_return_after_minutes")
+    .in("organization_id", orgIds)
+    .not("handoff_return_after_minutes", "is", null);
+  if (error) throw new Error(`channel_routing_policies: ${error.message}`);
+  const prazos = new Map<string, number>();
+  for (const row of (data ?? []) as Array<{
+    channel_session_id: string | null;
+    handoff_return_after_minutes: unknown;
+  }>) {
+    const minutos = prazoDoNumeroValido(row.handoff_return_after_minutes);
+    if (row.channel_session_id && minutos !== null) prazos.set(row.channel_session_id, minutos);
   }
   return prazos;
 }
@@ -156,6 +191,7 @@ export async function devolverHandoffsVencidos(
 
   const vencidas = selecionarVencidas(conversas, {
     prazoPorOrg,
+    prazoPorCanal: await prazosPorCanal(admin, orgIds),
     sessoesComAgente: await sessoesComAgente(admin, orgIds),
     agoraMs: agora.getTime(),
   });
@@ -176,6 +212,18 @@ export async function devolverHandoffsVencidos(
     );
     if (r.ok) {
       devolvidas++;
+      // O dono precisa saber que a conversa ficou parada o prazo inteiro sem
+      // ninguém da equipe responder — é o aviso que impede o próximo caso de
+      // ficar dias mudo sem ninguém saber. Nunca lança: sem ele a devolução
+      // continua valendo.
+      const sinal = ultimoSinalHumanoMs(conversa);
+      await avisarHandoffParado(admin, {
+        organizationId: conversa.organization_id,
+        conversationId: conversa.id,
+        minutosParado:
+          sinal === null ? minutos : Math.floor((agora.getTime() - sinal) / 60_000),
+        prazoMinutos: minutos,
+      });
       continue;
     }
     // `assignment_conflict` SEM `detalhe` é corrida: a conversa mudou de dono ou

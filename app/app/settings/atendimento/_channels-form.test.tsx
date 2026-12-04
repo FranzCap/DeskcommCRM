@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PRAZO_MAX_MINUTOS_DEVOLUCAO, PRAZO_MIN_MINUTOS } from "@/lib/escalacao/devolucao-automatica";
 import { ChannelRoutingForm } from "./_channels-form";
 vi.mock("next/navigation",()=>({useRouter:()=>({refresh:vi.fn()})}));
 vi.mock("@/hooks/i18n/useT",()=>({useT:()=>(s:string)=>s}));
@@ -82,5 +83,29 @@ describe("responsáveis por número na tela",()=>{
   fireEvent.click(a.getByRole("button",{name:"Salvar responsáveis"}));
   await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(1));
   expect(corpo().ai_wait_minutes).toBeNull();
+ });
+ it("o prazo de volta da IA é do número: digitado vai no corpo, apagado herda a organização",async()=>{
+  render(<ChannelRoutingForm initial={initial}/>);
+  const a=within(screen.getByRole("group",{name:"Número A"}));
+  // A faixa do campo (5 min – 30 dias) vem das constantes da devolução: se o
+  // form importar do módulo errado, min/max nascem vazios e o build quebra
+  // sem o vitest perceber (PR #22).
+  expect(a.getByTestId("volta-da-ia-a")).toHaveAttribute("min", String(PRAZO_MIN_MINUTOS));
+  expect(a.getByTestId("volta-da-ia-a")).toHaveAttribute("max", String(PRAZO_MAX_MINUTOS_DEVOLUCAO));
+  // Sem prazo próprio: o campo nasce vazio (herda a organização, padrão 1 h).
+  expect(a.getByTestId("volta-da-ia-a")).toHaveValue(null);
+  fireEvent.change(a.getByTestId("volta-da-ia-a"),{target:{value:"120"}});
+  fireEvent.click(a.getByRole("button",{name:"Salvar responsáveis"}));
+  await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(corpo().handoff_return_after_minutes).toBe(120);
+  // O número vizinho não foi tocado.
+  expect(within(screen.getByRole("group",{name:"Número B"})).getByTestId("volta-da-ia-b")).toHaveValue(null);
+  // Espera o salvamento terminar: enquanto ele corre, o bloco fica travado.
+  await waitFor(()=>expect(a.getByRole("button",{name:"Salvar responsáveis"})).toBeEnabled());
+  fetcher.mockClear();
+  fireEvent.change(a.getByTestId("volta-da-ia-a"),{target:{value:""}});
+  fireEvent.click(a.getByRole("button",{name:"Salvar responsáveis"}));
+  await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(corpo().handoff_return_after_minutes).toBeNull();
  });
 });

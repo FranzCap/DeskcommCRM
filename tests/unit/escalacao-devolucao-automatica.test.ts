@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   PRAZO_MAX_MINUTOS_DEVOLUCAO,
+  PRAZO_PADRAO_MINUTOS_DEVOLUCAO,
   avaliarDevolucao,
   lerPrazoDeDevolucaoMinutos,
   selecionarVencidas,
@@ -20,7 +21,9 @@ import {
  *      vence sozinha por conta própria. Devolver por cima seria encurtá-la.
  *   3. Sessão sem agente publicado não recebe devolução: seria tirar a conversa
  *      da fila humana para deixá-la muda.
- *   4. Organização sem prazo = IA-06 de sempre. É o padrão de quem já instalou.
+ *   4. Organização sem prazo CONFIGURADO devolve em 1 h (o padrão). Só o
+ *      `null` explícito é "nunca" — a IA-06 de sempre, para quem desligou de
+ *      propósito. O prazo próprio do número vence o da organização.
  */
 
 const ORG = "22222222-2222-4222-8222-222222222222";
@@ -53,11 +56,18 @@ const selecao = (prazo = 60) => ({
 });
 
 describe("lerPrazoDeDevolucaoMinutos — o knob no jsonb", () => {
-  it("ausente, nulo, fora da faixa ou de tipo errado é 'nunca'", () => {
-    expect(lerPrazoDeDevolucaoMinutos(null)).toBeNull();
-    expect(lerPrazoDeDevolucaoMinutos({})).toBeNull();
-    expect(lerPrazoDeDevolucaoMinutos({ routing: {} })).toBeNull();
+  it("ausente é o PADRÃO de 1 h — quem nunca configurou devolve em 1 h", () => {
+    expect(lerPrazoDeDevolucaoMinutos(null)).toBe(PRAZO_PADRAO_MINUTOS_DEVOLUCAO);
+    expect(lerPrazoDeDevolucaoMinutos({})).toBe(PRAZO_PADRAO_MINUTOS_DEVOLUCAO);
+    expect(lerPrazoDeDevolucaoMinutos({ routing: {} })).toBe(PRAZO_PADRAO_MINUTOS_DEVOLUCAO);
+    expect(PRAZO_PADRAO_MINUTOS_DEVOLUCAO).toBe(60);
+  });
+
+  it("só o null EXPLÍCITO desliga — é a IA-06 de sempre", () => {
     expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: null } })).toBeNull();
+  });
+
+  it("fora da faixa ou de tipo errado é 'nunca'", () => {
     expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: "60" } })).toBeNull();
     expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: 2 } })).toBeNull();
     expect(lerPrazoDeDevolucaoMinutos({ routing: { handoff_return_after_minutes: 100_000 } })).toBeNull();
@@ -133,11 +143,38 @@ describe("avaliarDevolucao — quem vence", () => {
     expect(avaliarDevolucao(c, selecao(60))).toEqual({ devolver: false, motivo: "dentro_do_prazo" });
   });
 
-  it("organização sem prazo: nunca (IA-06 de sempre)", () => {
+  it("organização sem prazo no mapa (desligado explícito): nunca", () => {
+    // No mapa, a ausência só acontece para quem desligou de propósito (null
+    // explícito) ou gravou valor inválido — quem nunca configurou chega aqui
+    // com 1 h, porque o leitor aplica o padrão antes de montar o mapa.
     const sel = { ...selecao(60), prazoPorOrg: new Map<string, number>() };
     expect(avaliarDevolucao(conversa({ last_handoff_at: min(500) }), sel)).toEqual({
       devolver: false,
       motivo: "sem_prazo",
+    });
+  });
+
+  it("prazo próprio do número vence o da organização — nos dois sentidos", () => {
+    const selCurto = { ...selecao(60), prazoPorCanal: new Map([[SESSAO, 15]]) };
+    // 30 min parada: vence o prazo do número (15), não o da org (60).
+    expect(avaliarDevolucao(conversa({ last_handoff_at: min(30) }), selCurto)).toEqual({
+      devolver: true,
+      minutos: 15,
+    });
+    // Número com prazo LONGO segura a conversa que a org devolveria.
+    const selLongo = { ...selecao(60), prazoPorCanal: new Map([[SESSAO, 5000]]) };
+    expect(avaliarDevolucao(conversa({ last_handoff_at: min(61) }), selLongo)).toEqual({
+      devolver: false,
+      motivo: "dentro_do_prazo",
+    });
+  });
+
+  it("prazo do número só vale para o número dele", () => {
+    const OUTRA_SESSAO = "77777777-7777-4777-8777-777777777777";
+    const sel = { ...selecao(60), prazoPorCanal: new Map([[OUTRA_SESSAO, 15]]) };
+    expect(avaliarDevolucao(conversa({ last_handoff_at: min(30) }), sel)).toEqual({
+      devolver: false,
+      motivo: "dentro_do_prazo",
     });
   });
 
