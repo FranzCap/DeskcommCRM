@@ -32,6 +32,8 @@
  *   6. o destino padrão do número não espera;
  *   7. a porta da opção recusa quem não é gestor, prazo fora da faixa e número
  *      sem regra própria.
+ *   8. a porta do prazo de volta (fn_set_channel_handoff_return) tem as
+ *      mesmas recusas e grava pelo gestor.
  */
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -115,6 +117,10 @@ const policyDoNumero = (users: string[], destinoPadrao: string | null = null) =>
 /** A MESMA porta que a tela usa para ligar/desligar a espera do número. */
 const esperaDoNumero = (minutos: number | null, quem: string = manager) =>
   asUser(quem, "select fn_set_channel_ai_wait($1,$2,$3) result", [org, channel, minutos]);
+
+/** A MESMA porta que a tela usa para gravar o prazo de volta da IA do número. */
+const retornoDoNumero = (minutos: number | null, quem: string = manager) =>
+  asUser(quem, "select fn_set_channel_handoff_return($1,$2,$3) result", [org, channel, minutos]);
 
 /** Simula o UPDATE único de `performHumanHandoff`: status + marcador juntos. */
 const passarParaHumano = () =>
@@ -404,5 +410,41 @@ describe("#3966 — a porta da opção (fn_set_channel_ai_wait)", () => {
     expect(
       (await query("select count(*)::int n from channel_routing_policies where organization_id=$1", [org])).rows,
     ).toEqual([{ n: 0 }]);
+  });
+});
+
+describe("#9521 — a porta do prazo de volta (fn_set_channel_handoff_return)", () => {
+  const prazoGravado = async () =>
+    (
+      await query(
+        "select handoff_return_after_minutes from channel_routing_policies where organization_id=$1 and channel_session_id=$2",
+        [org, channel],
+      )
+    ).rows as Array<{ handoff_return_after_minutes: number | null }>;
+
+  it("quem não é gestor não grava o prazo de volta", async () => {
+    await expect(retornoDoNumero(120, viewer)).rejects.toThrow("routing_forbidden");
+    await expect(retornoDoNumero(120, ana)).rejects.toThrow("routing_forbidden");
+  });
+
+  it("prazo fora da faixa é recusado sem gravar", async () => {
+    await expect(retornoDoNumero(4)).rejects.toThrow("routing_invalid_handoff_return");
+    await expect(retornoDoNumero(43201)).rejects.toThrow("routing_invalid_handoff_return");
+    expect(await prazoGravado()).toEqual([{ handoff_return_after_minutes: null }]);
+  });
+
+  it("número sem regra própria não ganha regra por esta porta", async () => {
+    await query("delete from channel_routing_policies where organization_id=$1", [org]);
+    await expect(retornoDoNumero(120)).rejects.toThrow("routing_channel_not_found");
+    expect(
+      (await query("select count(*)::int n from channel_routing_policies where organization_id=$1", [org])).rows,
+    ).toEqual([{ n: 0 }]);
+  });
+
+  it("o gestor grava o prazo e desliga com null", async () => {
+    await retornoDoNumero(120);
+    expect(await prazoGravado()).toEqual([{ handoff_return_after_minutes: 120 }]);
+    await retornoDoNumero(null);
+    expect(await prazoGravado()).toEqual([{ handoff_return_after_minutes: null }]);
   });
 });

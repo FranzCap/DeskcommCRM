@@ -5,7 +5,8 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/hooks/i18n/useT";
 import { nomeDoCanal } from "@/lib/channels/estado";
-import { ESPERA_PELA_IA_MAX_MINUTOS, ESPERA_PELA_IA_MIN_MINUTOS, PRAZO_MAX_MINUTOS_DEVOLUCAO, PRAZO_MIN_MINUTOS, ROUTING_MODES, type RoutingMode } from "@/lib/schemas/routing";
+import { PRAZO_MAX_MINUTOS_DEVOLUCAO, PRAZO_MIN_MINUTOS } from "@/lib/escalacao/devolucao-automatica";
+import { ESPERA_PELA_IA_MAX_MINUTOS, ESPERA_PELA_IA_MIN_MINUTOS, ROUTING_MODES, type RoutingMode } from "@/lib/schemas/routing";
 import type { ChannelRoutingSettings } from "@/lib/routing/channel-policies";
 import { MODO_COPY } from "./_form";
 

@@ -2213,6 +2213,13 @@ export const DICIONARIO: Traducoes = {
   "Os responsáveis foram salvos, mas o prazo de espera pela IA não. Tente novamente.": {
     es: "Los responsables se guardaron, pero el plazo de espera por la IA no. Inténtalo de nuevo.",
   },
+  "A IA volta sozinha neste número depois de (minutos)": {
+    es: "La IA vuelve sola en este número después de (minutos)",
+  },
+  "Padrão da organização (1 h)": { es: "Predeterminado de la organización (1 h)" },
+  "Vazio, vale o prazo da organização (padrão 1 hora). Com um prazo, entre 5 minutos e 30 dias, a conversa deste número volta sozinha para a IA depois desse tempo sem resposta de uma pessoa — e a Central avisa o dono.": {
+    es: "Vacío, rige el plazo de la organización (predeterminado: 1 hora). Con un plazo, entre 5 minutos y 30 días, la conversación de este número vuelve sola a la IA después de ese tiempo sin respuesta de una persona, y la Central avisa al responsable.",
+  },
   "Confira os responsáveis em Configurações → Atendimento.": { es: "Revisa los responsables en Configuración → Atención." },
 
   "Suas agendas Google": { es: "Tus calendarios de Google" },
@@ -9130,6 +9137,9 @@ export const DICIONARIO: Traducoes = {
   "Quando alguém assume uma conversa, o agente de IA para de responder nela até ser devolvido. Se ninguém devolve, o cliente que escreve de novo fica sem resposta.": {
     es: "Cuando alguien asume una conversación, el agente de IA deja de responder en ella hasta que se la devuelvan. Si nadie la devuelve, el cliente que vuelve a escribir se queda sin respuesta.",
   },
+  "Quando alguém assume uma conversa, o agente de IA para de responder nela até ser devolvido. Se ninguém devolve no prazo, o agente volta sozinho — o cliente que escreve de novo não fica sem resposta.": {
+    es: "Cuando alguien asume una conversación, el agente de IA deja de responder en ella hasta que se la devuelvan. Si nadie la devuelve dentro del plazo, el agente vuelve solo: el cliente que vuelve a escribir no se queda sin respuesta.",
+  },
   "Devolver ao agente sozinho depois de um tempo sem resposta da equipe": {
     es: "Devolver al agente automáticamente tras un tiempo sin respuesta del equipo",
   },
@@ -9164,6 +9174,9 @@ export const DICIONARIO: Traducoes = {
   },
   "De 5 minutos a 30 dias. Uma cotação com fornecedor leva dias — 5.000 minutos são três dias e meio. Sessenta minutos é a ordem de grandeza de um atendimento humano.": {
     es: "De 5 minutos a 30 días. Una cotización con proveedor lleva días: 5.000 minutos son tres días y medio. Sesenta minutos es el orden de magnitud de una atención humana.",
+  },
+  "De 5 minutos a 30 dias. O padrão é 1 hora (60 minutos). Uma cotação com fornecedor leva dias — 5.000 minutos são três dias e meio.": {
+    es: "De 5 minutos a 30 días. El valor predeterminado es 1 hora (60 minutos). Una cotización con proveedor lleva días: 5.000 minutos son tres días y medio.",
   },
   "Quando não há ninguém disponível, o sistema tenta de novo mais tarde. Ao estourar, a conversa fica na fila esperando alguém.": {
     es: "Cuando no hay nadie disponible, el sistema vuelve a intentarlo más tarde. Si se agotan los intentos, la conversación queda en la fila esperando a alguien.",

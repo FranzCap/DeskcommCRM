@@ -1837,7 +1837,7 @@
         {
           "nome": "channelRoutingPatchSchema",
           "origem": "@/lib/schemas/routing",
-          "hash": "c90495b58f433d80"
+          "hash": "f8c9dbba3f915739"
         }
       ],
       "resposta": []
