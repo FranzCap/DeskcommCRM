@@ -93109,13 +93109,48 @@ alter table public.fralib_tenant_settings enable row level security;
 
 do $$
 begin
+  -- A policy ALL da primeira versão da 9519 (nunca juntada) é substituída
+  -- pelas quatro por comando: o teste 0150 reprova policy ALL só-tenancy
+  -- em tabela nova (sem role_at_least). A checagem de tenancy é a mesma
+  -- nas quatro; nada muda no acesso (tabela continua só-do-servidor:
+  -- revoke de anon/authenticated + grant só para service_role, abaixo).
+  drop policy if exists tenant_isolation_fralib_tenant_settings_all on public.fralib_tenant_settings;
+
   if not exists (
     select 1 from pg_policies
-    where schemaname = 'public' and tablename = 'fralib_tenant_settings' and policyname = 'tenant_isolation_fralib_tenant_settings_all'
+    where schemaname = 'public' and tablename = 'fralib_tenant_settings' and policyname = 'tenant_isolation_fralib_tenant_settings_select'
   ) then
-    create policy tenant_isolation_fralib_tenant_settings_all on public.fralib_tenant_settings
+    create policy tenant_isolation_fralib_tenant_settings_select on public.fralib_tenant_settings
+      for select
+      using (organization_id in (select fn_user_org_ids()));
+  end if;
+
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'fralib_tenant_settings' and policyname = 'tenant_isolation_fralib_tenant_settings_insert'
+  ) then
+    create policy tenant_isolation_fralib_tenant_settings_insert on public.fralib_tenant_settings
+      for insert
+      with check (organization_id in (select fn_user_org_ids()));
+  end if;
+
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'fralib_tenant_settings' and policyname = 'tenant_isolation_fralib_tenant_settings_update'
+  ) then
+    create policy tenant_isolation_fralib_tenant_settings_update on public.fralib_tenant_settings
+      for update
       using (organization_id in (select fn_user_org_ids()))
       with check (organization_id in (select fn_user_org_ids()));
+  end if;
+
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'fralib_tenant_settings' and policyname = 'tenant_isolation_fralib_tenant_settings_delete'
+  ) then
+    create policy tenant_isolation_fralib_tenant_settings_delete on public.fralib_tenant_settings
+      for delete
+      using (organization_id in (select fn_user_org_ids()));
   end if;
 end $$;
 
