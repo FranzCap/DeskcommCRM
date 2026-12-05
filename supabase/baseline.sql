@@ -87068,6 +87068,49 @@ grant select on table public.storage_redaction_queue to authenticated;
 
 
 
+-- 9526 (parte 4 — função e gatilho LGPD): fica ANTES da VARREDURA anon, e não
+-- junto com o resto do apêndice (que fica no fim do arquivo, depois da 9514).
+-- Nenhuma função pode nascer depois da varredura; o corpo em plpgsql não é
+-- validado na criação, então a tabela `contatos_indicados` (que só nasce no
+-- apêndice da 9526, depois da 9514) não precisa existir ainda. O gatilho é
+-- em `contacts`, que já existe. Precedente do apêndice dividido: a 9513.
+
+-- (4) LGPD: anonimizar o contato indicado redige o que foi passado dele.
+-- telefone_passado e nome_passado SÃO o dado pessoal do indicado (o telefone
+-- e o nome que vieram no cartão compartilhado); motivo_recusa é texto livre
+-- que pode nomeá-lo. A porta é a virada de `is_anonymized` em `contacts` — o
+-- mesmo desenho da 0391 (9419) — por onde passam os DOIS caminhos de
+-- anonimização. A LINHA fica (é a trilha de auditoria da indicação); só o
+-- dado pessoal some. O vínculo com quem passou (indicado_por_contato_id)
+-- fica: é só identificador, e o contato de quem passou já é anonimizado na
+-- própria `contacts`.
+create or replace function public.fn_contatos_indicados_do_contato_anonimizado()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.is_anonymized and not coalesce(old.is_anonymized, false) then
+    update public.contatos_indicados
+       set telefone_passado = '[redigido]',
+           nome_passado = null,
+           motivo_recusa = null
+     where organization_id = new.organization_id
+       and contato_id = new.id;
+  end if;
+  return null;
+end;
+$$;
+
+revoke all on function public.fn_contatos_indicados_do_contato_anonimizado() from public;
+revoke execute on function public.fn_contatos_indicados_do_contato_anonimizado() from anon, authenticated;
+
+drop trigger if exists trg_contatos_indicados_do_contato_anonimizado on public.contacts;
+create trigger trg_contatos_indicados_do_contato_anonimizado
+  after update of is_anonymized on public.contacts
+  for each row execute function public.fn_contatos_indicados_do_contato_anonimizado();
+
 -- ---- VARREDURA anon: função nova nasce exposta em quem ATUALIZA (migration 0116) ----
 --
 -- ⚠️ DE PROPÓSITO, NENHUMA FUNÇÃO É CRIADA DEPOIS DESTE BLOCO. Apêndice que cria
@@ -93480,41 +93523,10 @@ CREATE POLICY tenant_isolation_contatos_indicados_write ON public.contatos_indic
 REVOKE ALL ON public.contatos_indicados FROM anon, public;
 GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, service_role;
 
--- (4) LGPD: anonimizar o contato indicado redige o que foi passado dele.
--- telefone_passado e nome_passado SÃO o dado pessoal do indicado (o telefone
--- e o nome que vieram no cartão compartilhado); motivo_recusa é texto livre
--- que pode nomeá-lo. A porta é a virada de `is_anonymized` em `contacts` — o
--- mesmo desenho da 0391 (9419) — por onde passam os DOIS caminhos de
--- anonimização. A LINHA fica (é a trilha de auditoria da indicação); só o
--- dado pessoal some. O vínculo com quem passou (indicado_por_contato_id)
--- fica: é só identificador, e o contato de quem passou já é anonimizado na
--- própria `contacts`.
-create or replace function public.fn_contatos_indicados_do_contato_anonimizado()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if new.is_anonymized and not coalesce(old.is_anonymized, false) then
-    update public.contatos_indicados
-       set telefone_passado = '[redigido]',
-           nome_passado = null,
-           motivo_recusa = null
-     where organization_id = new.organization_id
-       and contato_id = new.id;
-  end if;
-  return null;
-end;
-$$;
-
-revoke all on function public.fn_contatos_indicados_do_contato_anonimizado() from public;
-revoke execute on function public.fn_contatos_indicados_do_contato_anonimizado() from anon, authenticated;
-
-drop trigger if exists trg_contatos_indicados_do_contato_anonimizado on public.contacts;
-create trigger trg_contatos_indicados_do_contato_anonimizado
-  after update of is_anonymized on public.contacts
-  for each row execute function public.fn_contatos_indicados_do_contato_anonimizado();
+-- (4) LGPD: a função e o gatilho vivem ANTES do bloco da VARREDURA anon (ver
+-- o bloco "9526 (parte 4)" acima dele): nenhuma função pode ser criada depois
+-- da varredura, e o resto deste apêndice depende da tabela
+-- `prospecting_queue_items` (9514), que só nasce depois da varredura.
 
 -- ⚠️ AS TRÊS TRAVAS DO SUPORTE, DEPOIS DA TABELA. A varredura de
 -- `fn_aplicar_travas_de_suporte()` percorre `pg_class` no momento em que roda;
