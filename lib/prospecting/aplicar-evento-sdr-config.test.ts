@@ -156,7 +156,11 @@ describe("aplicarEventoSdrConfigAtualizada", () => {
     });
     expect(resultado).toEqual({ ok: true });
     expect(upsert).toHaveBeenCalledTimes(1);
-    const [linha, opts] = upsert.mock.calls[0] as [Record<string, unknown>, Record<string, unknown>];
+    const chamada = upsert.mock.calls[0] as unknown as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
+    const [linha, opts] = chamada;
     expect(linha.tenant_id).toBe(89);
     expect(linha.organization_id).toBe("org-1");
     expect(linha.origem).toBe("webhook_sdr_config");
