@@ -93398,7 +93398,12 @@ SELECT p.organization_id, p.id, 'Chamar humano', 'chamar-humano',
 -- define inline no CREATE TABLE, e o drop+add é a forma canônica do apêndice.
 -- (2) Coluna indicacao jsonb no item (contexto da indicação, lido pelo tick).
 -- (3) Tabela public.contatos_indicados (trilha de auditoria da indicação),
--- com RLS por organization_id no padrão das tabelas da fila.
+-- com RLS por organization_id no padrão das tabelas da fila. Leitura por
+-- organização, escrita a partir de `agent` (o molde da 9515) — a policy `ALL`
+-- só-tenancy deixaria o `viewer` reescrever a trilha pelo PostgREST.
+-- (4) LGPD: a virada de `is_anonymized` redige o dado pessoal do indicado
+-- (gatilho, desenho da 0391/9419).
+-- (5) As três travas do suporte, DEPOIS da tabela e dos grants.
 
 -- `drop` antes do `add` porque `add constraint` não é idempotente, e num clone
 -- que já tem a constraint a versão vigente é esta.
@@ -93429,17 +93434,62 @@ CREATE TABLE IF NOT EXISTS public.contatos_indicados (
 
 ALTER TABLE public.contatos_indicados ENABLE ROW LEVEL SECURITY;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public' AND tablename = 'contatos_indicados' AND policyname = 'tenant_isolation_contatos_indicados_all'
-  ) THEN
-    CREATE POLICY tenant_isolation_contatos_indicados_all ON public.contatos_indicados
-      USING (organization_id IN (SELECT fn_user_org_ids()))
-      WITH CHECK (organization_id IN (SELECT fn_user_org_ids()));
-  END IF;
-END $$;
+-- Leitura por organização; escrita a partir de `agent` (9515). O `DROP` da
+-- policy `ALL` antiga vem primeiro porque o apêndice já circulou com ela (a
+-- policy `ALL` só-tenancy não pode sobreviver ao lado da escrita com papel:
+-- as duas se somariam por OR e o `viewer` continuaria escrevendo).
+DROP POLICY IF EXISTS tenant_isolation_contatos_indicados_all ON public.contatos_indicados;
+DROP POLICY IF EXISTS tenant_isolation_contatos_indicados_select ON public.contatos_indicados;
+DROP POLICY IF EXISTS tenant_isolation_contatos_indicados_write ON public.contatos_indicados;
+CREATE POLICY tenant_isolation_contatos_indicados_select ON public.contatos_indicados
+  FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+CREATE POLICY tenant_isolation_contatos_indicados_write ON public.contatos_indicados
+  FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
+  WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
 
 REVOKE ALL ON public.contatos_indicados FROM anon, public;
 GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, service_role;
+
+-- (4) LGPD: anonimizar o contato indicado redige o que foi passado dele.
+-- telefone_passado e nome_passado SÃO o dado pessoal do indicado (o telefone
+-- e o nome que vieram no cartão compartilhado); motivo_recusa é texto livre
+-- que pode nomeá-lo. A porta é a virada de `is_anonymized` em `contacts` — o
+-- mesmo desenho da 0391 (9419) — por onde passam os DOIS caminhos de
+-- anonimização. A LINHA fica (é a trilha de auditoria da indicação); só o
+-- dado pessoal some. O vínculo com quem passou (indicado_por_contato_id)
+-- fica: é só identificador, e o contato de quem passou já é anonimizado na
+-- própria `contacts`.
+create or replace function public.fn_contatos_indicados_do_contato_anonimizado()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.is_anonymized and not coalesce(old.is_anonymized, false) then
+    update public.contatos_indicados
+       set telefone_passado = '[redigido]',
+           nome_passado = null,
+           motivo_recusa = null
+     where organization_id = new.organization_id
+       and contato_id = new.id;
+  end if;
+  return null;
+end;
+$$;
+
+revoke all on function public.fn_contatos_indicados_do_contato_anonimizado() from public;
+revoke execute on function public.fn_contatos_indicados_do_contato_anonimizado() from anon, authenticated;
+
+drop trigger if exists trg_contatos_indicados_do_contato_anonimizado on public.contacts;
+create trigger trg_contatos_indicados_do_contato_anonimizado
+  after update of is_anonymized on public.contacts
+  for each row execute function public.fn_contatos_indicados_do_contato_anonimizado();
+
+-- ⚠️ AS TRÊS TRAVAS DO SUPORTE, DEPOIS DA TABELA. A varredura de
+-- `fn_aplicar_travas_de_suporte()` percorre `pg_class` no momento em que roda;
+-- sem esta linha a tabela fica sem `support_write_insert/update/delete` na
+-- primeira aplicação do baseline (a segunda aplicação as plantaria, porque a
+-- tabela já existiria quando a varredura rodasse — e instalação e atualização
+-- chegariam a conjuntos diferentes).
+do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
