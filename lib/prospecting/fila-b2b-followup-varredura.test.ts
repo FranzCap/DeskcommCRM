@@ -77,6 +77,11 @@ function fakePool(): unknown {
     if (s.includes("prospecting_legal_bases")) {
       return { rows: [{ id: "lb-1", revoked_at: null }] };
     }
+    // O agente da campanha (conserto multi-tenant): lido na ingestão do
+    // follow-up — sem agente configurado, cai para o mapa fixo.
+    if (s.includes("prospecting_campaigns")) {
+      return { rows: [] };
+    }
     if (s.includes("SELECT id FROM public.prospecting_queue_items")) {
       const leadId = String(values?.[1] ?? "");
       return { rows: h.ativoExistentePara.has(leadId) ? [{ id: "q-existente" }] : [] };

@@ -33,6 +33,27 @@ export function agentePorOrigem(origin: OrigemFilaB2B): string | null {
   return AGENTE_POR_ORIGEM[origin] ?? null;
 }
 
+/**
+ * O AGENTE QUE ESCREVE A ABORDAGEM, POR ORG (conserto do travamento
+ * multi-tenant, dez/2026).
+ *
+ * `site_gerado`: o agente é o da CAMPANHA do item (`config.agent_id`) — o
+ * SDR do próprio tenant, provisionado junto com a campanha. Sem agente na
+ * campanha, cai para o mapa fixo (tenant 2). `hunter_b2b`: o agente da
+ * campanha NÃO vale — as campanhas de hunter do tenant 2 carregam o SDR no
+ * `config.agent_id` (258 itens hunter na 46facf0b) e o hunter é escrito pelo
+ * B2B. O hunter continua no mapa fixo até existir uma fonte por org para o
+ * agente B2B (o hunter multi-tenant segue bloqueado na ingestão por
+ * `validarOrigemParaTenant`).
+ */
+export function resolverAgenteDaFila(
+  agenteDaCampanha: string | null | undefined,
+  origin: OrigemFilaB2B,
+): string | null {
+  if (origin === "site_gerado" && agenteDaCampanha) return agenteDaCampanha;
+  return agentePorOrigem(origin);
+}
+
 /** Finalidade do item da fila: primeira abordagem ou follow-up dela. */
 export type FinalidadeFilaB2B = "abordagem_inicial" | "followup";
 
