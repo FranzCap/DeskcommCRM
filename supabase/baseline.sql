@@ -93316,3 +93316,26 @@ BEGIN
       ALTER COLUMN agent_id TYPE uuid USING agent_id::uuid;
   END IF;
 END $$;
+
+-- 9524: Ligação admin → agente (parte A) — flag de ativação por tenant
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9524 (mesmo DDL). A cópia por tenant
+-- (`fralib_tenant_settings`, migration 9519) passa a ter a flag `ativo`:
+-- o bloco CONFIGURACAO DO TENANT só é aplicado ao prompt publicado quando
+-- o tenant está ativo. Nasce `false` para TODOS os tenants (inclusive os
+-- que já têm cópia — o bloco deixa de ser aplicado até a ativação por
+-- tenant, por ordem do dono; 89 primeiro). A guarda `not exists` faz o
+-- bloco reaplicável e no-op onde a coluna já existe.
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'fralib_tenant_settings'
+      AND column_name = 'ativo'
+  ) THEN
+    ALTER TABLE public.fralib_tenant_settings
+      ADD COLUMN ativo boolean NOT NULL DEFAULT false;
+  END IF;
+END $$;
