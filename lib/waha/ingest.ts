@@ -32,6 +32,7 @@ import {
 import { agenteAceitaComandoDeCelular, lerComandoDeControle } from "@/lib/escalacao/comando-de-canal";
 import { devolverAtendimentoAoAgente } from "@/lib/escalacao/retomada";
 import { getWahaClient } from "@/lib/waha/client";
+import { salvarContatoCompartilhado } from "@/lib/waha/contato-compartilhado";
 import { lerBloqueioDeChamadas } from "@/lib/organizacao/bloqueio-de-chamadas";
 import { acelerarPipelineDeEventos } from "@/lib/dev/kick-local-pipeline";
 import { canonicalPhoneBR } from "@/lib/channels/phone-variants";
@@ -1356,6 +1357,21 @@ async function handleInbound(
       }
     }
     return;
+  }
+
+  // Cartão de contato passado na conversa (contato_indicado): salva o contato
+  // do vCard + a linha de indicação, logo depois do INSERT da mensagem. A
+  // função é fail-open — nunca derruba a ingestão — e só roda na entrega que
+  // inseriu (a reentrega cai no `return` do dedup acima).
+  if (resolveMessageType(p) === "contact" && insertedMessage?.id) {
+    await salvarContatoCompartilhado(admin, {
+      organizationId: session.organization_id,
+      indicadoPorContactId: contactId,
+      conversaOrigemId: conversationId,
+      mensagemOrigemId: insertedMessage.id,
+      body: texto,
+      requestId,
+    });
   }
 
   await markConversation(admin, session.organization_id, conversationId, "inbound", previewFromMessage(p), dataDoTimestamp(p.timestamp, now));

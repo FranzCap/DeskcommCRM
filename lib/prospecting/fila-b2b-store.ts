@@ -28,7 +28,7 @@ import {
   type OrigemFilaB2B,
   type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
-import { gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
 import {
   carregarKnobsDaFila,
   lerAgenteDaCampanha,
@@ -121,6 +121,10 @@ export interface EnqueueFilaB2BInput {
   finalidade?: FinalidadeFilaB2B;
   /** Quando o item pode sair (follow-up: 2 dias depois do envio, na janela). */
   nextSendAt?: Date | null;
+  /** Contexto da indicação (origem contato_indicado): quem passou, onde, em qual mensagem. */
+  indicacao?: Record<string, unknown> | null;
+  /** Chave de idempotência explícita — a indicação usa a determinística `indicacao:{tenant}:{lead}:{telefone}`. */
+  idempotencyKey?: string | null;
 }
 
 export interface EnqueueFilaB2BResult {
@@ -147,6 +151,8 @@ export interface ReservedQueueItem {
   external_id: string | null;
   /** Referência da base legal LGPD (para o follow-up reusar a mesma). */
   reference: string | null;
+  /** Contexto da indicação (origem contato_indicado), como gravado no item. */
+  indicacao: Record<string, unknown> | null;
   attempts: number;
 }
 
@@ -228,12 +234,14 @@ export async function enfileirarItemFilaB2B(
   }
 
   const finalidade: FinalidadeFilaB2B = input.finalidade ?? "abordagem_inicial";
-  const idempotencyKey = gerarIdempotencyKey(
-    input.tenantId,
-    input.origin,
-    input.leadId,
-    finalidade,
-  );
+  const idempotencyKey =
+    input.idempotencyKey ??
+    gerarIdempotencyKey(
+      input.tenantId,
+      input.origin,
+      input.leadId,
+      finalidade,
+    );
   const priority = PRIORIDADE_POR_ORIGEM[input.origin];
 
   // O AGENTE VEM DA CAMPANHA (conserto multi-tenant): o SDR é o do próprio
@@ -318,7 +326,7 @@ export async function enfileirarItemFilaB2B(
 
     const initialStatus = legalBasis.revoked_at ? "blocked_lgpd" : "pending";
 
-    // DEDUPE POR (org, lead, campanha) — lição do I9 duplicado: a chave de
+    // DEDUPE POR (org, lead, campanha, contato) — lição do I9 duplicado: a chave de
     // idempotência mudou de formato entre a entrega original (`fralib-real-…`)
     // e o reenvio (`2:site_gerado:…`), e o `ON CONFLICT (idempotency_key)` não
     // viu que era o mesmo lead na mesma campanha. Um item ainda ATIVO
@@ -327,13 +335,22 @@ export async function enfileirarItemFilaB2B(
     // `sent` NÃO barram: um item falho pode ser reenfileirado depois do
     // conserto, e um enviado pode ganhar outra abordagem (finalidade
     // diferente) — esses seguem dedupando só pela chave.
+    //
+    // O contato entra no dedupe por causa do indicado: o item do João tem o
+    // MESMO lead e a MESMA campanha do item original — sem o contato, ele
+    // seria recusado com `duplicate_lead_campaign_active`. Para site_gerado e
+    // hunter_b2b cada lead tem um só contato, então o comportamento deles não
+    // muda na prática. Linhas antigas com `contact_id` NULL nunca bloqueiam
+    // um indicado (`=` com NULL não casa) — aceitável: o bloqueio que importa
+    // é o do item do próprio indicado, que sempre tem `contact_id`.
     if (input.campaignId) {
       const ativo = await client.query<{ id: string }>(
         `SELECT id FROM public.prospecting_queue_items
            WHERE organization_id = $1 AND lead_id = $2 AND campaign_id = $3
+             AND contact_id = $4
              AND status IN ('pending', 'reserved')
            LIMIT 1`,
-        [input.organizationId, input.leadId, input.campaignId],
+        [input.organizationId, input.leadId, input.campaignId, input.contactId ?? null],
       );
       if (ativo.rows.length > 0) {
         await client.query("COMMIT");
@@ -350,8 +367,8 @@ export async function enfileirarItemFilaB2B(
       `INSERT INTO public.prospecting_queue_items (
          organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
          campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
-         site_url, legal_basis_id, idempotency_key, next_send_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         site_url, legal_basis_id, idempotency_key, next_send_at, indicacao
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id`,
       [
@@ -371,6 +388,7 @@ export async function enfileirarItemFilaB2B(
         legalBasis.id,
         idempotencyKey,
         input.nextSendAt ? input.nextSendAt.toISOString() : null,
+        input.indicacao ? JSON.stringify(input.indicacao) : null,
       ],
     );
 
@@ -863,7 +881,7 @@ export async function reservarProximoItemFilaB2B(
        WHERE q.id = c.id
        RETURNING q.id, q.organization_id, q.tenant_id, q.lead_id, q.origin, q.finalidade, q.priority,
                  q.campaign_id, q.channel_session_id, q.agent_id, q.contact_id,
-                 q.conversation_id, q.site_url, q.external_id, c.reference, q.attempts`,
+                 q.conversation_id, q.site_url, q.external_id, c.reference, q.attempts, q.indicacao`,
       [organizationId],
     );
     const item = res.rows[0] ?? null;
@@ -1274,6 +1292,13 @@ export async function processarItemFilaB2BNoTick(
         item.finalidade === "followup"
           ? await lerUltimaMensagemEnviada(pool, organizationId, item.conversation_id)
           : null;
+      // Item indicado: o brief leva quem passou, de qual empresa e quem foi
+      // indicado — composto do jsonb do item + título do lead + nome do
+      // contato. Sem contexto, o brief segue pelo ramo normal (o site).
+      const indicacao =
+        item.origin === "contato_indicado" && item.indicacao
+          ? await comporIndicacaoParaBrief(pool, organizationId, item)
+          : null;
       const abordagem = await gerarAbordagemDaFila(pool, {
         organizationId,
         agentId,
@@ -1282,6 +1307,7 @@ export async function processarItemFilaB2BNoTick(
         finalidade: item.finalidade,
         siteUrl: item.site_url,
         primeiraMensagem,
+        ...(indicacao ? { indicacao } : {}),
         ...(item.finalidade === "followup"
           ? { diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(pool, organizationId, item.campaign_id) }
           : {}),

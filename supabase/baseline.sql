@@ -93381,3 +93381,98 @@ SELECT p.organization_id, p.id, 'Chamar humano', 'chamar-humano',
    AND NOT EXISTS (SELECT 1 FROM public.crm_stages s
                     WHERE s.pipeline_id = p.id
                       AND s.slug IN ('chamar-humano', 'chamar_humano'));
+
+-- 9526: Contato passado vira abordagem ao decisor (contato_indicado)
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9526.
+--
+-- (1) Origem nova 'contato_indicado' nos CHECKs de origin das duas tabelas da
+-- fila + no CHECK de tenant fora do 2 (só 'site_gerado' valia; o indicado vale
+-- para qualquer tenant). Cada troca só roda quando o CHECK atual ainda não
+-- menciona 'contato_indicado' — reaplicar é no-op.
+-- (2) Coluna indicacao jsonb no item (contexto da indicação, lido pelo tick).
+-- (3) Tabela public.contatos_indicados (trilha de auditoria da indicação),
+-- com RLS por organization_id no padrão das tabelas da fila.
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'prospecting_legal_bases_origin_check'
+      AND pg_get_constraintdef(oid) NOT LIKE '%contato_indicado%'
+  ) THEN
+    ALTER TABLE public.prospecting_legal_bases
+      DROP CONSTRAINT prospecting_legal_bases_origin_check;
+    ALTER TABLE public.prospecting_legal_bases
+      ADD CONSTRAINT prospecting_legal_bases_origin_check
+        CHECK (origin IN ('site_gerado', 'hunter_b2b', 'contato_indicado'));
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'prospecting_queue_items_origin_check'
+      AND pg_get_constraintdef(oid) NOT LIKE '%contato_indicado%'
+  ) THEN
+    ALTER TABLE public.prospecting_queue_items
+      DROP CONSTRAINT prospecting_queue_items_origin_check;
+    ALTER TABLE public.prospecting_queue_items
+      ADD CONSTRAINT prospecting_queue_items_origin_check
+        CHECK (origin IN ('site_gerado', 'hunter_b2b', 'contato_indicado'));
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'prospecting_queue_items_non_t2_only_site'
+      AND pg_get_constraintdef(oid) NOT LIKE '%contato_indicado%'
+  ) THEN
+    ALTER TABLE public.prospecting_queue_items
+      DROP CONSTRAINT prospecting_queue_items_non_t2_only_site;
+    ALTER TABLE public.prospecting_queue_items
+      ADD CONSTRAINT prospecting_queue_items_non_t2_only_site
+        CHECK (tenant_id = 2 OR origin IN ('site_gerado', 'contato_indicado'));
+  END IF;
+END $$;
+
+ALTER TABLE public.prospecting_queue_items
+  ADD COLUMN IF NOT EXISTS indicacao jsonb NULL;
+
+CREATE TABLE IF NOT EXISTS public.contatos_indicados (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  contato_id uuid NOT NULL REFERENCES public.contacts(id),
+  indicado_por_contato_id uuid NOT NULL REFERENCES public.contacts(id),
+  conversa_origem_id uuid NOT NULL REFERENCES public.conversations(id),
+  mensagem_origem_id uuid NOT NULL REFERENCES public.messages(id),
+  telefone_passado text NOT NULL,
+  nome_passado text NULL,
+  status text NOT NULL DEFAULT 'pendente'
+    CHECK (status IN ('pendente', 'em_andamento', 'concluido', 'recusado')),
+  motivo_recusa text NULL,
+  queue_item_id uuid NULL REFERENCES public.prospecting_queue_items(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  acted_at timestamptz NULL,
+  CONSTRAINT contatos_indicados_org_mensagem_key UNIQUE (organization_id, mensagem_origem_id)
+);
+
+ALTER TABLE public.contatos_indicados ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'contatos_indicados' AND policyname = 'tenant_isolation_contatos_indicados_all'
+  ) THEN
+    CREATE POLICY tenant_isolation_contatos_indicados_all ON public.contatos_indicados
+      USING (organization_id IN (SELECT fn_user_org_ids()))
+      WITH CHECK (organization_id IN (SELECT fn_user_org_ids()));
+  END IF;
+END $$;
+
+REVOKE ALL ON public.contatos_indicados FROM anon, public;
+GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, service_role;

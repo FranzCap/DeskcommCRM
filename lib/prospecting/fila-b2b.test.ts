@@ -59,20 +59,28 @@ vi.mock("@/lib/agent-engine/db/request-pool", () => ({
 import { POST } from "@/app/api/v1/prospecting/queue/ingest/route";
 
 describe("Fila B2B unificada — regras de negócio, cadência, LGPD e sabotagem", () => {
-  it("prioriza site_gerado (10) > hunter_b2b (5) — só existem 2 origens", () => {
-    expect(Object.keys(PRIORIDADE_POR_ORIGEM).sort()).toEqual(["hunter_b2b", "site_gerado"]);
+  it("prioriza site_gerado (10) = contato_indicado (10) > hunter_b2b (5) — 3 origens", () => {
+    expect(Object.keys(PRIORIDADE_POR_ORIGEM).sort()).toEqual([
+      "contato_indicado",
+      "hunter_b2b",
+      "site_gerado",
+    ]);
     expect(PRIORIDADE_POR_ORIGEM.site_gerado).toBe(10);
+    expect(PRIORIDADE_POR_ORIGEM.contato_indicado).toBe(10);
     expect(PRIORIDADE_POR_ORIGEM.hunter_b2b).toBe(5);
     expect(PRIORIDADE_POR_ORIGEM.site_gerado).toBeGreaterThan(PRIORIDADE_POR_ORIGEM.hunter_b2b);
+    expect(PRIORIDADE_POR_ORIGEM.contato_indicado).toBeGreaterThan(PRIORIDADE_POR_ORIGEM.hunter_b2b);
   });
 
-  it("Tenant 2 aceita todas as origens; demais tenants aceitam somente site_gerado", () => {
+  it("Tenant 2 aceita todas as origens; demais tenants aceitam site_gerado e contato_indicado, não hunter", () => {
     expect(validarOrigemParaTenant(2, "site_gerado")).toBe(true);
     expect(validarOrigemParaTenant(2, "hunter_b2b")).toBe(true);
+    expect(validarOrigemParaTenant(2, "contato_indicado")).toBe(true);
 
     for (const tenant of [1, 3, 77, 84, 87]) {
       expect(validarOrigemParaTenant(tenant, "site_gerado")).toBe(true);
       expect(validarOrigemParaTenant(tenant, "hunter_b2b")).toBe(false);
+      expect(validarOrigemParaTenant(tenant, "contato_indicado")).toBe(true);
     }
   });
 
@@ -157,11 +165,17 @@ describe("Fila B2B unificada — regras de negócio, cadência, LGPD e sabotagem
     expect(store).toContain("abordagem.texto");
   });
 
-  it("agente por origem: site vai para o SDR, hunter vai para o B2B, sem fallback", () => {
-    expect(Object.keys(AGENTE_POR_ORIGEM).sort()).toEqual(["hunter_b2b", "site_gerado"]);
+  it("agente por origem: site e indicado vão para o SDR, hunter vai para o B2B, sem fallback", () => {
+    expect(Object.keys(AGENTE_POR_ORIGEM).sort()).toEqual([
+      "contato_indicado",
+      "hunter_b2b",
+      "site_gerado",
+    ]);
     expect(AGENTE_POR_ORIGEM.site_gerado).toBe("22222222-2222-4222-2222-222222222222");
+    expect(AGENTE_POR_ORIGEM.contato_indicado).toBe("22222222-2222-4222-2222-222222222222");
     expect(AGENTE_POR_ORIGEM.hunter_b2b).toBe("b2b00000-0000-4000-a000-000000000001");
     expect(agentePorOrigem("site_gerado")).toBe("22222222-2222-4222-2222-222222222222");
+    expect(agentePorOrigem("contato_indicado")).toBe("22222222-2222-4222-2222-222222222222");
     expect(agentePorOrigem("hunter_b2b")).toBe("b2b00000-0000-4000-a000-000000000001");
     // Fail-closed: origem sem agente não cai no SDR por default.
     expect(agentePorOrigem("origem_que_nao_existe" as never)).toBeNull();
