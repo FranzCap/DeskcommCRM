@@ -74,6 +74,7 @@ vi.mock("@/hooks/i18n/useLocaleDeData", () => ({
   // Objeto `Locale` do date-fns, não string: `format(d, ..., { locale })`
   // lê `.preprocessor` e uma string derruba a montagem inteira da coluna.
   useLocaleDeData: () => ptBR,
+  useTagDeIdioma: () => "pt-BR",
 }));
 
 vi.mock("@/hooks/agenda/useRemarcarAgendamento", () => ({

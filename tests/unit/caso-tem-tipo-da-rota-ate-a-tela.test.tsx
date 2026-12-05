@@ -40,7 +40,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listarChamados, type ChamadoDaLista } from "@/lib/escalacao/chamados";
 
 vi.mock("@/hooks/i18n/useT", () => ({ useT: () => (s: string) => s }));
-vi.mock("@/hooks/i18n/useLocaleDeData", () => ({ useLocaleDeData: () => undefined }));
+vi.mock("@/hooks/i18n/useLocaleDeData", () => ({ useLocaleDeData: () => undefined, useTagDeIdioma: () => "pt-BR" }));
 vi.mock("@/app/app/ai/cases/_components/CaseDetail", () => ({
   CaseDetail: () => null,
 }));
