@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
   chamadasNumeroTemConta: 0,
   /** `phone_number` do contato (null = sem telefone). */
   telefoneDoContato: "556635319833" as string | null,
+  /** `config.agent_id` da campanha (null = sem agente configurado). */
+  agenteDaCampanha: null as string | null,
 }));
 
 /** O canal é pedido pela porta do seam (`@/lib/channels`), nunca pelo nome do provider. */
@@ -72,6 +74,10 @@ function fakePool(): unknown {
     if (String(sql).includes("from channel_sessions")) {
       return { rows: [{ id: "chan-1", provider: "canal-pareado", ref: "sessao-1" }] };
     }
+    // O agente da campanha (conserto multi-tenant): lido na ingestão.
+    if (String(sql).includes("prospecting_campaigns")) {
+      return { rows: h.agenteDaCampanha ? [{ agent_id: h.agenteDaCampanha }] : [] };
+    }
     throw new Error(`SQL de pool não previsto no dublê: ${String(sql).slice(0, 80)}`);
   });
   return { query: queryPool, connect: async () => ({ query, release: () => {} }) };
@@ -103,6 +109,7 @@ beforeEach(() => {
   h.temConta = null;
   h.chamadasNumeroTemConta = 0;
   h.telefoneDoContato = "556635319833";
+  h.agenteDaCampanha = null;
 });
 
 describe("enfileirarItemFilaB2B — dedupe por (org, lead, campanha)", () => {
@@ -156,6 +163,33 @@ describe("enfileirarItemFilaB2B — rewire: o agente sai da origem, não do cham
     const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ agentId: null }));
     expect(res.created).toBe(true);
     expect(h.ultimoInsertFila?.[AGENT_ID]).toBe("22222222-2222-4222-2222-222222222222");
+  });
+
+  it("site com agente na campanha grava o agente da campanha (não o do mapa)", async () => {
+    h.agenteDaCampanha = "17788e21-1f6c-43ad-90d3-d76db3a5f9db";
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[AGENT_ID]).toBe("17788e21-1f6c-43ad-90d3-d76db3a5f9db");
+  });
+
+  it("site com agente da campanha e agentId divergente no input grava o da campanha (o chamador não manda)", async () => {
+    h.agenteDaCampanha = "17788e21-1f6c-43ad-90d3-d76db3a5f9db";
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ agentId: "22222222-2222-4222-2222-222222222222" }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[AGENT_ID]).toBe("17788e21-1f6c-43ad-90d3-d76db3a5f9db");
+  });
+
+  it("hunter com agente na campanha (SDR) grava o B2B (a campanha não vale para o hunter)", async () => {
+    h.agenteDaCampanha = "22222222-2222-4222-2222-222222222222";
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ origin: "hunter_b2b", agentId: "22222222-2222-4222-2222-222222222222" }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[AGENT_ID]).toBe("b2b00000-0000-4000-a000-000000000001");
   });
 
   it("follow-up grava finalidade e next_send_at", async () => {

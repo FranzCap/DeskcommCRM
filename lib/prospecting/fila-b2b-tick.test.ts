@@ -20,6 +20,11 @@ import { processarItemFilaB2BNoTick } from "./fila-b2b-store";
  *     item — a única query que toca a campanha é a LEITURA da guarda de
  *     sessão na reserva (só reserva com a campanha `running`); nenhuma
  *     ESCRITA nela (só o botão do admin pausa).
+ *  8. o agente do envio sai da CAMPANHA do item (site_gerado): o tenant 82
+ *     sai com o SDR dele (17788e21), não com o do tenant 2; hunter continua
+ *     com o B2B — a campanha não vale para ele.
+ *  9. sem agente publicado na org, o item FALHA visível — não volta para a
+ *     fila a cada 15 min (modelo indisponível continua adiando).
  *
  * Segunda-feira 10h SP: dentro da janela (08–19h seg–sáb).
  */
@@ -36,6 +41,10 @@ const mocks = vi.hoisted(() => ({
   msgStatus: "sent" as string,
   msgErrorCode: null as string | null,
   abordagemOk: true,
+  /** Motivo da falha da abordagem quando `abordagemOk` é false. */
+  abordagemReason: "modelo_indisponivel" as string,
+  /** `config.agent_id` da campanha (null = sem agente configurado). */
+  agenteDaCampanha: null as string | null,
   abordagemTexto: "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
   /** Linha de `channel_knobs` do canal (null = sem linha → defaults de hoje). */
   knobsRow: null as Record<string, unknown> | null,
@@ -76,7 +85,7 @@ vi.mock("@/app/api/v1/messages/_handler", () => ({
 
 vi.mock("./fila-b2b-abordagem", () => ({
   gerarAbordagemDaFila: vi.fn(async () =>
-    mocks.abordagemOk ? { ok: true, texto: mocks.abordagemTexto } : { ok: false, reason: "modelo_indisponivel" },
+    mocks.abordagemOk ? { ok: true, texto: mocks.abordagemTexto } : { ok: false, reason: mocks.abordagemReason },
   ),
 }));
 
@@ -218,6 +227,9 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("FROM public.channel_knobs")) return { rows: mocks.knobsRow ? [mocks.knobsRow] : [] };
   // Follow-up em dias (knob da campanha).
   if (s.includes("config->>'followup_days'")) return { rows: [{ followup_days: mocks.followupDays }] };
+  // O agente da campanha (conserto multi-tenant): lido na ingestão e no envio.
+  if (s.includes("config->>'agent_id'"))
+    return { rows: mocks.agenteDaCampanha ? [{ agent_id: mocks.agenteDaCampanha }] : [] };
   // Kanban automático, parte C (item 2): o harness do contato.
   if (s.includes("from lead_state where organization_id"))
     return { rows: mocks.leadStateRow ? [mocks.leadStateRow] : [] };
@@ -275,6 +287,8 @@ beforeEach(() => {
   mocks.msgStatus = "sent";
   mocks.msgErrorCode = null;
   mocks.abordagemOk = true;
+  mocks.abordagemReason = "modelo_indisponivel";
+  mocks.agenteDaCampanha = null;
   mocks.knobsRow = null;
   mocks.followupDays = "2";
   mocks.crmLeadExternalId = null;
@@ -381,6 +395,46 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     const quando = new Date(String(adiados[0]?.values?.[2])).getTime();
     expect(quando).toBeGreaterThan(AGORA.getTime());
     expect(quando).toBeLessThanOrEqual(AGORA.getTime() + 30 * 60 * 1000);
+  });
+
+  it("site_gerado do tenant 82 sai com o agente da campanha, mesmo com o SDR do tenant 2 gravado", async () => {
+    mocks.item = itemBase({
+      origin: "site_gerado",
+      tenant_id: 82,
+      agent_id: SDR, // gravado antes do conserto; o envio usa a CAMPANHA
+      site_url: "https://app.seunegociofralib.site/sites/82/demo/",
+    });
+    mocks.agenteDaCampanha = "17788e21-1f6c-43ad-90d3-d76db3a5f9db";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const envio = vi.mocked(sendMessageHandler).mock.calls[0];
+    expect(envio?.[1]).toMatchObject({
+      actor: { type: "ai_agent", id: "17788e21-1f6c-43ad-90d3-d76db3a5f9db", role: "ai_operator" },
+    });
+    // A conversa nasce grudada no agente do tenant 82.
+    const sticky = chamadasCom("active_ai_agent_id");
+    expect(sticky).toHaveLength(1);
+    expect(sticky[0]?.values).toEqual(["conv-1", "org-1", "17788e21-1f6c-43ad-90d3-d76db3a5f9db"]);
+  });
+
+  it("sem agente publicado na org: o item FALHA visível, não volta para a fila", async () => {
+    mocks.abordagemOk = false;
+    mocks.abordagemReason = "sem_agente_publicado";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({
+      processed: true,
+      queueItemId: "q-1",
+      status: "failed",
+      reason: "sem_agente_publicado",
+    });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    const falhos = chamadasCom("SET status = $3").filter((c) => c.values?.[2] === "failed");
+    expect(falhos.length).toBeGreaterThanOrEqual(1);
+    expect(chamadasCom("SET status = 'pending', next_send_at")).toHaveLength(0);
   });
 
   it("follow-up respondido: o item é CANCELADO, não falho, e o tick não relança", async () => {

@@ -12,7 +12,7 @@ import { ehOperante, OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import {
   PRIORIDADE_POR_ORIGEM,
-  agentePorOrigem,
+  resolverAgenteDaFila,
   gerarIdempotencyKey,
   validarOrigemParaTenant,
   sortearIntervaloMensagemSegundos,
@@ -31,6 +31,7 @@ import {
 import { gerarAbordagemDaFila } from "./fila-b2b-abordagem";
 import {
   carregarKnobsDaFila,
+  lerAgenteDaCampanha,
   lerFollowUpDiasDaCampanha,
   type KnobsDaFila,
 } from "./tenant-config-fralib";
@@ -235,11 +236,15 @@ export async function enfileirarItemFilaB2B(
   );
   const priority = PRIORIDADE_POR_ORIGEM[input.origin];
 
-  // O AGENTE VEM DA ORIGEM (rewire): quem chama não escolhe o agente — o
-  // webhook e a ingestão só repassavam o agente da campanha/source, e foi
-  // assim que os 240 itens hunter nasceram como SDR. Origem sem agente não
-  // entra na fila (fail-closed); agente divergente é corrigido com aviso.
-  const agentId = agentePorOrigem(input.origin);
+  // O AGENTE VEM DA CAMPANHA (conserto multi-tenant): o SDR é o do próprio
+  // tenant (`config.agent_id` da campanha do item); sem agente na campanha,
+  // cai para o mapa fixo por origem. O agentId do chamador continua sem
+  // mandar — a origem e a campanha decidem (foi assim que os 240 hunter
+  // nasceram como SDR).
+  const agenteDaCampanha = input.campaignId
+    ? await lerAgenteDaCampanha(pool, input.organizationId, input.campaignId)
+    : null;
+  const agentId = resolverAgenteDaFila(agenteDaCampanha, input.origin);
   if (agentId === null) {
     logger.warn("[fila-b2b] origem sem agente; item recusado", {
       request_id: input.requestId,
@@ -253,14 +258,14 @@ export async function enfileirarItemFilaB2B(
     return { created: false, queueItemId: null, legalBasisId: null, reason: "origem_sem_agente" };
   }
   if (input.agentId && input.agentId !== agentId) {
-    logger.warn("[fila-b2b] agentId do chamador ignorado; vale o da origem", {
+    logger.warn("[fila-b2b] agentId do chamador ignorado; vale o resolvido", {
       request_id: input.requestId,
       tenant_id: input.tenantId,
       organization_id: input.organizationId,
       origin: input.origin,
       etapa: "ingestao",
       agente_informado: input.agentId,
-      agente_da_origem: agentId,
+      agente_resolvido: agentId,
     });
   }
 
@@ -1223,11 +1228,15 @@ export async function processarItemFilaB2BNoTick(
 
       await validarEnvioItemFilaB2B(admin, item);
 
-      // O AGENTE VEM DA ORIGEM (rewire): a origem decide quem escreve, na
-      // hora do envio — não o agent_id gravado no item (os 240 hunter
-      // carregam o SDR até a correção de dados do deploy). Sem agente, o item
-      // falha em vez de sair com o agente errado.
-      const agentId = agentePorOrigem(item.origin);
+      // O AGENTE VEM DA CAMPANHA (conserto multi-tenant): o SDR é o do
+      // próprio tenant (`config.agent_id` da campanha do item); sem agente
+      // na campanha, cai para o mapa fixo por origem. O agent_id gravado no
+      // item NÃO decide — os itens antigos carregam o 22222222 e se curam
+      // sozinhos na próxima tentativa, sem conserto de dados.
+      const agenteDaCampanha = item.campaign_id
+        ? await lerAgenteDaCampanha(pool, organizationId, item.campaign_id)
+        : null;
+      const agentId = resolverAgenteDaFila(agenteDaCampanha, item.origin);
       if (agentId === null) {
         await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
           erro: "origem_sem_agente",
@@ -1279,6 +1288,23 @@ export async function processarItemFilaB2BNoTick(
         requestId,
       });
       if (!abordagem.ok) {
+        // SEM AGENTE PUBLICADO NA ORG: defeito de configuração, não
+        // transitório — voltar para pending a cada 15 min nunca conserta
+        // (foi assim que o 82 tentou 14 vezes sem erro gravado). O item
+        // FALHA visível (status + evento com o motivo + log de erro) e pode
+        // ser reenfileirado depois que a org ganhar um agente publicado.
+        if (abordagem.reason === "sem_agente_publicado") {
+          await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
+            erro: "sem_agente_publicado",
+          });
+          logger.error("[fila-b2b] agente sem versão publicada na org; item marcado failed", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            campanha_id: item.campaign_id,
+            agente_id: agentId,
+          });
+          return { processed: true, queueItemId: item.id, status: "failed", reason: "sem_agente_publicado" };
+        }
         const adiado = calcularProximoEnvioNaJanela(agora, 900, janela);
         await pool.query(
           `UPDATE public.prospecting_queue_items

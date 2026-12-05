@@ -552,3 +552,28 @@ export async function lerFollowUpDiasDaCampanha(
     return 2;
   }
 }
+
+/**
+ * Agente da campanha (SDR do tenant, `config.agent_id`) — ou null.
+ * Fail-open como `lerFollowUpDiasDaCampanha`: sem campanha, sem agente
+ * configurado ou com a leitura indisponível, devolve null e quem chama
+ * cai para o mapa fixo por origem. Nunca lança.
+ */
+export async function lerAgenteDaCampanha(
+  pool: PoolQuery,
+  organizationId: string,
+  campaignId: string | null,
+): Promise<string | null> {
+  if (!campaignId) return null;
+  try {
+    const { rows } = await pool.query<{ agent_id: string | null }>(
+      `SELECT config->>'agent_id' AS agent_id
+         FROM public.prospecting_campaigns
+        WHERE organization_id = $1 AND id = $2`,
+      [organizationId, campaignId],
+    );
+    return rows?.[0]?.agent_id?.trim() || null;
+  } catch {
+    return null;
+  }
+}
