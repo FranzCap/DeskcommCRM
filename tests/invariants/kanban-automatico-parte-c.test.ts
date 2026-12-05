@@ -85,10 +85,23 @@ insert into public.crm_leads (id, organization_id, pipeline_id, stage_id, title)
  * Roda as fixtures + o texto da migration (+ `extra`, quando o caso pede uma
  * segunda passada) + as sondas, tudo numa transação desfeita; devolve uma
  * linha por SELECT, na ordem.
+ *
+ * psql -tA devolve as etiquetas de comando junto com os resultados (BEGIN,
+ * INSERT 0 1, UPDATE 1, ROLLBACK): os resultados dos SELECTs são as últimas
+ * N linhas antes do ROLLBACK — onde N é a quantidade de SELECTs da sonda.
+ * Ler as primeiras linhas pega o BEGIN, não um resultado.
  */
 function sonda(selects: string, extra = ""): string[] {
   const saida = sql(`begin;\n${FIXTURES}\n${MIGRACAO}\n${extra}\n${selects}\nrollback;`);
-  return saida.split("\n").filter((l) => l !== "");
+  const linhas = saida.split("\n").filter((l) => l !== "");
+  const quantos = selects
+    .split("\n")
+    .filter((l) => l.trim().toLowerCase().startsWith("select")).length;
+  const ultima = linhas[linhas.length - 1];
+  if (ultima !== "ROLLBACK" || quantos === 0 || linhas.length < quantos + 1) {
+    throw new Error(`saída inesperada do psql: ${saida}`);
+  }
+  return linhas.slice(-quantos - 1, -1);
 }
 
 describe("migration 9524 — kanban automático, parte C", () => {
