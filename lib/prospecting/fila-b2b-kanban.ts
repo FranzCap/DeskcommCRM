@@ -6,7 +6,7 @@
  * 1. `marcarAbordadoNoKanban` (item 2): o envio com sucesso grava
  *    `lead_state = contacted` (determinístico, sem modelo) e o espelho leva
  *    o card para Abordado D0. O webhook já cria o lead em Lead Capturado
- *    (migration 9524), então o quadro mostra "na fila" → "abordado" no envio.
+ *    (migration 9525), então o quadro mostra "na fila" → "abordado" no envio.
  * 2. `registrarFollowUpEnviadoNoCard` (item 3): o follow-up enviado deixa
  *    uma linha na timeline do card (`followup_sent`).
  *

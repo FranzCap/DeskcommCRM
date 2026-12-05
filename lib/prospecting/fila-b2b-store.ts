@@ -1386,7 +1386,7 @@ export async function processarItemFilaB2BNoTick(
 
       // KANBAN AUTOMÁTICO, PARTE C (item 2): o envio com sucesso marca
       // `contacted` no harness e o espelho leva o card para Abordado D0. O
-      // lead já nasceu em Lead Capturado (migration 9524), então o quadro
+      // lead já nasceu em Lead Capturado (migration 9525), então o quadro
       // mostra "na fila" → "abordado" no envio. Só chega aqui quem enviou de
       // verdade: o ramo `msg.status === "failed"` retornou antes, e o `catch`
       // que marca `failed` está fora. Best-effort e aguardado: a função nunca

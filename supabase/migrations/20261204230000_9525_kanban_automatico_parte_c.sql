@@ -1,6 +1,6 @@
 -- manifest: kanban automático, parte C (plano 03/dez): (1) a fonte webhook do FraLib Engine passa a criar o lead em Lead Capturado (hint `new`) em vez de Abordado D0; (2) a etapa `chamar-humano` nasce nos funis SDR existentes, para o handoff mover o card
 -- =============================================================================
--- Migration 9524: Kanban automático, parte C — nascimento em Lead Capturado + etapa chamar-humano
+-- Migration 9525: Kanban automático, parte C — nascimento em Lead Capturado + etapa chamar-humano
 -- =============================================================================
 --
 -- (1) NASCIMENTO EM LEAD CAPTURADO. O webhook genérico de captação

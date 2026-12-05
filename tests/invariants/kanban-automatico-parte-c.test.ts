@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { sql } from "./gov-helpers";
 
 /**
- * KANBAN AUTOMÁTICO, PARTE C — A MIGRATION 9524 FAZ O QUE DIZ (e só isso).
+ * KANBAN AUTOMÁTICO, PARTE C — A MIGRATION 9525 FAZ O QUE DIZ (e só isso).
  *
  * Contra o banco real com o `baseline.sql` aplicado. Cada sonda roda num
  * `begin … rollback` com as próprias fixtures, então nenhuma depende de outra
@@ -29,7 +29,7 @@ import { sql } from "./gov-helpers";
  */
 
 const MIGRACAO = readFileSync(
-  join(process.cwd(), "supabase/migrations/20261204230000_9524_kanban_automatico_parte_c.sql"),
+  join(process.cwd(), "supabase/migrations/20261204230000_9525_kanban_automatico_parte_c.sql"),
   "utf8",
 );
 
@@ -104,7 +104,7 @@ function sonda(selects: string, extra = ""): string[] {
   return linhas.slice(-quantos - 1, -1);
 }
 
-describe("migration 9524 — kanban automático, parte C", () => {
+describe("migration 9525 — kanban automático, parte C", () => {
   it("a fonte passa a nascer em Lead Capturado (hint `new` do próprio funil)", () => {
     const [novo] = sonda(
       `select default_stage_id = '${S_NEW}' from public.webhook_sources where id = '${FONTE}';`,
