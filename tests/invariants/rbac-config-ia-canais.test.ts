@@ -2,6 +2,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   GOV_ADMIN,
+  GOV_CONTACT_1,
+  GOV_CONTACT_2,
+  GOV_CONV_UNASSIGNED,
   GOV_MANAGER,
   GOV_ORG,
   GOV_SESSION,
@@ -28,6 +31,7 @@ import {
 
 const AGENTE_CONFIG = "eeeeeeee-1111-4000-8000-000000000001";
 const CRED_CONFIG = "eeeeeeee-2222-4000-8000-000000000001";
+const INDICADO_MESSAGE = "eeeeeeee-3333-4000-8000-000000000001";
 
 function seedConfig(): void {
   sql(`
@@ -39,6 +43,17 @@ function seedConfig(): void {
       values ('${CRED_CONFIG}', '${GOV_ORG}', 'anthropic', 'Chave principal',
               '\\x01'::bytea, '\\x02'::bytea, '\\x03'::bytea, '9999')
       on conflict do nothing;
+    -- Idem aqui: messages tem o UNIQUE DEFERRABLE
+    -- messages_org_external_id_unique; ON CONFLICT sem árbitro falha.
+    insert into public.messages (id, organization_id, conversation_id, channel_session_id, contact_id, type, direction, body)
+      select '${INDICADO_MESSAGE}', '${GOV_ORG}', '${GOV_CONV_UNASSIGNED}', '${GOV_SESSION}', '${GOV_CONTACT_1}', 'text', 'inbound', 'Gov invariant probe'
+      where not exists (select 1 from public.messages where id = '${INDICADO_MESSAGE}');
+    -- ON CONFLICT não aceita o UNIQUE DEFERRABLE da 9526 como árbitro
+    -- (uq_contatos_indicados_mensagem é DEFERRABLE INITIALLY DEFERRED) —
+    -- a guarda é WHERE NOT EXISTS, como o seed de rls-isolation.
+    insert into public.contatos_indicados (organization_id, contato_id, indicado_por_contato_id, conversa_origem_id, mensagem_origem_id, telefone_passado, nome_passado)
+      select '${GOV_ORG}', '${GOV_CONTACT_2}', '${GOV_CONTACT_1}', '${GOV_CONV_UNASSIGNED}', '${INDICADO_MESSAGE}', '+5500000000001', 'Gov Indicado'
+      where not exists (select 1 from public.contatos_indicados where organization_id = '${GOV_ORG}' and mensagem_origem_id = '${INDICADO_MESSAGE}');
   `);
 }
 
@@ -167,6 +182,37 @@ describe("0150 — o segredo cifrado some da superfície do browser", () => {
   });
 });
 
+describe("9526 — a indicação de contato: escrita exige agent+", () => {
+  // A trilha de auditoria da indicação (quem passou o contato de quem, em
+  // qual conversa) é escrita pelo servidor, mas a policy `ALL` só-tenancy
+  // deixava o `viewer` reescrevê-la falando direto com o PostgREST — o mesmo
+  // furo da 0150. A escrita agora exige `agent`+ (o molde da 9515 para as
+  // tabelas da fila); a leitura continua por organização, sem gate de papel.
+  it("viewer NÃO altera o status da indicação", () => {
+    expect(
+      writeCountAs(
+        GOV_VIEWER,
+        `update public.contatos_indicados set status = 'recusado' where organization_id = '${GOV_ORG}'`,
+      ),
+    ).toBe(0);
+  });
+
+  it("CONTROLE POSITIVO: manager altera o status da indicação", () => {
+    expect(
+      writeCountAs(
+        GOV_MANAGER,
+        `update public.contatos_indicados set status = 'concluido' where organization_id = '${GOV_ORG}'`,
+      ),
+    ).toBe(1);
+  });
+
+  it("CONTROLE POSITIVO: viewer continua LENDO a indicação (senão a tela quebra)", () => {
+    expect(
+      countAs(GOV_VIEWER, `select count(*) from public.contatos_indicados where organization_id = '${GOV_ORG}';`),
+    ).toBe(1);
+  });
+});
+
 /**
  * Gate anti-regressão. Nasce VERDE sobre a dívida que existe hoje e vermelho no
  * próximo caso — que é o único jeito de ele viajar junto com a correção em vez
@@ -215,6 +261,9 @@ describe("0150 — a dívida de RBAC não cresce", () => {
       // A trilha e as versões de follow-up saíram da dívida na 0490 (#1915): o
       // par de casos está em followup-trilha-e-versoes-rls-por-operacao.test.ts.
       "followup_enrollment_events", "followup_flow_versions",
+      // A trilha da indicação saiu da dívida na 9526 (#32): a escrita exige
+      // `agent`+ e o par de casos está no describe "9526" deste arquivo.
+      "contatos_indicados",
     ];
     const semRole = sql(`
       select coalesce(string_agg(distinct tablename, ','), '') from pg_policies
