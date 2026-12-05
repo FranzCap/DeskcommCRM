@@ -27,6 +27,28 @@ export type Provider = (typeof PROVIDERS)[number];
 
 const UUID = z.string().uuid();
 
+/**
+ * UUID NO FORMATO QUE O POSTGRES ACEITA — e não só no RFC 4122 estrito.
+ *
+ * O Zod 4 apertou `z.string().uuid()`: exige versão no 3º grupo ([1-8]) e
+ * variante no 4º ([89ab]). O Postgres aceita qualquer hexadecimal 8-4-4-4-12
+ * como `uuid`, e o seed grava o funil "Prospeccao SDR & Demonstracao" como
+ * `56490001-0000-0000-0000-000000000001` (grupos 0000/0000: versão 0, variante 0).
+ * Com o `uuid()` estrito o formulário do agente nunca consegue salvar: o botão
+ * "Salvar rascunho" fica desabilitado sem nenhuma mensagem de erro, porque
+ * `pipeline_ids` não tem render de erro no `AgentForm`.
+ *
+ * Mesmo precedente de `uuidPostgresSchema` em `lib/prospecting/schema.ts`
+ * (commit c97d1462c, 02/dez/2026 — o mesmo defeito quebrou a fila B2B): cópia
+ * local em vez de import, porque este schema é compartilhado com o browser e
+ * aquele módulo puxa dependências de runtime. Escopo mínimo de propósito: só
+ * `pipeline_ids` usa este validador. Os demais UUIDs do schema mantêm o
+ * `uuid()` estrito — um valor fora do formato continua sendo recusado ali.
+ */
+const UUID_POSTGRES = z
+  .string()
+  .regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/);
+
 const triggerConfigSchema = z
   .object({
     events: z.array(z.enum(["message"])).default(["message"]),
@@ -316,7 +338,7 @@ const versionShapeSchema = z
      * pode fazer isso, então a validação de que o funil existe (e é desta
      * organização) mora no servidor, junto do resto.
      */
-    pipeline_ids: z.array(z.string().uuid()).default([]),
+    pipeline_ids: z.array(UUID_POSTGRES).default([]),
     /**
      * Materiais que este agente consulta (0181). Vazio = NENHUM.
      *
