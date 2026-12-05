@@ -64,11 +64,16 @@ export function anexarFollowUpAosNegocios(
  * régua do tick, que agenda o follow-up na janela de envio). ISO inválido
  * volta como veio, nunca como data inventada: o selo mostra o texto, e o
  * dado torto fica visível para quem depura em vez de virar "01/01".
+ *
+ * A etiqueta BCP-47 (`tag`) vem por parâmetro — quem chama lê
+ * `useTagDeIdioma()` — para a data seguir quem está lendo, como o `t`:
+ * fixar "pt-BR" aqui reprova o guarda de i18n (a data nasceria em
+ * português para todo mundo, inclusive quem lê espanhol).
  */
-export function formatarDataDoFollowUp(nextSendAt: string): string {
+export function formatarDataDoFollowUp(nextSendAt: string, tag: string): string {
   const instante = new Date(nextSendAt);
   if (Number.isNaN(instante.getTime())) return nextSendAt;
-  return new Intl.DateTimeFormat("pt-BR", {
+  return new Intl.DateTimeFormat(tag, {
     timeZone: "America/Sao_Paulo",
     day: "2-digit",
     month: "2-digit",

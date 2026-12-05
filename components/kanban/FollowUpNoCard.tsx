@@ -1,5 +1,6 @@
 "use client";
 
+import { useTagDeIdioma } from "@/hooks/i18n/useLocaleDeData";
 import { useT } from "@/hooks/i18n/useT";
 import { formatarDataDoFollowUp, type FollowUpPendente } from "@/lib/kanban/followup-no-quadro";
 import { ClockCountdown } from "@/lib/ui/icons";
@@ -24,9 +25,10 @@ import { cn } from "@/lib/utils";
  */
 export function FollowUpNoCard({ followup }: { followup?: FollowUpPendente }) {
   const t = useT();
+  const tag = useTagDeIdioma();
   if (!followup) return null;
 
-  const data = formatarDataDoFollowUp(followup.next_send_at);
+  const data = formatarDataDoFollowUp(followup.next_send_at, tag);
   const descricao = `${t("Follow-up agendado para")} ${data}`;
 
   return (

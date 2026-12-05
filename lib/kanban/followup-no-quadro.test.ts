@@ -98,15 +98,23 @@ describe("anexarFollowUpAosNegocios — o selo de follow-up no quadro (parte C, 
 describe("formatarDataDoFollowUp", () => {
   it("dia/mês no fuso de São Paulo", () => {
     // 09/dez 10h em SP = 13h UTC.
-    expect(formatarDataDoFollowUp("2026-12-09T13:00:00Z")).toBe("09/12");
+    expect(formatarDataDoFollowUp("2026-12-09T13:00:00Z", "pt-BR")).toBe("09/12");
   });
 
   it("madrugada em UTC ainda é o dia anterior em SP", () => {
     // 09/dez 01h UTC = 08/dez 22h em SP.
-    expect(formatarDataDoFollowUp("2026-12-09T01:00:00Z")).toBe("08/12");
+    expect(formatarDataDoFollowUp("2026-12-09T01:00:00Z", "pt-BR")).toBe("08/12");
   });
 
   it("ISO inválido volta como veio, sem inventar data", () => {
-    expect(formatarDataDoFollowUp("quando-der")).toBe("quando-der");
+    expect(formatarDataDoFollowUp("quando-der", "pt-BR")).toBe("quando-der");
+  });
+
+  it("a data segue a etiqueta que recebe — espanhol não vira português", () => {
+    // O espanhol não zera o dia ("9/12") e o português zera ("09/12"):
+    // a diferença prova que a etiqueta atravessa a função e a saída segue
+    // a convenção do idioma de quem lê (o guarda de i18n prova que nada
+    // mais fixa "pt-BR" fora da camada).
+    expect(formatarDataDoFollowUp("2026-12-09T13:00:00Z", "es")).toBe("9/12");
   });
 });
