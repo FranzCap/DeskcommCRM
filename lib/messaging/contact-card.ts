@@ -15,13 +15,38 @@ export interface SharedContact {
 }
 
 const VCARD_FN = /^FN:(.+)$/m;
-const VCARD_TEL = /^(?:[\w-]+\.)?TEL[^:]*:(.+)$/mi;
+/** Uma linha TEL do vCard, com os parâmetros (`TYPE=CELL`, `waid=…`) e o valor. */
+const VCARD_TEL_LINHA = /^(?:[\w-]+\.)?TEL([^:]*):(.+)$/gim;
+
+/**
+ * O telefone do vCard quando há mais de um: prefere celular brasileiro
+ * (`+55` + DDD + 9 dígitos, `TYPE=CELL` quando houver); o fixo só vale se
+ * for o único número. Um cartão com fixo primeiro e celular depois não pode
+ * virar contato do fixo — é o celular que recebe WhatsApp.
+ */
+function telefonePreferidoDoVcard(body: string): string | null {
+  const linhas: Array<{ params: string; valor: string }> = [];
+  for (const m of body.matchAll(VCARD_TEL_LINHA)) {
+    linhas.push({ params: m[1] ?? "", valor: (m[2] ?? "").trim() });
+  }
+  if (linhas.length === 0) return null;
+  const ehCelularBR = (valor: string): boolean => {
+    const digitos = phoneToWhatsappId(valor);
+    return digitos.length === 13 && digitos.startsWith("55") && digitos[4] === "9";
+  };
+  const comCell = linhas.find((l) => /TYPE=CELL/i.test(l.params) && ehCelularBR(l.valor));
+  if (comCell) return comCell.valor;
+  const celular = linhas.find((l) => ehCelularBR(l.valor));
+  if (celular) return celular.valor;
+  const primeiro = linhas[0];
+  return primeiro ? primeiro.valor : null;
+}
 
 /** Extrai nome e telefone de um vCard em texto (mensagem inbound). */
 export function parseVcard(body: string | null | undefined): SharedContact | null {
   if (!body?.includes("BEGIN:VCARD")) return null;
   const name = body.match(VCARD_FN)?.[1]?.trim() ?? null;
-  const telRaw = body.match(VCARD_TEL)?.[1]?.trim() ?? null;
+  const telRaw = telefonePreferidoDoVcard(body);
   if (!name && !telRaw) return null;
   const phone = telRaw ? normalizePhoneForDisplay(telRaw) : "";
   if (!name && !phone) return null;

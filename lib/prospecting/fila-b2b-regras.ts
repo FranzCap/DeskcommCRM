@@ -6,11 +6,15 @@
  * redação de PII para logs.
  */
 
-export type OrigemFilaB2B = "site_gerado" | "hunter_b2b";
+export type OrigemFilaB2B = "site_gerado" | "hunter_b2b" | "contato_indicado";
 
 export const PRIORIDADE_POR_ORIGEM: Record<OrigemFilaB2B, number> = {
   site_gerado: 10,
   hunter_b2b: 5,
+  // Indicado: mesma prioridade do site_gerado — o site do lead original já
+  // está pronto e a pessoa foi indicada por quem está na conversa, não é
+  // uma caçada fria.
+  contato_indicado: 10,
 };
 
 /**
@@ -27,6 +31,10 @@ export const PRIORIDADE_POR_ORIGEM: Record<OrigemFilaB2B, number> = {
 export const AGENTE_POR_ORIGEM: Record<OrigemFilaB2B, string> = {
   site_gerado: "22222222-2222-4222-2222-222222222222",
   hunter_b2b: "b2b00000-0000-4000-a000-000000000001",
+  // Contato passado: quem escreve é o SDR do tenant (o mesmo da campanha do
+  // lead original) — a indicação chega de uma conversa de prospecção, não de
+  // uma caçada. Sem agente na campanha, o SDR do mapa é o fallback.
+  contato_indicado: "22222222-2222-4222-2222-222222222222",
 };
 
 export function agentePorOrigem(origin: OrigemFilaB2B): string | null {
@@ -39,7 +47,9 @@ export function agentePorOrigem(origin: OrigemFilaB2B): string | null {
  *
  * `site_gerado`: o agente é o da CAMPANHA do item (`config.agent_id`) — o
  * SDR do próprio tenant, provisionado junto com a campanha. Sem agente na
- * campanha, cai para o mapa fixo (tenant 2). `hunter_b2b`: o agente da
+ * campanha, cai para o mapa fixo (tenant 2). `contato_indicado`: igual ao
+ * site — o SDR é o da campanha do lead original, resolvida pela ferramenta
+ * que enfileira o indicado. `hunter_b2b`: o agente da
  * campanha NÃO vale — as campanhas de hunter do tenant 2 carregam o SDR no
  * `config.agent_id` (258 itens hunter na 46facf0b) e o hunter é escrito pelo
  * B2B. O hunter continua no mapa fixo até existir uma fonte por org para o
@@ -50,7 +60,8 @@ export function resolverAgenteDaFila(
   agenteDaCampanha: string | null | undefined,
   origin: OrigemFilaB2B,
 ): string | null {
-  if (origin === "site_gerado" && agenteDaCampanha) return agenteDaCampanha;
+  if ((origin === "site_gerado" || origin === "contato_indicado") && agenteDaCampanha)
+    return agenteDaCampanha;
   return agentePorOrigem(origin);
 }
 
@@ -69,6 +80,9 @@ export interface ChannelKnobsJanela {
 }
 
 export function validarOrigemParaTenant(tenantId: number, origin: OrigemFilaB2B): boolean {
+  // O indicado vale para qualquer tenant: é a mesma abordagem do site pronto
+  // do lead original, só que endereçada ao decisor que passaram na conversa.
+  if (origin === "contato_indicado") return true;
   if (tenantId === 2) return true;
   return origin === "site_gerado";
 }

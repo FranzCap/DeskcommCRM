@@ -52,6 +52,8 @@ const mocks = vi.hoisted(() => ({
   followupDays: "2",
   /** `crm_leads.external_id` do lead (vínculo FraLib da ponte). */
   crmLeadExternalId: null as string | null,
+  /** `crm_leads.title` do lead (a empresa, para o brief do indicado). */
+  tituloDoLead: null as string | null,
   /** Resposta do canal na checagem da ingestão (null = "não deu para saber"). */
   whatsappTemConta: null as boolean | null,
   /** Linha de `lead_state` do contato (null = sem linha → harness em `new`). */
@@ -83,11 +85,15 @@ vi.mock("@/app/api/v1/messages/_handler", () => ({
   })),
 }));
 
-vi.mock("./fila-b2b-abordagem", () => ({
-  gerarAbordagemDaFila: vi.fn(async () =>
-    mocks.abordagemOk ? { ok: true, texto: mocks.abordagemTexto } : { ok: false, reason: mocks.abordagemReason },
-  ),
-}));
+vi.mock("./fila-b2b-abordagem", async (importOriginal) => {
+  const real = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...real,
+    gerarAbordagemDaFila: vi.fn(async () =>
+      mocks.abordagemOk ? { ok: true, texto: mocks.abordagemTexto } : { ok: false, reason: mocks.abordagemReason },
+    ),
+  };
+});
 
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: vi.fn(() => makeMockDb()),
@@ -253,7 +259,15 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
     return { rows: mocks.funisDoAgente ? [{ pipeline_ids: mocks.funisDoAgente }] : [] };
   // Vínculo FraLib da ponte: external_id do lead do CRM.
   if (s.includes("FROM public.crm_leads"))
-    return { rows: mocks.crmLeadExternalId ? [{ external_id: mocks.crmLeadExternalId }] : [] };
+    return {
+      rows:
+        mocks.crmLeadExternalId || mocks.tituloDoLead
+          ? [{ external_id: mocks.crmLeadExternalId, title: mocks.tituloDoLead }]
+          : [],
+    };
+  // Nome do contato indicado (comporIndicacaoParaBrief, no tick do indicado).
+  if (s.includes("FROM public.contacts") && s.includes("display_name"))
+    return { rows: [{ name: "João Cx", display_name: null }] };
   // Checagem da ingestão (H2O, Parte 4): telefone do contato.
   if (s.includes("FROM public.contacts") && s.includes("phone_number"))
     return { rows: [{ phone_number: "556635319833" }] };
@@ -292,6 +306,7 @@ beforeEach(() => {
   mocks.knobsRow = null;
   mocks.followupDays = "2";
   mocks.crmLeadExternalId = null;
+  mocks.tituloDoLead = null;
   mocks.whatsappTemConta = null;
   mocks.leadStateRow = null;
   mocks.funisDoAgente = ["pipe-1"];
@@ -458,6 +473,53 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
     const cancelados = chamadasCom("SET status = $3").filter((c) => c.values?.[2] === "cancelled");
     expect(cancelados.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("17. contato_indicado: o tick passa a indicação para gerarAbordagemDaFila e envia com o SDR", async () => {
+    mocks.item = itemBase({
+      origin: "contato_indicado",
+      contact_id: "contact-joao",
+      site_url: "https://app.seunegociofralib.site/sites/2/cross-experience/",
+      indicacao: {
+        indicado_por_nome: "Maria da Cross",
+        indicado_por_contact_id: "contato-remetente",
+        conversa_origem_id: "conv-origem",
+        mensagem_origem_id: "mensagem-1",
+      },
+    });
+    mocks.tituloDoLead = "Cross Experience";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const chamada = vi.mocked(gerarAbordagemDaFila).mock.calls[0]?.[1] as unknown as Record<string, unknown>;
+    expect(chamada.indicacao).toEqual({
+      indicado_por_nome: "Maria da Cross",
+      empresa: "Cross Experience",
+      nome_indicado: "João Cx",
+    });
+    // O envio sai com o SDR (sem agente na campanha, o mapa; com agente, a campanha).
+    const envio = vi.mocked(sendMessageHandler).mock.calls[0];
+    expect(envio?.[1]).toMatchObject({ actor: { type: "ai_agent", id: SDR, role: "ai_operator" } });
+  });
+
+  it("18. contato_indicado fora da janela (21h): não envia, item segue pending", async () => {
+    mocks.item = itemBase({
+      origin: "contato_indicado",
+      indicacao: {
+        indicado_por_nome: "Maria da Cross",
+        indicado_por_contact_id: "contato-remetente",
+        conversa_origem_id: "conv-origem",
+        mensagem_origem_id: "mensagem-1",
+      },
+    });
+    const foraDaJanela = new Date("2026-12-08T00:00:00Z"); // segunda 21h SP
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", foraDaJanela);
+
+    expect(res).toEqual({ processed: false, reason: "fora_da_janela_sao_paulo" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    expect(vi.mocked(gerarAbordagemDaFila)).not.toHaveBeenCalled();
   });
 });
 

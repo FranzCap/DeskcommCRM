@@ -169,6 +169,31 @@ describe("gerarAbordagemDaFila", () => {
     expect(brief).toContain('Primeira mensagem enviada: "Olá! Seu site ficou pronto."');
   });
 
+  it("17. contato_indicado: o brief traz quem indicou, a empresa e o indicado; o link continua proibido", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, {
+      ...entradaBase,
+      indicacao: {
+        indicado_por_nome: "Maria da Cross",
+        empresa: "Cross Experience",
+        nome_indicado: "João Cx",
+      },
+    });
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).toContain("Empresa: Cross Experience");
+    expect(brief).toContain(
+      "Origem: contato_indicado — Maria da Cross da Cross Experience passou o contato de João Cx e disse que é ele quem decide.",
+    );
+    expect(brief).toContain("Origem: site_gerado — o site desta empresa já está pronto e publicado.");
+    expect(brief).toContain("Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM)");
+    expect(brief).toContain("apresentando-se como quem foi indicado por essa pessoa");
+    // O texto gerado não contém o link do site (validarTextoDaAbordagem).
+    expect(validarTextoDaAbordagem(`Olá, João! Veja ${entradaBase.siteUrl} que ficou pronto`, entradaBase.siteUrl)).not.toContain(
+      "app.seunegociofralib.site",
+    );
+  });
+
   it("modelo fora do ar: sem texto, nunca fallback fixo", async () => {
     mocks.modelThrows = new Error("503 do provedor");
     const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
