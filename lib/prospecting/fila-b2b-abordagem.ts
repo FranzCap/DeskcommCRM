@@ -59,6 +59,12 @@ export interface DadosDoLeadParaAbordagem {
   estado: string | null;
 }
 
+export interface IndicacaoParaBrief {
+  indicado_por_nome: string;
+  empresa: string;
+  nome_indicado: string;
+}
+
 export interface GerarAbordagemInput {
   organizationId: string;
   agentId: string;
@@ -70,6 +76,8 @@ export interface GerarAbordagemInput {
   primeiraMensagem?: string | null;
   /** Dias entre a abordagem e este follow-up (knob da campanha, default 2). */
   diasDesdeAbordagem?: number;
+  /** Indicação (origem contato_indicado): quem passou, de qual empresa, quem foi indicado. */
+  indicacao?: IndicacaoParaBrief;
   requestId: string;
 }
 
@@ -128,16 +136,79 @@ export async function lerDadosDoLeadParaAbordagem(
   }
 }
 
+/**
+ * Compõe a indicação para o brief a partir do jsonb gravado no item
+ * (`indicacao`: quem passou, em qual conversa e mensagem) + o título do lead
+ * (a empresa) + o nome do contato indicado.
+ *
+ * O `GerarAbordagemInput.indicacao` carrega a forma COMPOSTA — o tick não
+ * passa o jsonb cru porque o brief precisa da empresa (título do lead) e do
+ * nome do indicado (contato do item), que não estão no jsonb. Sem qualquer
+ * um dos três, devolve null e o brief segue pelo ramo normal (o site, quando
+ * houver) — o item continua enviável, só sem o contexto da indicação.
+ */
+export async function comporIndicacaoParaBrief(
+  pool: pg.Pool,
+  organizationId: string,
+  item: { lead_id: string; contact_id: string | null; indicacao: unknown },
+): Promise<IndicacaoParaBrief | null> {
+  const bruta = (item.indicacao ?? {}) as Record<string, unknown>;
+  const indicadoPorNome =
+    typeof bruta.indicado_por_nome === "string" ? bruta.indicado_por_nome.trim() : "";
+  if (!indicadoPorNome) return null;
+  try {
+    const [lead, contato] = await Promise.all([
+      pool.query<{ title: string | null }>(
+        `SELECT title FROM public.crm_leads
+          WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+        [organizationId, item.lead_id],
+      ),
+      item.contact_id
+        ? pool.query<{ name: string | null; display_name: string | null }>(
+            `SELECT name, display_name FROM public.contacts
+              WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+            [organizationId, item.contact_id],
+          )
+        : Promise.resolve({ rows: [] }),
+    ]);
+    const empresa = lead.rows[0]?.title?.trim() || "";
+    const nomeIndicado = nomeDoContato(contato.rows[0]) ?? "";
+    if (!empresa || !nomeIndicado) return null;
+    return { indicado_por_nome: indicadoPorNome, empresa, nome_indicado: nomeIndicado };
+  } catch (err) {
+    logger.warn("[fila-b2b] indicacao sem contexto para o brief; segue sem ela", {
+      organization_id: organizationId,
+      lead_id: item.lead_id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
 function montarBriefDaAbordagem(
   input: GerarAbordagemInput,
   dados: DadosDoLeadParaAbordagem,
 ): string {
+  // No item indicado, o contato do item é o INDICADO — o nome dele não é o
+  // nome da empresa. A empresa vem da indicação, composta pelo tick.
+  const nomeEmpresa = input.indicacao?.empresa ?? dados.nomeEmpresa;
   const linhas = [
     "[BRIEF DA ABORDAGEM]",
-    `Empresa: ${dados.nomeEmpresa ?? "(nome não registrado)"}`,
+    `Empresa: ${nomeEmpresa ?? "(nome não registrado)"}`,
   ];
   if (dados.cidade) linhas.push(`Cidade: ${dados.cidade}${dados.estado ? `/${dados.estado}` : ""}`);
-  if (input.finalidade === "followup") {
+  if (input.indicacao) {
+    linhas.push(
+      `Origem: contato_indicado — ${input.indicacao.indicado_por_nome} da ${input.indicacao.empresa} passou o contato de ${input.indicacao.nome_indicado} e disse que é ele quem decide.`,
+    );
+    if (input.siteUrl) {
+      linhas.push("Origem: site_gerado — o site desta empresa já está pronto e publicado.");
+      linhas.push(`Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM): ${input.siteUrl}`);
+    }
+    linhas.push(
+      "Escreva a primeira mensagem seguindo o Estado 0 do seu roteiro, apresentando-se como quem foi indicado por essa pessoa.",
+    );
+  } else if (input.finalidade === "followup") {
     const dias =
       Number.isInteger(input.diasDesdeAbordagem) && (input.diasDesdeAbordagem ?? 0) >= 1
         ? input.diasDesdeAbordagem

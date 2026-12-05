@@ -93094,13 +93094,17 @@ UPDATE public.webhook_sources ws
 -- ---------------------------------------------------------------------------
 -- `drop` antes do `add` porque `add constraint` não é idempotente, e num clone
 -- que já tem a constraint a versão vigente é esta.
+-- Este é o BLOCO ÚNICO dos dois CHECKs de origin (uma constraint, um bloco):
+-- a 9526 ampliou o vocabulário com 'contato_indicado' AQUI, em vez de recriar
+-- as constraints num segundo bloco — recriar quebra o re-apply do update.sh
+-- num banco com dados da origem nova (ver baseline-constraint-reconstruida).
 alter table public.prospecting_legal_bases drop constraint if exists prospecting_legal_bases_origin_check;
 alter table public.prospecting_legal_bases add constraint prospecting_legal_bases_origin_check
-  check (origin in ('site_gerado', 'hunter_b2b'));
+  check (origin in ('site_gerado', 'hunter_b2b', 'contato_indicado'));
 
 alter table public.prospecting_queue_items drop constraint if exists prospecting_queue_items_origin_check;
 alter table public.prospecting_queue_items add constraint prospecting_queue_items_origin_check
-  check (origin in ('site_gerado', 'hunter_b2b'));
+  check (origin in ('site_gerado', 'hunter_b2b', 'contato_indicado'));
 
 -- ---------------------------------------------------------------------------
 -- 9518: Rewire do disparo da Fila B2B (finalidade + agente hunter corrigido)
@@ -93381,3 +93385,61 @@ SELECT p.organization_id, p.id, 'Chamar humano', 'chamar-humano',
    AND NOT EXISTS (SELECT 1 FROM public.crm_stages s
                     WHERE s.pipeline_id = p.id
                       AND s.slug IN ('chamar-humano', 'chamar_humano'));
+
+-- 9526: Contato passado vira abordagem ao decisor (contato_indicado)
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9526.
+--
+-- (1) Origem nova 'contato_indicado': nos CHECKs de origin, o vocabulário já
+-- está no BLOCO ÚNICO da 9517 — este bloco NÃO os recria (uma constraint, um
+-- bloco; ver baseline-constraint-reconstruida). No CHECK de tenant fora do 2
+-- (só 'site_gerado' valia; o indicado vale para qualquer tenant), o drop+add
+-- abaixo é o único `add constraint` dessa constraint no arquivo: o corpo a
+-- define inline no CREATE TABLE, e o drop+add é a forma canônica do apêndice.
+-- (2) Coluna indicacao jsonb no item (contexto da indicação, lido pelo tick).
+-- (3) Tabela public.contatos_indicados (trilha de auditoria da indicação),
+-- com RLS por organization_id no padrão das tabelas da fila.
+
+-- `drop` antes do `add` porque `add constraint` não é idempotente, e num clone
+-- que já tem a constraint a versão vigente é esta.
+alter table public.prospecting_queue_items drop constraint if exists prospecting_queue_items_non_t2_only_site;
+alter table public.prospecting_queue_items add constraint prospecting_queue_items_non_t2_only_site
+  check (tenant_id = 2 or origin in ('site_gerado', 'contato_indicado'));
+
+ALTER TABLE public.prospecting_queue_items
+  ADD COLUMN IF NOT EXISTS indicacao jsonb NULL;
+
+CREATE TABLE IF NOT EXISTS public.contatos_indicados (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  contato_id uuid NOT NULL REFERENCES public.contacts(id),
+  indicado_por_contato_id uuid NOT NULL REFERENCES public.contacts(id),
+  conversa_origem_id uuid NOT NULL REFERENCES public.conversations(id),
+  mensagem_origem_id uuid NOT NULL REFERENCES public.messages(id),
+  telefone_passado text NOT NULL,
+  nome_passado text NULL,
+  status text NOT NULL DEFAULT 'pendente'
+    CHECK (status IN ('pendente', 'em_andamento', 'concluido', 'recusado')),
+  motivo_recusa text NULL,
+  queue_item_id uuid NULL REFERENCES public.prospecting_queue_items(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  acted_at timestamptz NULL,
+  CONSTRAINT contatos_indicados_org_mensagem_key UNIQUE (organization_id, mensagem_origem_id)
+);
+
+ALTER TABLE public.contatos_indicados ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'contatos_indicados' AND policyname = 'tenant_isolation_contatos_indicados_all'
+  ) THEN
+    CREATE POLICY tenant_isolation_contatos_indicados_all ON public.contatos_indicados
+      USING (organization_id IN (SELECT fn_user_org_ids()))
+      WITH CHECK (organization_id IN (SELECT fn_user_org_ids()));
+  END IF;
+END $$;
+
+REVOKE ALL ON public.contatos_indicados FROM anon, public;
+GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, service_role;
