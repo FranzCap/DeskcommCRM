@@ -78,11 +78,23 @@ rm -f "$MERGE_PY"
 
 echo "── 4. O config real, quando há docker"
 if command -v docker >/dev/null 2>&1; then
-  RENDERED="$(docker compose -f "$BASE" -f "$OVERLAY" config 2>/dev/null || true)"
+  # O base declara `env_file: .env` em app/worker/scheduler: sem um .env no
+  # diretório do projeto o `config` morre em "env file ... not found" e o
+  # renderizado sai vazio — foi o vermelho do CI (o checkout não tem .env).
+  # Copia os dois arquivos para um diretório temporário com um .env vazio,
+  # como os outros testes que rodam `docker compose config` de verdade.
+  CFG="$(mktemp -d)"
+  cp "$BASE" "$OVERLAY" "$CFG/"
+  : > "$CFG/.env"
+  RENDERED="$(cd "$CFG" && docker compose -f docker-compose.prod.yml -f docker-compose.fralib-rede.yml config 2>/dev/null)"; RC=$?
+  rm -rf "$CFG"
+  check "docker compose config sai 0 (base + overlay)" test "$RC" -eq 0
   check "docker compose config renderiza app nas duas redes" \
     bash -c "printf %s \"\$1\" | python3 -c \"import sys,yaml; d=yaml.safe_load(sys.stdin); n=d['services']['app']['networks']; assert set(n)=={'internal','fralib_default'}, n\"" _ "$RENDERED"
   check "docker compose config renderiza worker nas duas redes" \
     bash -c "printf %s \"\$1\" | python3 -c \"import sys,yaml; d=yaml.safe_load(sys.stdin); n=d['services']['worker']['networks']; assert set(n)=={'internal','fralib_default'}, n\"" _ "$RENDERED"
+  check "docker compose config deixa o scheduler só na internal" \
+    bash -c "printf %s \"\$1\" | python3 -c \"import sys,yaml; d=yaml.safe_load(sys.stdin); n=d['services']['scheduler']['networks']; assert set(n)=={'internal'}, n\"" _ "$RENDERED"
 else
   echo "  (sem docker nesta máquina — o config real é o pré-voo do deploy)"
 fi
