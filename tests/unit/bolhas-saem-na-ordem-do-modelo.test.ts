@@ -59,7 +59,17 @@ function bancoDaFronteira(atrasosMs: number[]): Queryable {
 }
 
 function poolFalso(): pg.Pool {
-  const client = { query: vi.fn(async () => ({ rows: [] })), release: vi.fn() };
+  const client = {
+    query: vi.fn(async (sql: string) => {
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+      // o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (String(sql).toLowerCase().includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
+      return { rows: [] };
+    }),
+    release: vi.fn(),
+  };
   return {
     connect: vi.fn(async () => client),
     query: vi.fn().mockResolvedValue({ rows: [{ id: 'trace-1' }] }),

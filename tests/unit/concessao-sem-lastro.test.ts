@@ -700,7 +700,17 @@ describe("o gate na cadeia", () => {
 
 /** O campo atravessa `RunBeforeSendArgs` → `GateContext` → gate. Pool falso, runner real. */
 function chamaCadeiaReal(lastroComercial?: LastroComercial): ReturnType<typeof runBeforeSend> {
-  const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+  const client = {
+    query: vi.fn(async (sql: string) => {
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+      // o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (String(sql).toLowerCase().includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
+      return { rows: [] };
+    }),
+    release: vi.fn(),
+  };
   const pool = {
     connect: vi.fn().mockResolvedValue(client),
     query: vi.fn().mockResolvedValue({ rows: [{ id: "trace-1" }] }),

@@ -1895,6 +1895,29 @@ async function sendFixedOutbound(
     return { kind: "skipped" };
   }
 
+  if (chain.status === 'adiado') {
+    // Envio ADIADO pelo before-send (lock ocupado ou resíduo de throttle):
+    // mesmo contrato do `outside_window` acima — re-agenda a reentrada para a
+    // hora e devolve `deferred`, sem gastar o passo nem cancelar a inscrição.
+    await rescheduleReentry(pool, {
+      tenantId,
+      leadId,
+      jobId: job.id,
+      at: chain.nextAllowedAt,
+      payload: job.payload,
+    });
+    runLog.info('envio fixo re-agendado — envio adiado pelo before-send', {
+      motivo: chain.motivo,
+      next_run_at: chain.nextAllowedAt.toISOString(),
+    });
+    return {
+      kind: "deferred",
+      until: chain.nextAllowedAt,
+      reason: chain.motivo,
+      janelaRegulatoria: await janelaRegulatoriaDoCanal(pool, tenantId, target.channelSessionId),
+    };
+  }
+
   const outcome = chain.outcome;
   switch (outcome.kind) {
     case 'sent':

@@ -1,8 +1,10 @@
+import type pg from "pg";
 import { describe, expect, it } from "vitest";
 
 import {
   buscarLeadPorIdFralib,
   enfileirarAvisoErroGeracao,
+  enfileirarAvisoTurnoSemResposta,
   parseEventoFalhaGeracao,
   type EventoFalhaGeracao,
 } from "./outbox";
@@ -199,5 +201,94 @@ describe("o aviso nunca promete o que não aconteceu", () => {
     if (!parsed.ok) return;
     expect(parsed.evento).not.toHaveProperty("creditoConsumido");
     expect(JSON.stringify(parsed.evento)).not.toMatch(/credito_consumido|estorno|reembolso/);
+  });
+});
+
+/** Pool falso: responde por texto de query; o insert grava o que recebeu. */
+function poolFalsoTurnoMudo(respostas: {
+  existente?: { id: string } | null;
+  noCooldown?: { id: string } | null;
+  telefone?: string | null;
+  nomeLead?: string | null;
+  tenantId?: number | null;
+}) {
+  const inserts: Array<{ sql: string; params: unknown[] }> = [];
+  const pool = {
+    query: async (sql: string, params: unknown[] = []) => {
+      const s = sql.toLowerCase();
+      if (s.includes("from suporte_proativo_outbox where organization_id = $1 and external_id")) {
+        return { rows: respostas.existente ? [respostas.existente] : [] };
+      }
+      if (s.includes("from suporte_proativo_outbox") && s.includes("erro_tipo = 'turno_sem_resposta'")) {
+        return { rows: respostas.noCooldown ? [respostas.noCooldown] : [] };
+      }
+      if (s.includes("from channel_sessions")) {
+        return { rows: respostas.telefone !== undefined ? [{ phone_number: respostas.telefone }] : [] };
+      }
+      if (s.includes("from contacts")) {
+        return { rows: respostas.nomeLead ? [{ name: respostas.nomeLead }] : [] };
+      }
+      if (s.includes("from fralib_tenant_settings")) {
+        return { rows: respostas.tenantId ? [{ tenant_id: respostas.tenantId }] : [] };
+      }
+      if (s.includes("insert into suporte_proativo_outbox")) {
+        inserts.push({ sql, params });
+        return { rows: [{ id: "outbox-turno-1" }] };
+      }
+      throw new Error(`query não prevista no fake: ${sql.slice(0, 80)}`);
+    },
+  } as unknown as pg.Pool;
+  return { pool, inserts };
+}
+
+describe("enfileirarAvisoTurnoSemResposta", () => {
+  const entrada = {
+    organizationId: "org-1",
+    jobId: "job-9063c90d",
+    leadId: "lead-1",
+    channelSessionId: "sessao-92",
+    codigo: "rollback_falhou_apos_erro_na_cadeia_before_send",
+    mensagem: "A cadeia before_send quebrou e o rollback também falhou.",
+  };
+
+  it("insere o aviso com kind turno_sem_resposta, telefone da sessão e nome do lead", async () => {
+    const { pool, inserts } = poolFalsoTurnoMudo({
+      telefone: "+554192049684",
+      nomeLead: "Splash Piscinas",
+      tenantId: 2,
+    });
+    const resultado = await enfileirarAvisoTurnoSemResposta(pool, entrada);
+    expect(resultado).toEqual({ inserido: true, duplicado: false, id: "outbox-turno-1" });
+    expect(inserts).toHaveLength(1);
+    const params = inserts[0]!.params;
+    expect(params).toContain("turno_sem_resposta_job-9063c90d");
+    expect(params).toContain("+554192049684");
+    expect(params).toContain("Splash Piscinas");
+    expect(params).toContain(2);
+    // O kind vai como literal no SQL (não como parâmetro): é o que o CHECK
+    // da migration 9526 aceita, e o que o dreno lê para escolher o brief.
+    expect(inserts[0]!.sql).toContain("kind, lead_id");
+    expect(inserts[0]!.sql).toContain("'turno_sem_resposta'");
+  });
+
+  it("o segundo aviso do mesmo job é duplicado por external_id, sem segundo insert", async () => {
+    const { pool, inserts } = poolFalsoTurnoMudo({ existente: { id: "outbox-turno-1" } });
+    const resultado = await enfileirarAvisoTurnoSemResposta(pool, entrada);
+    expect(resultado).toEqual({ inserido: false, duplicado: true, motivo: "external_id", id: "outbox-turno-1" });
+    expect(inserts).toHaveLength(0);
+  });
+
+  it("o mesmo lead com o mesmo erro dentro de 24h é duplicado por cooldown", async () => {
+    const { pool, inserts } = poolFalsoTurnoMudo({ noCooldown: { id: "outbox-antiga" } });
+    const resultado = await enfileirarAvisoTurnoSemResposta(pool, { ...entrada, jobId: "job-outro" });
+    expect(resultado).toEqual({ inserido: false, duplicado: true, motivo: "cooldown_24h", id: "outbox-antiga" });
+    expect(inserts).toHaveLength(0);
+  });
+
+  it("sessão sem telefone: sem destino, sem insert — fail-closed", async () => {
+    const { pool, inserts } = poolFalsoTurnoMudo({ telefone: null });
+    const resultado = await enfileirarAvisoTurnoSemResposta(pool, entrada);
+    expect(resultado).toEqual({ inserido: false, duplicado: false, motivo: "sem_telefone", id: null });
+    expect(inserts).toHaveLength(0);
   });
 });

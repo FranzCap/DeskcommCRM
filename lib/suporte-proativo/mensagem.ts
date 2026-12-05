@@ -35,6 +35,9 @@ export type ItemDaOutbox = {
   organization_id: string;
   tenant_id: number | null;
   external_id: string;
+  /** 'site_generation_failed' (geração de site) ou 'turno_sem_resposta'
+   * (o turno do agente ficou mudo duas vezes — o brief muda de assunto). */
+  kind: string;
   lead_id: string | null;
   lead_nome: string | null;
   telefone_tenant: string;
@@ -97,12 +100,21 @@ export function montarBriefDoAviso(
 ): { system: string; conteudo: string } {
   const nonce = randomUUID().slice(0, 8);
   const proxima = formatarProximaTentativa(item.proxima_tentativa_em, idioma);
+  // O turno sem resposta tem OUTRO assunto: não é site que deu erro, é um
+  // cliente que escreveu e ficou sem resposta — e o sistema já tentou
+  // responder de novo sozinho, sem conseguir. O esqueleto é o mesmo (5
+  // partes), só a parte 2 muda de assunto; a parte 3 é o que já foi feito
+  // (tentamos, não conseguimos) e a 4ª é o que o dono precisa fazer.
+  const eTurnoSemResposta = item.kind === "turno_sem_resposta";
   const system =
     "Você é o suporte da FraLib, falando com o dono da conta no WhatsApp. " +
     "Escreva UMA mensagem curta, em palavras simples, com estas 5 partes, nesta ordem:\n" +
     "1. Quem somos: o suporte da FraLib.\n" +
-    "2. O que detectamos: o site deu erro ao ser gerado (diga qual site, pelo nome que está nos dados).\n" +
-    "3. O que já estamos fazendo sobre isso.\n" +
+    (eTurnoSemResposta
+      ? "2. O que detectamos: um cliente escreveu no WhatsApp e ficou sem resposta (diga qual cliente, pelo nome que está nos dados).\n" +
+        "3. O que já estamos fazendo sobre isso: tentamos responder de novo automaticamente, duas vezes, e não conseguimos.\n"
+      : "2. O que detectamos: o site deu erro ao ser gerado (diga qual site, pelo nome que está nos dados).\n" +
+        "3. O que já estamos fazendo sobre isso.\n") +
     "4. O que o dono da conta precisa fazer — se precisar de algo.\n" +
     "5. Se ele não precisa fazer nada, diga isso com todas as letras.\n" +
     "Regras duras:\n" +
@@ -116,7 +128,9 @@ export function montarBriefDoAviso(
     "- Não culpe o dono da conta pelo erro.\n" +
     "- Termine com UMA pergunta aberta e fácil de responder, para ele ter o que dizer de volta.";
   const linhas = [
-    `Site: ${item.lead_nome ?? "(nome não informado)"}`,
+    eTurnoSemResposta
+      ? `Cliente: ${item.lead_nome ?? "(nome não informado)"}`
+      : `Site: ${item.lead_nome ?? "(nome não informado)"}`,
     `Tipo do erro: ${item.erro_tipo}`,
     ...(item.erro_codigo ? [`Código interno do erro (NÃO citar na mensagem): ${item.erro_codigo}`] : []),
     ...(item.mensagem_amigavel ? [`Descrição do erro: ${item.mensagem_amigavel}`] : []),

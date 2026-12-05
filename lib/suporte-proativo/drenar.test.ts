@@ -39,6 +39,7 @@ function itemBase(overrides: Partial<Linha> = {}): Linha {
     organization_id: "org-tenant-1",
     tenant_id: 89,
     external_id: "fralib_lead_x_falha_j1",
+    kind: "site_generation_failed",
     lead_id: "lead-1",
     lead_nome: "Academia Estilo do Corpo - Santos",
     telefone_tenant: "5513991159091",
@@ -206,6 +207,40 @@ describe("drenarSuporteProativo", () => {
       conversation_id: "conv-1",
       type: "text",
       body: "Oi, aqui é o suporte da FraLib.",
+    });
+  });
+
+  it("item de turno sem resposta flui pelo mesmo dreno, com a origem no contato", async () => {
+    const itemTurno = itemBase({
+      external_id: "turno_sem_resposta_job-9063c90d",
+      kind: "turno_sem_resposta",
+      erro_tipo: "turno_sem_resposta",
+      erro_codigo: "rollback_falhou_apos_erro_na_cadeia_before_send",
+      mensagem_amigavel: "A cadeia before_send quebrou e o rollback também falhou.",
+      proxima_tentativa_em: null,
+    });
+    const { pool, mapa } = poolFalso([itemTurno], AGENTE_ID);
+    const { admin, insertsContatos } = adminFalso({
+      canal: { id: CANAL_ID, organization_id: ORG_SUPORTE, status: "WORKING" },
+      conversaExistente: null,
+    });
+    let itemRecebido: unknown;
+    const resumo: ResumoDoDreno = await drenarSuporteProativo({
+      pool,
+      admin,
+      llmCfg: {} as never,
+      gerarTexto: async (_db, _cfg, input) => {
+        itemRecebido = input.item;
+        return { ok: true, texto: "Oi, aqui é o suporte da FraLib." };
+      },
+      enviarMensagem: vi.fn(async () => mensagemFake("sent")),
+    });
+    expect(resumo).toMatchObject({ pendentes: 1, enviados: 1, bloqueados: 0, incertos: 0 });
+    expect(mapa.get("outbox-1")?.["status"]).toBe("sent");
+    expect(itemRecebido).toMatchObject({ kind: "turno_sem_resposta" });
+    expect(insertsContatos).toHaveLength(1);
+    expect(insertsContatos[0]).toMatchObject({
+      source_metadata: { origem: "turno_sem_resposta", outbox_id: "outbox-1" },
     });
   });
 

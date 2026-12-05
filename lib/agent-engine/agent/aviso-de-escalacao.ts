@@ -224,6 +224,16 @@ export async function avisarLeadDaEscalacao(
       };
     }
 
+    if (chain.status === 'adiado') {
+      // Envio ADIADO pelo before-send: o aviso não saiu, mas a passagem
+      // acontece assim mesmo (o aviso é cortesia, não a passagem) — o
+      // próximo turno do agente re-tenta o aviso, sem marcar nada como falha.
+      opts.log.info('aviso de escalação adiado pelo before-send — a passagem acontece assim mesmo', {
+        motivo: chain.motivo,
+      });
+      return { avisado: false, porque: 'envio_adiado' };
+    }
+
     const outcome = chain.outcome;
     switch (outcome.kind) {
       case 'sent':

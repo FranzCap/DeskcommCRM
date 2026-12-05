@@ -8,6 +8,7 @@ function item(overrides: Partial<ItemDaOutbox> = {}): ItemDaOutbox {
     organization_id: "org-1",
     tenant_id: 89,
     external_id: "fralib_lead_x_falha_j1",
+    kind: "site_generation_failed",
     lead_id: "lead-1",
     lead_nome: "Academia Estilo do Corpo - Santos",
     telefone_tenant: "5513991159091",
@@ -92,5 +93,37 @@ describe("montarBriefDoAviso", () => {
     const { conteudo } = montarBriefDoAviso(item());
     expect(conteudo).toMatch(/^<dados id="[0-9a-f]{8}">\n/);
     expect(conteudo).toMatch(/<\/dados id="[0-9a-f]{8}">$/);
+  });
+
+  it("turno sem resposta: o brief diz que o cliente escreveu e ficou sem resposta, e que já tentamos duas vezes", () => {
+    const { system, conteudo } = montarBriefDoAviso(
+      item({
+        kind: "turno_sem_resposta",
+        erro_tipo: "turno_sem_resposta",
+        erro_codigo: "rollback_falhou_apos_erro_na_cadeia_before_send",
+        mensagem_amigavel: "A cadeia before_send quebrou e o rollback também falhou.",
+        proxima_tentativa_em: null,
+      }),
+    );
+    // As 5 partes do esqueleto continuam, nesta ordem.
+    const partes = [
+      "1. Quem somos",
+      "2. O que detectamos",
+      "3. O que já estamos fazendo",
+      "4. O que o dono da conta precisa fazer",
+      "5. Se ele não precisa fazer nada",
+    ];
+    let anterior = -1;
+    for (const parte of partes) {
+      const indice = system.indexOf(parte);
+      expect(indice, `falta a parte "${parte}"`).toBeGreaterThan(anterior);
+      anterior = indice;
+    }
+    expect(system).toContain("um cliente escreveu no WhatsApp e ficou sem resposta");
+    expect(system).toContain("tentamos responder de novo automaticamente, duas vezes, e não conseguimos");
+    expect(system).toContain("NÃO existe nova tentativa agendada: não invente prazo nem tentativa");
+    expect(conteudo).toContain("Cliente: Academia Estilo do Corpo - Santos");
+    expect(conteudo).not.toContain("Site:");
+    expect(conteudo).toContain("Nova tentativa automática: nenhuma agendada");
   });
 });

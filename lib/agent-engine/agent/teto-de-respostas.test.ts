@@ -126,6 +126,9 @@ function bancada(opcoes: {
           ],
         };
       }
+      if (sql.includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
       return { rows: [] };
     }),
     release: vi.fn(),
@@ -193,7 +196,7 @@ describe("N+2 respostas seguidas na janela param na N-ésima", () => {
     for (let i = 0; i < TETO_DE_RESPOSTAS_PADRAO + 2; i += 1) {
       const now = new Date(COMECO.getTime() + i * 30_000); // uma a cada 30 s
       const r = await tentaEnviar(b, { now });
-      desfechos.push(r.status === "sent" ? "sent" : r.code);
+      desfechos.push(r.status === "vetoed" ? r.code : r.status);
       // O envio que saiu vira linha em `messages` — é a testemunha da próxima conta.
       if (r.status === "sent") b.linhas.push(respostaDaIa(CONVERSA_A, now));
     }
@@ -662,7 +665,7 @@ describe("216 respostas em 1 h NÃO acontecem — o caso que abriu a issue", () 
     for (let i = 0; i < 216; i += 1) {
       const now = new Date(COMECO.getTime() + i * 18_000);
       const r = await tentaEnviar(b, { now });
-      desfechos.push(r.status === "sent" ? "sent" : r.code);
+      desfechos.push(r.status === "vetoed" ? r.code : r.status);
       if (r.status === "sent") {
         b.linhas.push(respostaDaIa(CONVERSA_A, now));
         enviados.push(now.getTime());
@@ -695,7 +698,7 @@ describe("216 respostas em 1 h NÃO acontecem — o caso que abriu a issue", () 
     for (let i = 0; i < 12; i += 1) {
       const now = new Date(COMECO.getTime() + i * 4 * 60_000);
       const r = await tentaEnviar(b, { now });
-      desfechos.push(r.status === "sent" ? "sent" : r.code);
+      desfechos.push(r.status === "vetoed" ? r.code : r.status);
       if (r.status === "sent") b.linhas.push(respostaDaIa(CONVERSA_A, now));
     }
     expect(desfechos).toEqual(Array.from({ length: 12 }, () => "sent"));

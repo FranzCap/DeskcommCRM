@@ -133,7 +133,17 @@ function chamaCadeiaReal(args: { body: string; armado: boolean }): {
   run: ReturnType<typeof runBeforeSend>;
   inserts: ReturnType<typeof vi.fn>;
 } {
-  const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+  const client = {
+    query: vi.fn(async (sql: string) => {
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+      // o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (String(sql).toLowerCase().includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
+      return { rows: [] };
+    }),
+    release: vi.fn(),
+  };
   const inserts = vi.fn().mockResolvedValue({ rows: [{ id: "trace-1" }] });
   const pool = { connect: vi.fn().mockResolvedValue(client), query: inserts } as unknown as pg.Pool;
   const log: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };

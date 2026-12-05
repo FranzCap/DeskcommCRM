@@ -108,7 +108,18 @@ describe('o skipped do gate chega em before_send_traces', () => {
       name: 'pacing',
       evaluate: (ctx) => pacingGate.evaluate({ ...ctx, provider: 'meta_cloud' }),
     };
-    const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        // O try-lock do número (fail-closed): sem a linha, a cadeia entende
+        // que o lock não veio e adia o envio — e o poll de 60 × 250 ms com o
+        // sono real estoura o timeout do teste. O fake tem de modelar o pg.
+        if (String(sql).toLowerCase().includes("pg_try_advisory_xact_lock")) {
+          return { rows: [{ pg_try_advisory_xact_lock: true }] };
+        }
+        return { rows: [] };
+      }),
+      release: vi.fn(),
+    };
     const persisted = vi.fn().mockResolvedValue({ rows: [{ id: 'trace-1' }] });
     const pool = { connect: vi.fn().mockResolvedValue(client), query: persisted } as unknown as pg.Pool;
     const log: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -160,6 +171,11 @@ describe('o skipped do gate chega em before_send_traces', () => {
         const q = String(sql);
         if (q.includes('from channel_sessions')) return { rows: [{ provider }] };
         if (q.includes('from pacing_ledger')) return { rows: [{ last_sent_at: null, sent_today: '999' }] };
+        // O try-lock do número (fail-closed): sem a linha, a cadeia adia o
+        // envio em vez de enviar — o fake tem de modelar o pg.
+        if (q.toLowerCase().includes('pg_try_advisory_xact_lock')) {
+          return { rows: [{ pg_try_advisory_xact_lock: true }] };
+        }
         return { rows: [] };
       }),
       release: vi.fn(),
