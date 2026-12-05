@@ -1804,6 +1804,10 @@ export const AUDIT_ACTIONS = [
   // do tenant e o CRM guardou a cópia + aplicou os knobs. Metadata leva o
   // mapa `aplicado` (o que cada seção fez).
   "fralib.tenant_settings_sync",
+  // Evento `sdr_config_updated` no webhook de entrada (parte A, dez/2026):
+  // a FraLib empurrou a config do tenant e o CRM guardou a cópia (sem
+  // aplicar knobs — isso é parte B). Metadata leva só o tenant_id.
+  "fralib.tenant_settings_webhook",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

@@ -54,6 +54,11 @@ import {
   enfileirarAvisoErroGeracao,
   parseEventoFalhaGeracao,
 } from "@/lib/suporte-proativo/outbox";
+import {
+  aplicarEventoSdrConfigAtualizada,
+  NOME_EVENTO_SDR_CONFIG,
+  parseEventoSdrConfigAtualizada,
+} from "@/lib/prospecting/aplicar-evento-sdr-config";
 import { cardAbertoQueACaptacaoReusa } from "@/lib/automation/captacao-reusa-card-aberto";
 import { ApiError } from "@/lib/api/types";
 import { autorizarCaptacaoParaIA, camposDaCaptacao } from "@/lib/ai/elegibilidade/formulario";
@@ -442,6 +447,66 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
         outbox_id: resultado.id,
         duplicado: resultado.duplicado,
         ...(resultado.duplicado ? { motivo_duplicado: resultado.motivo } : {}),
+      },
+      { requestId },
+    );
+  }
+
+  // ─── EVENTO SDR_CONFIG_UPDATED (FraLib → agente do tenant, parte A) ────
+  //
+  // Ramificação explícita ANTES de qualquer criação de lead, no MESMO
+  // padrão do `site_generation_failed` acima: sem ela o evento cairia no
+  // fluxo normal de captação e criaria um lead com os campos da config
+  // (`agent_name`/`personality` que o mapeador genérico leria como lead).
+  // O evento guarda a cópia por tenant em `fralib_tenant_settings` e a rota
+  // responde 200 — o agente passa a ler a cópia no próximo carregamento da
+  // config publicada, quando a flag do tenant estiver ligada. A assinatura
+  // HMAC já foi conferida acima (fonte com segredo sem assinatura válida
+  // morre com 401 antes de chegar aqui), e a trava de tenant acima já
+  // conferiu `payload.tenant_id` com o tenant da fila desta fonte.
+  if (payload["event"] === NOME_EVENTO_SDR_CONFIG || payload["evento"] === NOME_EVENTO_SDR_CONFIG) {
+    // Fonte SEM fila: o tenant não tem org conhecida no CRM — rejeitar,
+    // nunca adivinhar. (A trava acima só confere quando a fonte TEM fila.)
+    if (tenantDaFila === null || tenantDaFila === undefined) {
+      logger.warn("[webhook.in] sdr_config_updated sem fonte de fila — evento sem destino conhecido", {
+        organization_id: source.organization_id,
+        webhook_source_id: source.id,
+        request_id: requestId,
+      });
+      return fail("tenant_sem_org", "fonte sem tenant de fila — evento sem destino conhecido", 409, {
+        requestId,
+      });
+    }
+    const parsed = parseEventoSdrConfigAtualizada(payload);
+    if (!parsed.ok) {
+      return fail("invalid_request", `evento sdr_config_updated inválido: ${parsed.motivo}`, 422, {
+        requestId,
+      });
+    }
+    const guardado = await aplicarEventoSdrConfigAtualizada(admin, {
+      organizationId: source.organization_id as string,
+      tenantId: tenantDaFila,
+      evento: parsed.evento,
+      requestId,
+    });
+    if (!guardado.ok) {
+      return fail("internal_error", "não foi possível guardar a config do tenant", 500, {
+        requestId,
+      });
+    }
+    await audit({
+      action: "fralib.tenant_settings_webhook",
+      organizationId: source.organization_id,
+      resourceType: "tenant",
+      resourceId: null,
+      requestId,
+      metadata: { tenant_id: tenantDaFila },
+    }).catch(() => {});
+    return ok(
+      {
+        recebido: NOME_EVENTO_SDR_CONFIG,
+        tenant_id: tenantDaFila,
+        organization_id: source.organization_id,
       },
       { requestId },
     );

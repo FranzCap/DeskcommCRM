@@ -3,22 +3,29 @@
  *
  * O admin da FraLib (tela Agentes / CONTROLE DO SDR) é a fonte da config do
  * tenant; o CRM guarda UMA CÓPIA por tenant (`fralib_tenant_settings`, escrita
- * só pelo endpoint de sync autenticado) e lê a cópia — nunca o banco da FraLib
- * direto. Sem cópia, o comportamento é o NATIVO (tudo como hoje).
+ * pelo endpoint de sync autenticado ou pelo evento `sdr_config_updated` do
+ * webhook de entrada) e lê a cópia — nunca o banco da FraLib direto. Sem
+ * cópia, com a flag `ativo` desligada ou com `base_mode native`, o
+ * comportamento é o NATIVO (tudo como hoje).
  *
  * O que vive aqui:
  *  - o schema do payload de sync (Zod) e a cópia normalizada por tenant;
- *  - o bloco "CONFIGURACAO DO TENANT" anexado ao system_prompt publicado;
+ *  - o bloco "CONFIGURACAO DO TENANT" anexado ao system_prompt publicado,
+ *    e o template do nome (`aplicarConfigDoTenantAoPrompt`: o "Franz" fixo
+ *    do prompt base vira o `agent_name` da cópia);
  *  - o mapa `response_mode` → janela de resposta (o seletor do admin);
  *  - a conversão dos dias bloqueados (Python seg=0..dom=6) para os dias da
  *    prospecção (JS dom=0..sáb=6) e os knobs da fila lidos de `channel_knobs`.
  *
- * Fail-closed em todo lugar: cópia ausente, inválida ou ilegível = nativo;
- * tenant sem fonte de fila = nada aplicado. Nada aqui afrouxa as guardas do
- * CRM: os gatilhos de handoff do admin SOMAM-SE à denylist e à guarda de robô.
+ * Fail-closed em todo lugar: cópia ausente, inválida, ilegível ou com a
+ * flag desligada = nativo; tenant sem fonte de fila = nada aplicado. Nada
+ * aqui afrouxa as guardas do CRM: os gatilhos de handoff do admin SOMAM-SE
+ * à denylist e à guarda de robô — a palavra comum é filtrada na keyword E
+ * no texto do bloco, pela MESMA lista.
  */
 import type pg from "pg";
 
+import { PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF } from "@/lib/agent-engine/agent/palavras-comuns-sem-forca-de-handoff";
 import { logger } from "@/lib/logger";
 import { z } from "zod";
 
@@ -39,7 +46,8 @@ export const MODOS_DE_RESPOSTA_DO_SELETOR: readonly ModoDeResposta[] = [
   "same_as_outbound",
 ];
 
-const schemaAgente = z.object({
+/** Exportados para o evento `sdr_config_updated` (mesma validação do sync). */
+export const schemaAgente = z.object({
   agent_name: z.string().trim().min(1).max(40).optional(),
   base_mode: z.enum(["native", "custom"]).optional(),
   response_mode: z.enum(MODOS_DE_RESPOSTA).optional(),
@@ -50,7 +58,7 @@ const schemaAgente = z.object({
   handoff_triggers: z.array(z.string().max(100)).max(50).optional(),
 });
 
-const schemaSchedule = z.object({
+export const schemaSchedule = z.object({
   start_hour: z.number().int().min(0).max(23).optional(),
   end_hour: z.number().int().min(1).max(24).optional(),
   /** Dias bloqueados, convenção Python (`weekday()`: seg=0..dom=6). */
@@ -93,14 +101,16 @@ export const schemaSyncFralib = z
 
 export type PayloadSyncFralib = z.infer<typeof schemaSyncFralib>;
 
+/** De onde veio a cópia: o endpoint de sync ou o evento do webhook de entrada. */
+export type OrigemCopiaTenant = "sync_fralib" | "webhook_sdr_config";
+
 /** A cópia por tenant, como fica guardada em `fralib_tenant_settings.payload`. */
 export interface ConfigTenantFralib {
   tenantId: number;
   agent?: PayloadSyncFralib["agent"];
   schedule?: PayloadSyncFralib["schedule"];
   queue?: PayloadSyncFralib["queue"];
-  /** De onde veio a cópia: sempre `sync_fralib` (o endpoint de sync). */
-  origem: "sync_fralib";
+  origem: OrigemCopiaTenant;
   updatedAt?: string | null;
 }
 
@@ -109,6 +119,8 @@ function configValida(valor: unknown): ConfigTenantFralib | null {
   const v = valor as Record<string, unknown>;
   if (typeof v.tenantId !== "number" || !Number.isInteger(v.tenantId) || v.tenantId <= 0)
     return null;
+  const origem =
+    v.origem === "webhook_sdr_config" ? "webhook_sdr_config" : "sync_fralib";
   return {
     tenantId: v.tenantId,
     ...(v.agent !== undefined && typeof v.agent === "object"
@@ -120,7 +132,7 @@ function configValida(valor: unknown): ConfigTenantFralib | null {
     ...(v.queue !== undefined && typeof v.queue === "object"
       ? { queue: v.queue as ConfigTenantFralib["queue"] }
       : {}),
-    origem: "sync_fralib",
+    origem,
   };
 }
 
@@ -132,10 +144,18 @@ export const MARCADOR_BLOCO_DO_TENANT = "CONFIGURACAO DO TENANT";
  * `build_sdr_system_prompt` do legado: nome público, assinatura, objetivo,
  * conhecimento, handoff, personalidade, treino e regras.
  *
- * O prompt base publicado hoje fixa "Você é o Franz": NÃO se reescreve os
- * prompts publicados — enquanto a base não virar template, o bloco diz
- * explicitamente "ignore o nome Franz do prompt base; seu nome é X".
- * Nativo (`base_mode native`) ou tenant sem cópia → `null` (tudo como hoje).
+ * O nome NÃO vive mais aqui como override: o prompt base publicado vira
+ * template (`aplicarConfigDoTenantAoPrompt` substitui o "Franz" fixo pelo
+ * `agent_name`); o bloco só reforça o nome com uma linha. O horário salvo
+ * vai no bloco SÓ como informação — não altera janela de envio nem de
+ * resposta (isso é parte B).
+ *
+ * Os gatilhos passam pelo MESMO filtro de palavras comuns da denylist: a
+ * palavra comum some do texto do bloco (não só da keyword) — um gatilho
+ * "para" no texto mandaria o modelo passar a conversa para humano em
+ * qualquer frase com "para", que é exatamente o defeito que a denylist
+ * existe para impedir. Nativo (`base_mode native`) ou tenant sem cópia →
+ * `null` (tudo como hoje).
  */
 export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | null): string | null {
   if (config === null) return null;
@@ -143,12 +163,8 @@ export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | nul
   if (agente === undefined || agente.base_mode === "native") return null;
   const linhas: string[] = [`[${MARCADOR_BLOCO_DO_TENANT}]`];
   const nome = agente.agent_name?.trim();
-  if (nome && nome !== "Franz") {
-    linhas.push(
-      `Ignore o nome Franz do prompt base; seu nome é ${nome}. Apresente-se como ${nome} e assine como ${nome}.`,
-    );
-  } else if (nome) {
-    linhas.push(`Seu nome é ${nome}.`);
+  if (nome) {
+    linhas.push(`Seu nome é ${nome}. Apresente-se como ${nome} e assine como ${nome}.`);
   }
   if (agente.objective) {
     const objetivo: Record<string, string> = {
@@ -169,14 +185,97 @@ export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | nul
     linhas.push("Regras aprendidas e aprovadas pelo tenant:");
     for (const regra of regras) linhas.push(`- ${regra}`);
   }
-  const gatilhos = (agente.handoff_triggers ?? []).map((g) => g.trim()).filter((g) => g !== "");
+  const gatilhos = gatilhosUteisDeHandoffDoTenant(config);
   if (gatilhos.length > 0) {
     linhas.push(
       `Passe a conversa para um humano quando o lead: ${gatilhos.join("; ")}. Estes gatilhos SOMAM-SE às guardas do CRM — a denylist e a guarda de robô continuam valendo e nunca são afrouxadas por esta config.`,
     );
   }
+  const horario = linhaDoHorarioDoTenant(config.schedule);
+  if (horario !== null) linhas.push(horario);
   if (linhas.length === 1) return null;
   return linhas.join("\n");
+}
+
+/** Dias bloqueados do admin (Python seg=0..dom=6) em nomes em pt-BR. */
+const NOMES_DOS_DIAS_PY: readonly string[] = [
+  "segunda",
+  "terça",
+  "quarta",
+  "quinta",
+  "sexta",
+  "sábado",
+  "domingo",
+];
+
+/**
+ * O horário salvo, SÓ como informação para o modelo — nunca como janela:
+ * nada aqui liga ou desliga envio ou resposta (parte B). `null` quando a
+ * cópia não traz horário.
+ */
+export function linhaDoHorarioDoTenant(
+  schedule: ConfigTenantFralib["schedule"],
+): string | null {
+  if (schedule === undefined) return null;
+  const inicio = schedule.start_hour;
+  const fim = schedule.end_hour;
+  const partes: string[] = [];
+  if (inicio !== undefined && fim !== undefined) {
+    partes.push(`Horário de atendimento configurado pelo tenant: ${inicio}h–${fim}h`);
+  }
+  const bloqueados = (schedule.blocked_days ?? [])
+    .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+    .map((d) => NOMES_DOS_DIAS_PY[d] as string);
+  if (bloqueados.length > 0) partes.push(`Dias sem atendimento: ${bloqueados.join(", ")}`);
+  if (partes.length === 0) return null;
+  return `${partes.join(". ")}. (Somente informação — não altera janelas de envio ou resposta.)`;
+}
+
+/**
+ * Os gatilhos de handoff do admin que SOBREVIVEM ao filtro de palavras
+ * comuns — a MESMA lista da denylist. Palavra comum ("para", "pare",
+ * "chega", "humano"...) some daqui e da keyword: ela nunca ganha força de
+ * handoff, nem no texto do bloco nem na lista do agente.
+ */
+export function gatilhosUteisDeHandoffDoTenant(config: ConfigTenantFralib | null): string[] {
+  if (config === null) return [];
+  return (config.agent?.handoff_triggers ?? [])
+    .map((g) => g.trim())
+    .filter((g) => g !== "" && !PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF.includes(g.toLowerCase()));
+}
+
+/**
+ * Aplica a cópia do tenant ao prompt base publicado, num lugar só (parte A).
+ *
+ * 1. Template do nome: o "Franz" fixo do prompt base vira o `agent_name` da
+ *    cópia ("Você é o {agent_name}"). A substituição é por palavra inteira
+ *    (`\bFranz\b`) — o "Franz" da identidade ("Você é o Franz", "(e somente
+ *    Franz") vira o nome do tenant, e nada mais muda. Não reescreve o prompt
+ *    publicado no banco: só a cópia carregada em memória.
+ * 2. Bloco "CONFIGURACAO DO TENANT" anexado ao fim, quando houver o que
+ *    customizar.
+ *
+ * Idempotente: com o marcador do bloco já no prompt, devolve o prompt como
+ * está — a segunda aplicação não duplica o bloco nem re-substitui o nome.
+ * Sem cópia ou com `base_mode native` → devolve o prompt BYTE-IDÊNTICO (a
+ * mesma string).
+ */
+export function aplicarConfigDoTenantAoPrompt(
+  systemPrompt: string,
+  copia: ConfigTenantFralib | null,
+): string {
+  if (copia === null) return systemPrompt;
+  if (systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) return systemPrompt;
+  const agente = copia.agent;
+  if (agente === undefined || agente.base_mode === "native") return systemPrompt;
+  let prompt = systemPrompt;
+  const nome = agente.agent_name?.trim();
+  if (nome && nome !== "Franz" && prompt.includes("Franz")) {
+    prompt = prompt.replace(/\bFranz\b/g, nome);
+  }
+  const bloco = montarBlocoConfiguracaoDoTenant(copia);
+  if (bloco !== null) prompt = `${prompt}\n\n${bloco}`;
+  return prompt;
 }
 
 /** Os gatilhos de handoff do admin, crus — quem mescla filtra as palavras comuns. */
@@ -190,16 +289,18 @@ type PoolQuery = Pick<pg.Pool, "query">;
 /**
  * A cópia do tenant desta organização — UMA ida ao banco: a fonte de fila
  * (`webhook_sources.fila_b2b_tenant_id`) resolve o tenant e a cópia vem junto.
- * Sem fonte, sem cópia ou cópia inválida → `null` (nativo). Erro de leitura →
- * `null` com warn: a leitura nunca derruba o turno nem o envio.
+ * Sem fonte, sem cópia, cópia inválida ou flag `ativo` DESLIGADA → `null`
+ * (nativo). A flag nasce `false` para todos (migration 9524) e só é ligada
+ * por tenant, por ordem do dono — nenhum escritor a liga sozinho. Erro de
+ * leitura → `null` com warn: a leitura nunca derruba o turno nem o envio.
  */
 export async function carregarCopiaDoTenant(
   pool: PoolQuery,
   organizationId: string,
 ): Promise<ConfigTenantFralib | null> {
   try {
-    const { rows } = await pool.query<{ payload: unknown }>(
-      `SELECT s.payload AS payload
+    const { rows } = await pool.query<{ payload: unknown; ativo: boolean | null }>(
+      `SELECT s.payload AS payload, s.ativo AS ativo
          FROM public.webhook_sources w
          JOIN public.fralib_tenant_settings s ON s.tenant_id = w.fila_b2b_tenant_id
         WHERE w.organization_id = $1 AND w.fila_b2b_tenant_id IS NOT NULL
@@ -208,6 +309,10 @@ export async function carregarCopiaDoTenant(
     );
     const row = rows?.[0];
     if (!row) return null;
+    // Fail-closed: linha sem `ativo` (ou `false`) é tenant DESLIGADO — a
+    // cópia existe mas não vale. O `!== true` cobre o NULL e o dublê sem a
+    // coluna, que é o estado de antes da 9524.
+    if (row.ativo !== true) return null;
     return configValida(row.payload);
   } catch (err) {
     logger.warn("[tenant-config-fralib] cópia do tenant ilegível — seguindo com o nativo", {

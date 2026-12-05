@@ -34,9 +34,9 @@ import { logger } from "@/lib/logger";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { loadPublishedAgentConfigById } from "@/lib/agent-engine/agent/agent-config";
 import {
+  aplicarConfigDoTenantAoPrompt,
   carregarCopiaDoTenant,
   MARCADOR_BLOCO_DO_TENANT,
-  montarBlocoConfiguracaoDoTenant,
 } from "@/lib/prospecting/tenant-config-fralib";
 import {
   llmEdgeConfigFromEnv,
@@ -200,16 +200,20 @@ export async function gerarAbordagemDaFila(
 
   const dados = await lerDadosDoLeadParaAbordagem(pool, input.organizationId, input.contactId, input.leadId);
 
-  // O bloco "CONFIGURACAO DO TENANT" já vem anexado pelo
-  // `loadPublishedAgentConfigById` — aqui só entra quando o loader não o
-  // trouxe (config dublada em teste, chamador futuro): o marcador impede
-  // duplicar. Sem cópia ou com `base_mode native`, nada muda. Fail-safe: a
-  // leitura nunca derruba o envio.
+  // O bloco "CONFIGURACAO DO TENANT" e o nome template já vêm aplicados pelo
+  // `loadPublishedAgentConfigById` — aqui só entra quando o loader não os
+  // trouxe (config dublada em teste, chamador futuro), pela MESMA função
+  // (`aplicarConfigDoTenantAoPrompt`): o marcador impede duplicar e a
+  // substituição do nome é idempotente. Sem cópia, com a flag desligada ou
+  // com `base_mode native`, nada muda. Fail-safe: a leitura nunca derruba o
+  // envio.
   let systemPrompt = agent.systemPrompt;
   if (!systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) {
     try {
-      const bloco = montarBlocoConfiguracaoDoTenant(await carregarCopiaDoTenant(pool, input.organizationId));
-      if (bloco !== null) systemPrompt = `${systemPrompt}\n\n${bloco}`;
+      systemPrompt = aplicarConfigDoTenantAoPrompt(
+        systemPrompt,
+        await carregarCopiaDoTenant(pool, input.organizationId),
+      );
     } catch {
       // Sem bloco, o prompt publicado segue valendo.
     }
