@@ -1,0 +1,30 @@
+# docker-compose.fralib-rede.yml — liga o CRM à rede do FraLib no mesmo host
+#
+# Problema: o LLM do CRM passa pelo `omniroute` (gateway da FraLib), que só
+# resolve dentro da rede `fralib_default` — a rede default do compose da
+# FraLib. Ligar à mão (`docker network connect fralib_default <container>`)
+# some a cada `up -d` que recria o contêiner: o compose recria só com as redes
+# declaradas no arquivo, e a ligação manual não está declarada em lugar nenhum.
+# Aconteceu em 11 deploys seguidos (último: PR #31, 05/dez).
+#
+# Entra pelo comando de deploy (não pelo dc() do kit, que este deploy não usa):
+#   docker compose -f docker-compose.prod.yml -f docker-compose.fralib-rede.yml --env-file .env up -d --no-deps --force-recreate app worker scheduler
+#
+# Só app e worker: são os únicos que chamam o omniroute (chat completion no app,
+# turnos do agente no worker). O scheduler só faz curl em http://app:3000 e fica
+# só na rede interna — confirmado ao vivo.
+#
+# A rede é EXTERNA: quem cria e destrói é o compose da FraLib (projeto `fralib`).
+# Se ela não existir, o `up -d` morre em "network fralib_default declared as
+# external, but could not be found" — de propósito. Nunca criar uma rede vazia
+# com esse nome: o CRM subiria com o LLM silenciosamente quebrado (omniroute sem
+# resposta), que é pior que o deploy parado. O pré-voo do deploy confere antes.
+services:
+  app:
+    networks: [fralib_default]
+  worker:
+    networks: [fralib_default]
+
+networks:
+  fralib_default:
+    external: true
