@@ -17,11 +17,14 @@ import type pg from 'pg';
 
 import { lerFraseDoAvisoConfigurada } from '@/lib/escalacao/frase-do-aviso-configurada';
 import {
+  aplicarConfigDoTenantAoPrompt,
   carregarCopiaDoTenant,
   gatilhosDeHandoffDoTenant,
-  MARCADOR_BLOCO_DO_TENANT,
-  montarBlocoConfiguracaoDoTenant,
 } from '@/lib/prospecting/tenant-config-fralib';
+import { PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF } from './palavras-comuns-sem-forca-de-handoff';
+
+/** Re-exportada para quem já importava daqui (a lista mora num arquivo só). */
+export { PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF } from './palavras-comuns-sem-forca-de-handoff';
 
 import {
   lerFechadoEmFeriadoNacional,
@@ -660,15 +663,19 @@ export async function escolherAgenteDoNumero(
 /**
  * Anexa o bloco "CONFIGURACAO DO TENANT" à config publicada (dez/2026).
  *
- * O prompt base publicado NÃO é reescrito — o bloco só customiza: nome
- * público, objetivo, personalidade, conhecimento, treino e handoff do admin
- * da FraLib, lidos da cópia por tenant (`fralib_tenant_settings`). Sem cópia
- * ou com `base_mode native` → a config volta como está (nativo).
+ * O prompt base publicado vira template: o "Franz" fixo é substituído pelo
+ * `agent_name` da cópia (ver `aplicarConfigDoTenantAoPrompt`) e o bloco só
+ * customiza — nome público, objetivo, personalidade, conhecimento, treino,
+ * handoff e horário (só como informação) do admin da FraLib, lidos da cópia
+ * por tenant (`fralib_tenant_settings`). Sem cópia, com a flag do tenant
+ * desligada ou com `base_mode native` → a config volta como está (nativo),
+ * byte-idêntica.
  *
  * Os gatilhos de handoff do admin SOMAM-SE às keywords da versão, passando
  * pelo MESMO filtro de palavras comuns (`palavrasDePassagem`): a denylist
  * ["para","pare","parar","chega","humano","humana","cancelar"] e a guarda de
- * robô continuam valendo e nunca são afrouxadas pelo tenant.
+ * robô continuam valendo e nunca são afrouxadas pelo tenant — nem pela
+ * keyword, nem pelo texto do bloco (o bloco também filtra as comuns).
  *
  * Fail-safe: qualquer erro de leitura devolve a config sem o bloco — a
  * leitura nunca derruba o turno nem o envio.
@@ -681,21 +688,16 @@ export async function comBlocoDoTenant(
   try {
     const copia = await carregarCopiaDoTenant(db, organizationId);
     if (copia === null) return config;
-    const bloco = montarBlocoConfiguracaoDoTenant(copia);
+    const systemPrompt = aplicarConfigDoTenantAoPrompt(config.systemPrompt, copia);
     const extras = palavrasDePassagem(gatilhosDeHandoffDoTenant(copia));
-    const keywords =
+    const handoffKeywords =
       extras.length > 0
         ? [...config.handoffKeywords, ...extras.filter((k) => !config.handoffKeywords.includes(k))]
         : config.handoffKeywords;
-    if (bloco === null && extras.length === 0) return config;
-    return {
-      ...config,
-      systemPrompt:
-        bloco !== null && !config.systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)
-          ? `${config.systemPrompt}\n\n${bloco}`
-          : config.systemPrompt,
-      handoffKeywords: keywords,
-    };
+    if (systemPrompt === config.systemPrompt && handoffKeywords === config.handoffKeywords) {
+      return config;
+    }
+    return { ...config, systemPrompt, handoffKeywords };
   } catch {
     return config;
   }
@@ -769,39 +771,6 @@ export function overrideLlmDoAgente(
     ...(reservaDeModelo ? { reservaDeModelo } : {}),
   };
 }
-
-/**
- * PALAVRAS QUE NUNCA PASSAM A CONVERSA POR KEYWORD (rewire, 03/dez/2026).
- *
- * A detecção por keyword é substring simples — e substring de palavra comum
- * casa em quase toda frase em português. Medido em produção:
- * - "para" passou a conversa da Energy Field para humano para sempre: a
- *   saudação automática dela ("Para agendar uma visita...") casou a keyword;
- * - "pare"/"parar" casam dentro de "aparece", "parece", "preparar",
- *   "disparar" — e o pedido de parar mensagem já é pego em contexto pelo
- *   detector de opt-out (`lib/opt-out/deteccao.ts`), não precisa da keyword;
- * - "chega" casa dentro de "chegou"/"chegada" — e o opt-out ambíguo já soma
- *   "chega" ("me deixa em paz", "chega");
- * - "humano"/"humana" sozinhas casam qualquer menção à palavra — a intenção
- *   segue coberta pelas frases "falar com humano" e "pessoa real";
- * - "cancelar" sozinho saiu da lista de opt-out pela mesma razão (#4579:
- *   casava o menu "confirmar, remarcar ou cancelar?").
- *
- * A lista é aplicada em `palavrasDePassagem` (todo caminho que lê a versão)
- * e de novo em `matchesHandoffKeyword` (quem passa a lista crua): palavra
- * comum não vira handoff por nenhum caminho. O pedido explícito de humano
- * continua valendo — pelas frases específicas e pela detecção determinística
- * (`detectHumanHandoffRequest`).
- */
-export const PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF: readonly string[] = [
-  "para",
-  "pare",
-  "parar",
-  "chega",
-  "humano",
-  "humana",
-  "cancelar",
-];
 
 /**
  * `ai_agent_versions.handoff_keywords` como `matchesHandoffKeyword` as espera:
