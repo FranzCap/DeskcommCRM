@@ -48,6 +48,7 @@ vi.mock("@/hooks/i18n/useT", () => ({
 }));
 vi.mock("@/hooks/i18n/useLocaleDeData", () => ({
   useLocaleDeData: () => ptBR,
+  useTagDeIdioma: () => "pt-BR",
 }));
 vi.mock("@/hooks/agenda/useRemarcarAgendamento", () => ({
   useRemarcarAgendamento: () => ({ mutateAsync }),

@@ -288,6 +288,13 @@ export interface DbOpts {
    */
   tasks?: Linha[];
   /**
+   * `prospecting_queue_items` — o selo de follow-up do card do quadro (parte
+   * C, item 3). É a tabela que cresce COM O FILHO (um item por lead, mais o
+   * agendado da cadência), lida pelo mesmo caminho das tarefas e pelo mesmo
+   * motivo.
+   */
+  queueItems?: Linha[];
+  /**
    * `crm_lead_attachments` — o anexo dos campos `file` do funil (#2829), lido
    * pelo mesmo caminho das tarefas e pelo mesmo motivo.
    */
@@ -331,6 +338,7 @@ export interface Registro {
   tabelas: {
     crm_pipelines: Linha[];
     crm_tasks: Linha[];
+    prospecting_queue_items: Linha[];
     crm_lead_attachments: Linha[];
     crm_stages: Linha[];
     crm_leads: Linha[];
@@ -402,6 +410,7 @@ export function makeDb(opts: DbOpts = {}): Registro {
       ]) as unknown as Linha[],
       crm_stages: (opts.stages ?? []) as unknown as Linha[],
       crm_tasks: (opts.tasks ?? []) as unknown as Linha[],
+      prospecting_queue_items: (opts.queueItems ?? []) as unknown as Linha[],
       crm_lead_attachments: (opts.attachments ?? []) as unknown as Linha[],
       crm_leads: (opts.leads ?? []) as unknown as Linha[],
       crm_lead_activities: [],

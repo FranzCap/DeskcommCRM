@@ -51,7 +51,7 @@ vi.mock("@/hooks/auth/AuthProvider", () => ({
   useUser: () => ({ id: "u-1" }),
 }));
 vi.mock("@/hooks/i18n/useT", () => ({ useT: () => (texto: string) => texto }));
-vi.mock("@/hooks/i18n/useLocaleDeData", () => ({ useLocaleDeData: () => undefined }));
+vi.mock("@/hooks/i18n/useLocaleDeData", () => ({ useLocaleDeData: () => undefined, useTagDeIdioma: () => "pt-BR" }));
 vi.mock("@/components/inbox/MessageBubble", () => ({ MessageBubble: () => <div /> }));
 vi.mock("@/components/inbox/NoteCard", () => ({ NoteCard: () => null }));
 vi.mock("@/components/inbox/PassagemCard", () => ({ PassagemCard: () => null }));

@@ -17,6 +17,7 @@ import { OwnerBadge } from "./OwnerBadge";
 import { ContatoNoCard } from "./ContatoNoCard";
 import { ArquivosNoCard } from "./ArquivosNoCard";
 import { TarefasNoCard } from "./TarefasNoCard";
+import { FollowUpNoCard } from "./FollowUpNoCard";
 import { FotoDoContato } from "./FotoDoContato";
 
 /** Os dois gestos de seleção que o card sabe relatar. */
@@ -412,7 +413,7 @@ export const KanbanCard = memo(function KanbanCard({
               arquivo — quem não usa o recurso não vê card diferente. */}
           <ArquivosNoCard lead={lead} />
 
-          {/* ④ dono (+ selo de tarefas) · ⑤ tempo no estágio.
+          {/* ④ dono (+ selos de tarefas e de follow-up) · ⑤ tempo no estágio.
               O nome da etapa não divide esta linha: na coluna ele já está no
               cabeçalho, e um nome longo desenhava por cima de "em <etapa>". */}
           <div
@@ -428,6 +429,7 @@ export const KanbanCard = memo(function KanbanCard({
                 abreviarNome
               />
               <TarefasNoCard tarefas={lead.tarefas} />
+              <FollowUpNoCard followup={lead.followup_pendente} />
             </div>
             {naColuna && state.showStageAge && age ? (
               <span className="shrink-0 text-[11px] whitespace-nowrap text-text-muted tabular-nums">

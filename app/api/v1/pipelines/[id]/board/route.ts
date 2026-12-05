@@ -41,6 +41,10 @@ import {
   type LinhaDoAnexoNoQuadro,
 } from "@/lib/kanban/anexos-no-card";
 import { camposDeArquivoDoNegocio } from "@/lib/leads/campos-do-funil";
+import {
+  anexarFollowUpAosNegocios,
+  type LinhaDoFollowUpNoQuadro,
+} from "@/lib/kanban/followup-no-quadro";
 import { diasDeRecorte, recortaEncerradosAntigos } from "@/lib/kanban/recorte-de-encerrados";
 import { anexarTarefasAosNegocios, type LinhaDaTarefaNoQuadro } from "@/lib/kanban/tarefas-no-quadro";
 import { withOwnerUserNames } from "@/lib/kanban/nome-do-dono";
@@ -530,6 +534,57 @@ async function withTarefas(
 }
 
 /**
+ * Anexa a cada negócio do quadro o follow-up da fila B2B agendado para ele —
+ * o selo do card ("follow-up agendado para <data>", parte C, item 3).
+ *
+ * Uma leitura de `prospecting_queue_items` para o quadro inteiro, em lotes de
+ * ids como as outras etapas: o card não pode custar uma consulta por negócio.
+ * Só `status='pending'` com `finalidade='followup'` e `next_send_at` não nulo
+ * — o que já foi enviado some do selo sozinho, porque o item deixa de ser
+ * pendente (e o envio registra `followup_sent` na timeline do card).
+ *
+ * Paginado pelo mesmo motivo das tarefas (#4321): os itens de 100 negócios
+ * também crescem com o filho e também seriam cortados em 1.000 por lote sem
+ * aviso. A ordem é `next_send_at` (o mais próximo primeiro — é o que o selo
+ * mostra) com `id` como desempate.
+ *
+ * Erro de leitura derruba o quadro com 500, como as outras etapas: um quadro
+ * que escondesse o selo em silêncio diria "sem follow-up" justamente no dia
+ * em que não sabe.
+ */
+async function withFollowUps(
+  supabase: SupabaseClient,
+  organizationId: string,
+  leads: Lead[],
+): Promise<{ leads: Lead[]; error: string | null; truncado: boolean }> {
+  const leadIds = leads.map((l) => l.id);
+  if (leadIds.length === 0) return { leads, error: null, truncado: false };
+
+  const { linhas, truncado, erro } = await lerPaginadoEmLotes<LinhaDoFollowUpNoQuadro>(
+    leadIds,
+    (lote, inicio, fim, contar) =>
+      supabase
+        .from("prospecting_queue_items")
+        .select("lead_id, next_send_at, finalidade", contar ? { count: "exact" } : undefined)
+        .eq("organization_id", organizationId)
+        .in("lead_id", lote)
+        .eq("status", "pending")
+        .eq("finalidade", "followup")
+        .not("next_send_at", "is", null)
+        .order("next_send_at")
+        .order("id")
+        .range(inicio, fim),
+  );
+  if (erro) return { leads, error: erro, truncado: false };
+
+  return {
+    leads: anexarFollowUpAosNegocios(leads, linhas),
+    error: null,
+    truncado,
+  };
+}
+
+/**
  * Anexa a cada negócio do quadro o que os campos `file` do funil têm (#2829).
  *
  * Uma leitura de `crm_lead_attachments` para o quadro inteiro, em lotes de ids
@@ -843,6 +898,18 @@ async function responder(
     return fail("internal_error", leadsComTarefas.error, 500, { requestId });
   }
 
+  // Os follow-ups entram ANTES da conversa e dos marcadores, como as outras
+  // etapas que só acrescentam o próprio campo ao lead. A ordem não muda o
+  // resultado; o selo viaja no `followup_pendente` do lead.
+  const leadsComFollowUps = await withFollowUps(
+    supabase,
+    (pipeline as Pipeline).organization_id,
+    leadsComTarefas.leads,
+  );
+  if (leadsComFollowUps.error) {
+    return fail("internal_error", leadsComFollowUps.error, 500, { requestId });
+  }
+
   // Os anexos dos campos `file` (#2829) entram ANTES da conversa e dos
   // marcadores, que seguem sendo a última etapa vigiada pelas cercas do quadro
   // (`kanban-atalho-conversa`, `funil-mostra-dados-do-cliente`). Cada etapa só
@@ -850,7 +917,7 @@ async function responder(
   const leadsComAnexos = await withAnexos(
     supabase,
     (pipeline as Pipeline).organization_id,
-    leadsComTarefas.leads,
+    leadsComFollowUps.leads,
     camposDeArquivoDoNegocio((pipeline as Pipeline).settings),
   );
   if (leadsComAnexos.error) {
@@ -858,9 +925,9 @@ async function responder(
   }
 
   // O AVISO de recorte (#4321) soma TODAS as leituras do quadro que provam o
-  // próprio fim: os negócios, as tarefas e os anexos. Antes, só a primeira
-  // sabia se tinha sido cortada — e as duas de apoio cortavam caladas.
-  const truncado = leituraDosLeads.truncado || leadsComTarefas.truncado || leadsComAnexos.truncado;
+  // próprio fim: os negócios, as tarefas, os follow-ups e os anexos. Antes, só
+  // a primeira sabia se tinha sido cortada — e as de apoio cortavam caladas.
+  const truncado = leituraDosLeads.truncado || leadsComTarefas.truncado || leadsComFollowUps.truncado || leadsComAnexos.truncado;
 
   const leadsComConversa = await withConversas(
     supabase,

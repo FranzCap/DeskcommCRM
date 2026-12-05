@@ -41,7 +41,7 @@ vi.mock("@/hooks/ai/useAgentInbox", () => ({
 }));
 /** Todo texto que passar pelo tradutor sai marcado. O que não passar, sai cru. */
 vi.mock("@/hooks/i18n/useT", () => ({ useT: () => (texto: string) => `ES:${texto}` }));
-vi.mock("@/hooks/i18n/useLocaleDeData", () => ({ useLocaleDeData: () => undefined }));
+vi.mock("@/hooks/i18n/useLocaleDeData", () => ({ useLocaleDeData: () => undefined, useTagDeIdioma: () => "pt-BR" }));
 
 /** Título e corpo como o runtime os grava: frase inteira, com dado de gente dentro. */
 const TITULO = "Fulano de Tal pediu para falar com uma pessoa";

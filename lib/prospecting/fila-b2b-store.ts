@@ -36,6 +36,10 @@ import {
 } from "./tenant-config-fralib";
 import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
 import { consultaPelaConexao } from "./whatsapp";
+import {
+  marcarAbordadoNoKanban,
+  registrarFollowUpEnviadoNoCard,
+} from "./fila-b2b-kanban";
 
 /** `KnobsDaFila` → o shape de janela que as regras puras esperam. */
 export function knobsDaFilaParaJanela(knobs: KnobsDaFila): ChannelKnobsJanela {
@@ -1379,6 +1383,42 @@ export async function processarItemFilaB2BNoTick(
           [item.conversation_id, organizationId, agentId],
         )
         .catch(() => {});
+
+      // KANBAN AUTOMÁTICO, PARTE C (item 2): o envio com sucesso marca
+      // `contacted` no harness e o espelho leva o card para Abordado D0. O
+      // lead já nasceu em Lead Capturado (migration 9525), então o quadro
+      // mostra "na fila" → "abordado" no envio. Só chega aqui quem enviou de
+      // verdade: o ramo `msg.status === "failed"` retornou antes, e o `catch`
+      // que marca `failed` está fora. Best-effort e aguardado: a função nunca
+      // lança (transição inválida = já avançado; espelho recusado = warn), e
+      // o `.catch` é só o cinto — o envio já foi aceito e a cadência não pode
+      // morrer por causa do quadro.
+      await marcarAbordadoNoKanban(
+        pool,
+        { supabase: admin },
+        {
+          organizationId,
+          agentId,
+          contactId: item.contact_id,
+          leadId: item.lead_id,
+          queueItemId: item.id,
+          requestId,
+        },
+      ).catch(() => {});
+
+      // KANBAN AUTOMÁTICO, PARTE C (item 3): o follow-up enviado deixa uma
+      // linha na timeline do card (`followup_sent`) — e o selo de follow-up
+      // some junto, porque não há mais item pendente para aquele lead.
+      if (item.finalidade === "followup") {
+        await registrarFollowUpEnviadoNoCard(admin, {
+          organizationId,
+          agentId,
+          contactId: item.contact_id,
+          leadId: item.lead_id,
+          queueItemId: item.id,
+          requestId,
+        }).catch(() => {});
+      }
 
       // PONTE PARA O KANBAN (C1): follow-up enviado → stage `f1` na FraLib.
       // O envio da ABORDAGEM não muda o stage (o lead já nasce em FILA como

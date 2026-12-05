@@ -3393,6 +3393,7 @@ export const DICIONARIO: Traducoes = {
     es: "A diferencia de transferir la conversación, aquí el agente sigue atendiendo. Si se topa con algo que solo una persona puede resolver, como aprobar un descuento, abre una solicitud interna y continúa en cuanto la responden.",
   },
   "Follow-up": { es: "Seguimiento" },
+  "Follow-up agendado para": { es: "Seguimiento programado para" },
   "Retomar sozinho quem parou de responder, para o interessado não sumir sem ninguém perceber.": {
     es: "Retomar automáticamente el contacto con quien dejó de responder, para que ningún interesado desaparezca sin que nadie lo note.",
   },
