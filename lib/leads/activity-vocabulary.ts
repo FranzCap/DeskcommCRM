@@ -52,6 +52,14 @@ export type ActivityType =
   | "reactivation_dismissed"
   | "reactivation_expired"
   | "followup_scheduled"
+  /**
+   * O follow-up da FILA B2B saiu (kanban automático, parte C): a mensagem de
+   * retorno foi enviada no WhatsApp. Distinto de `followup_scheduled` (o
+   * retorno foi COMBINADO/agendado) — sem esta linha, o card mostraria o
+   * agendamento e nunca o envio, e "por que ninguém falou com este cliente?"
+   * voltaria a ser a pergunta sem resposta visível.
+   */
+  | "followup_sent"
   // DECISÃO 22 — a agenda na timeline do lead. `appointment_completed` e
   // `appointment_no_show` são o PAR que a DECISÃO 17 exige: sem os dois,
   // "aconteceu" e "faltou" não chegam à timeline, e o Radar não distingue lead
@@ -320,6 +328,10 @@ export const ACTIVITY_LABELS: Record<ActivityType, string> = {
   // quê — e é justamente o cancelamento que o agente precisa enxergar ao
   // retomar, para não repropor o que uma pessoa já desmarcou.
   followup_scheduled: "Retorno agendado",
+  // O ENVIO, não o agendamento: a mensagem de retorno saiu no WhatsApp
+  // (kanban automático, parte C — a fila B2B emite esta linha quando o
+  // follow-up é enviado, e o selo do card some junto).
+  followup_sent: "Follow-up enviado",
   // ⚠️ "Agendamento", não "Consulta". O produto é MULTI-NICHO por design:
   // imobiliária faz visita, agência faz call, obra faz vistoria. "Consulta
   // marcada" seria o vocabulário de UM nicho imposto aos outros quatro, que é o

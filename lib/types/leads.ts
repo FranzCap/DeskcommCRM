@@ -1,4 +1,5 @@
 import type { AnexosDoCampoNoCard } from "@/lib/kanban/anexos-no-card";
+import type { FollowUpPendente } from "@/lib/kanban/followup-no-quadro";
 import type { ScoreBand } from "@/lib/kanban/score-band";
 import type { ResumoDasTarefas } from "@/lib/tarefas/tipos";
 
@@ -199,6 +200,15 @@ export interface Lead {
    * `lib/kanban/tarefas-no-quadro.ts`.
    */
   tarefas?: ResumoDasTarefas;
+  /**
+   * Derivado (não é coluna): o follow-up da fila B2B agendado para este
+   * negócio (`prospecting_queue_items` com `finalidade='followup'` e
+   * `status='pending'`, o mais próximo) — o selo do card do quadro.
+   * Ausente quando não há follow-up pendente: o payload do quadro não
+   * engorda. Ver `lib/kanban/followup-no-quadro.ts`. O selo NUNCA é estágio:
+   * o grafo `lead_state` não tem passo de follow-up.
+   */
+  followup_pendente?: FollowUpPendente;
   /**
    * Derivado (não é coluna): o que os campos `file` do funil TÊM neste negócio
    * — o bloco que o card desenha sem abrir o dossiê (#2829, fatia 1).

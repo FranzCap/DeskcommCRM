@@ -93339,3 +93339,45 @@ BEGIN
       ADD COLUMN ativo boolean NOT NULL DEFAULT false;
   END IF;
 END $$;
+
+-- 9525: Kanban automático, parte C — nascimento em Lead Capturado + etapa chamar-humano
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9525 (mesmas duas curas de dados).
+--
+-- (1) A fonte webhook do FraLib Engine nasce o lead em `default_stage_id`;
+-- a do tenant 2 apontava para Abordado D0 (hint `contacted`) e o card já
+-- nascia "abordado" antes de qualquer envio. Resolve pelo hint `new` do
+-- próprio funil da fonte (nunca id fixo) e só onde o nascimento não é `new`
+-- — as fontes por tenant já nascem em Lead Capturado e são no-op aqui.
+--
+-- (2) A etapa `chamar-humano` (slug que `lib/leads/handoff-stage-move.ts`
+-- já lê como opt-in) nasce nos funis "Prospeccao SDR & Demonstracao" com ao
+-- menos um estágio com hint e sem a etapa. `agent_stage_hint` NULL (handoff
+-- não é passo do grafo `lead_state`), `requires_human` false (a flag tem
+-- sentido inverso), posição max+10. Não move nenhum lead.
+
+UPDATE public.webhook_sources ws
+   SET default_stage_id = novo.id
+  FROM public.crm_stages novo
+ WHERE ws.name LIKE 'FraLib Engine - Site Generation Handoff%'
+   AND ws.default_pipeline_id IS NOT NULL
+   AND novo.pipeline_id = ws.default_pipeline_id
+   AND novo.agent_stage_hint = 'new'
+   AND novo.is_archived = false
+   AND ws.default_stage_id IS DISTINCT FROM novo.id;
+
+INSERT INTO public.crm_stages
+  (organization_id, pipeline_id, name, slug, description, position, color,
+   is_won, is_lost, is_archived, agent_stage_hint, requires_human)
+SELECT p.organization_id, p.id, 'Chamar humano', 'chamar-humano',
+       NULL,
+       COALESCE((SELECT max(position) FROM public.crm_stages s WHERE s.pipeline_id = p.id), 0) + 10,
+       '#F97316', false, false, false, NULL, false
+  FROM public.crm_pipelines p
+ WHERE p.name = 'Prospeccao SDR & Demonstracao'
+   AND EXISTS (SELECT 1 FROM public.crm_stages s
+                WHERE s.pipeline_id = p.id AND s.is_archived = false
+                  AND s.agent_stage_hint IS NOT NULL)
+   AND NOT EXISTS (SELECT 1 FROM public.crm_stages s
+                    WHERE s.pipeline_id = p.id
+                      AND s.slug IN ('chamar-humano', 'chamar_humano'));

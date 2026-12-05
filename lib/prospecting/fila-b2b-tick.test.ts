@@ -45,6 +45,12 @@ const mocks = vi.hoisted(() => ({
   crmLeadExternalId: null as string | null,
   /** Resposta do canal na checagem da ingestão (null = "não deu para saber"). */
   whatsappTemConta: null as boolean | null,
+  /** Linha de `lead_state` do contato (null = sem linha → harness em `new`). */
+  leadStateRow: null as Record<string, unknown> | null,
+  /** `pipeline_ids` da versão publicada do agente que enviou. */
+  funisDoAgente: ["pipe-1"] as string[] | null,
+  /** Atividades gravadas na timeline (`crm_lead_activities`). */
+  atividades: [] as Array<{ tabela: string; linha: Record<string, unknown> }>,
   /** Sessão do canal na fonte de fila (passo 1 do tick). */
   sessaoDaFonte: "chan-1" as string | null,
   conversation: {
@@ -103,6 +109,10 @@ function makeMockDb() {
         select: () => chain,
         eq: () => chain,
         is: () => chain,
+        insert: (row: Record<string, unknown>) => {
+          mocks.atividades.push({ tabela: table, linha: row });
+          return chain;
+        },
         maybeSingle: async () => {
           if (table === "prospecting_campaigns") return { data: { status: "running" }, error: null };
           if (table === "contacts")
@@ -208,6 +218,27 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("FROM public.channel_knobs")) return { rows: mocks.knobsRow ? [mocks.knobsRow] : [] };
   // Follow-up em dias (knob da campanha).
   if (s.includes("config->>'followup_days'")) return { rows: [{ followup_days: mocks.followupDays }] };
+  // Kanban automático, parte C (item 2): o harness do contato.
+  if (s.includes("from lead_state where organization_id"))
+    return { rows: mocks.leadStateRow ? [mocks.leadStateRow] : [] };
+  if (s.includes("insert into lead_state"))
+    return {
+      rows: [
+        {
+          id: "ls-1",
+          organization_id: "org-1",
+          contact_id: "contact-1",
+          stage: "contacted",
+          qualification: {},
+          next_action: null,
+          next_action_seq: 0,
+          updated_at: new Date(),
+        },
+      ],
+    };
+  // Kanban automático, parte C (item 2): os funis da versão publicada.
+  if (s.includes("FROM ai_agents"))
+    return { rows: mocks.funisDoAgente ? [{ pipeline_ids: mocks.funisDoAgente }] : [] };
   // Vínculo FraLib da ponte: external_id do lead do CRM.
   if (s.includes("FROM public.crm_leads"))
     return { rows: mocks.crmLeadExternalId ? [{ external_id: mocks.crmLeadExternalId }] : [] };
@@ -248,6 +279,9 @@ beforeEach(() => {
   mocks.followupDays = "2";
   mocks.crmLeadExternalId = null;
   mocks.whatsappTemConta = null;
+  mocks.leadStateRow = null;
+  mocks.funisDoAgente = ["pipe-1"];
+  mocks.atividades = [];
   mocks.sessaoDaFonte = "chan-1";
   mocks.conversation = {
     status: "open",
@@ -543,5 +577,127 @@ describe("processarItemFilaB2BNoTick — circuito de retorno (H2O, Parte 5)", ()
       JSON.stringify(c.values ?? []).includes("ponte_kanban"),
     );
     expect(rastro).toHaveLength(0);
+  });
+});
+
+/**
+ * KANBAN AUTOMÁTICO, PARTE C (itens 2 e 3).
+ *
+ * O envio com sucesso marca `contacted` no harness (determinístico, sem
+ * modelo) e o espelho leva o card para Abordado D0; o follow-up enviado
+ * deixa uma linha `followup_sent` na timeline do card. A falha do canal
+ * NÃO marca nada: o card fica onde está e o item falha.
+ *
+ * O espelho em si (sync por hint, escopo por funil) é provado no teste do
+ * módulo (`fila-b2b-kanban.test.ts`); aqui a régua é o TICK: o que ele chama
+ * no sucesso, o que ele NÃO chama na falha, e o isolamento por tenant nas
+ * queries que ele emite.
+ */
+describe("processarItemFilaB2BNoTick — kanban automático, parte C", () => {
+  it("envio com sucesso marca contacted: upsert no harness + funis do agente lidos", async () => {
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    // O harness avançou: o upsert grava `contacted` para o contato, na org
+    // do item — e em nenhuma outra.
+    const upserts = chamadasCom("insert into lead_state");
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0]?.values?.[0]).toBe("org-1");
+    expect(upserts[0]?.values?.[1]).toBe("contact-1");
+    expect(upserts[0]?.values?.[2]).toBe("contacted");
+    // O espelho recebeu escopo: os funis da versão publicada do agente.
+    const funis = chamadasCom("FROM ai_agents");
+    expect(funis).toHaveLength(1);
+    expect(funis[0]?.values).toEqual(["org-1", B2B]);
+    // A abordagem NÃO registra follow-up no card (não é follow-up).
+    expect(
+      mocks.atividades.filter((a) => (a.linha as { type?: string }).type === "followup_sent"),
+    ).toHaveLength(0);
+  });
+
+  it("lead já em qualifying: o envio sai, o harness NÃO regride nem regrava", async () => {
+    mocks.leadStateRow = { stage: "qualifying", contact_id: "contact-1" };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    // Transição inválida (qualifying → contacted) é "já avançado", não
+    // erro: nenhum upsert, nenhum espelho, nenhum throw.
+    expect(chamadasCom("insert into lead_state")).toHaveLength(0);
+    expect(chamadasCom("FROM ai_agents")).toHaveLength(0);
+  });
+
+  it("lead já em contacted: o envio sai, sem transição no histórico e sem espelho", async () => {
+    mocks.leadStateRow = { stage: "contacted", contact_id: "contact-1" };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    // No-op idempotente do `applyLeadStateUpdate`: ele ainda reescreve a
+    // linha com os mesmos valores (comportamento pré-existente), mas NÃO
+    // grava transição no histórico e NÃO chama o espelho.
+    expect(chamadasCom("insert into lead_state_transitions")).toHaveLength(0);
+    expect(chamadasCom("FROM ai_agents")).toHaveLength(0);
+  });
+
+  it("falha do canal: NADA de kanban — nem harness, nem funis, nem atividade", async () => {
+    mocks.msgStatus = "failed";
+    mocks.msgErrorCode = "wpp_numero_sem_whatsapp";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({
+      processed: true,
+      queueItemId: "q-1",
+      status: "failed",
+      reason: "wpp_numero_sem_whatsapp",
+    });
+    expect(chamadasCom("insert into lead_state")).toHaveLength(0);
+    expect(chamadasCom("FROM ai_agents")).toHaveLength(0);
+    expect(mocks.atividades).toHaveLength(0);
+  });
+
+  it("follow-up enviado: marca contacted (no-op, já estava) E registra followup_sent no card", async () => {
+    mocks.item = itemBase({ finalidade: "followup", reference: "fralib_lead_42" });
+    mocks.leadStateRow = { stage: "contacted", contact_id: "contact-1" };
+    mocks.crmLeadExternalId = "fralib_lead_42";
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: null,
+      last_outbound_at: "2026-12-05T13:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    // O harness já estava em contacted: nenhuma transição no histórico, nenhum
+    // espelho — e mesmo assim o evento do follow-up é registrado no card.
+    expect(chamadasCom("insert into lead_state_transitions")).toHaveLength(0);
+    expect(chamadasCom("FROM ai_agents")).toHaveLength(0);
+    const enviadas = mocks.atividades.filter(
+      (a) => (a.linha as { type?: string }).type === "followup_sent",
+    );
+    expect(enviadas).toHaveLength(1);
+    expect(enviadas[0]?.tabela).toBe("crm_lead_activities");
+    expect(enviadas[0]?.linha).toMatchObject({
+      organization_id: "org-1",
+      lead_id: "lead-1",
+      source_module: "fila-b2b",
+    });
+  });
+
+  it("isolamento por tenant: nenhuma query do kanban sai sem a org do item", async () => {
+    await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    const doKanban = [
+      ...chamadasCom("insert into lead_state"),
+      ...chamadasCom("FROM ai_agents"),
+    ];
+    expect(doKanban.length).toBeGreaterThan(0);
+    for (const c of doKanban) {
+      expect(c.values?.[0]).toBe("org-1");
+    }
   });
 });
