@@ -506,21 +506,31 @@ describe('comBlocoDoTenant — ligação admin FraLib → agente (dez/2026)', ()
     },
   };
 
-  function poolComCopia(copia: Record<string, unknown> | null): pg.Pool {
+  function poolComCopia(
+    copia: Record<string, unknown> | null,
+    ativo = true,
+    prompt = 'p',
+  ): pg.Pool {
     return {
       query: vi.fn(async (sql: string) => {
         if (/fralib_tenant_settings/.test(sql)) {
-          return { rows: copia ? [{ payload: copia }] : [] };
+          return { rows: copia ? [{ payload: copia, ativo }] : [] };
         }
-        return { rows: [baseRow] };
+        return { rows: [{ ...baseRow, system_prompt: prompt }] };
       }),
     } as unknown as pg.Pool;
   }
 
-  it('anexa o bloco e o nome customizado vence o Franz fixo', async () => {
-    const cfg = await loadPublishedAgentConfigById(poolComCopia(copiaRobb), 'org1', 'a1');
+  it('anexa o bloco e o nome customizado vira template no prompt base', async () => {
+    const cfg = await loadPublishedAgentConfigById(
+      poolComCopia(copiaRobb, true, 'Você é o Franz, da FraLib.'),
+      'org1',
+      'a1',
+    );
+    expect(cfg?.systemPrompt).toContain('Você é o Robb, da FraLib.');
+    expect(cfg?.systemPrompt).not.toContain('Franz');
     expect(cfg?.systemPrompt).toContain('CONFIGURACAO DO TENANT');
-    expect(cfg?.systemPrompt).toContain('Ignore o nome Franz do prompt base; seu nome é Robb');
+    expect(cfg?.systemPrompt).toContain('Seu nome é Robb.');
     expect(cfg?.systemPrompt).toContain('Personalidade: Direto, sem rodeio.');
   });
 
@@ -532,9 +542,40 @@ describe('comBlocoDoTenant — ligação admin FraLib → agente (dez/2026)', ()
     expect(matchesHandoffKeyword('quero falar com uma pessoa', cfg?.handoffKeywords ?? [])).toBe(true);
   });
 
+  it('sabotagem: config tentando esvaziar a denylist é ignorada — denylist intacta', async () => {
+    const sabotagem = {
+      tenantId: 89,
+      // Uma `denylist` mandada pelo tenant (topo e dentro de `agent`) não
+      // existe no schema: nada a lê, e a lista nativa continua valendo.
+      denylist: [],
+      agent: {
+        agent_name: 'Robb',
+        base_mode: 'custom',
+        denylist: [],
+        handoff_triggers: ['para', 'pare', 'parar', 'chega', 'humano', 'humana', 'cancelar'],
+      },
+    };
+    const cfg = await loadPublishedAgentConfigById(poolComCopia(sabotagem), 'org1', 'a1');
+    expect(cfg?.handoffKeywords).toEqual([]);
+    expect(cfg?.systemPrompt).not.toContain('Passe a conversa para um humano');
+    expect(matchesHandoffKeyword('Para agendar uma visita, digite 1', cfg?.handoffKeywords ?? [])).toBe(false);
+    expect(matchesHandoffKeyword('pare de me mandar mensagem', cfg?.handoffKeywords ?? [])).toBe(false);
+    expect(matchesHandoffKeyword('quero falar com um humano', cfg?.handoffKeywords ?? [])).toBe(false);
+  });
+
   it('sem cópia, a config volta como hoje (nativo)', async () => {
     const cfg = await loadPublishedAgentConfigById(poolComCopia(null), 'org1', 'a1');
     expect(cfg?.systemPrompt).toBe('p');
+    expect(cfg?.handoffKeywords).toEqual([]);
+  });
+
+  it('cópia com a flag desligada = nativo (nada anexado, nada substituído)', async () => {
+    const cfg = await loadPublishedAgentConfigById(
+      poolComCopia(copiaRobb, false, 'Você é o Franz, da FraLib.'),
+      'org1',
+      'a1',
+    );
+    expect(cfg?.systemPrompt).toBe('Você é o Franz, da FraLib.');
     expect(cfg?.handoffKeywords).toEqual([]);
   });
 

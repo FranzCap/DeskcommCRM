@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   poolThrows: false,
   /** Cópia do tenant devolvida pela query de `fralib_tenant_settings` (null = sem cópia). */
   tenantCopy: null as Record<string, unknown> | null,
+  /** Flag `ativo` da linha da cópia (migration 9524) — false = tenant desligado. */
+  tenantAtivo: true,
 }));
 
 vi.mock("@/lib/agent-engine/agent/agent-config", () => ({
@@ -48,7 +50,7 @@ function fakePool(): unknown {
       if (String(sql).includes("FROM public.contacts")) return { rows: [mocks.contato] };
       if (String(sql).includes("FROM public.crm_leads")) return { rows: [{ title: mocks.leadTitle }] };
       if (String(sql).includes("fralib_tenant_settings"))
-        return { rows: mocks.tenantCopy ? [{ payload: mocks.tenantCopy }] : [] };
+        return { rows: mocks.tenantCopy ? [{ payload: mocks.tenantCopy, ativo: mocks.tenantAtivo }] : [] };
       throw new Error(`SQL não previsto no dublê: ${String(sql).slice(0, 80)}`);
     }),
   };
@@ -76,6 +78,7 @@ beforeEach(() => {
   mocks.modelThrows = false;
   mocks.poolThrows = false;
   mocks.tenantCopy = null;
+  mocks.tenantAtivo = true;
   vi.mocked(runModelCall).mockClear();
 });
 
@@ -194,7 +197,7 @@ describe("gerarAbordagemDaFila", () => {
     }
   });
 
-  it("bloco do tenant: nome customizado vence o Franz do prompt base", async () => {
+  it("bloco do tenant: nome customizado vira template no prompt base", async () => {
     mocks.agentConfig = { ...mocks.agentConfig, systemPrompt: "Você é o Franz, da FraLib." };
     mocks.tenantCopy = {
       tenantId: 89,
@@ -203,8 +206,10 @@ describe("gerarAbordagemDaFila", () => {
     const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    expect(String(chamada.system)).toContain("Você é o Robb, da FraLib.");
+    expect(String(chamada.system)).not.toContain("Franz");
+    expect(String(chamada.system)).not.toContain("Ignore o nome Franz");
     expect(String(chamada.system)).toContain("CONFIGURACAO DO TENANT");
-    expect(String(chamada.system)).toContain("Ignore o nome Franz do prompt base; seu nome é Robb");
     expect(String(chamada.system)).toContain("Personalidade: Direto, sem rodeio.");
   });
 
@@ -215,10 +220,25 @@ describe("gerarAbordagemDaFila", () => {
     expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
   });
 
+  it("bloco do tenant: flag desligada = prompt como hoje, mesmo com cópia", async () => {
+    mocks.agentConfig = { ...mocks.agentConfig, systemPrompt: "Você é o Franz, da FraLib." };
+    mocks.tenantCopy = {
+      tenantId: 89,
+      agent: { agent_name: "Robb", base_mode: "custom", personality: "Direto, sem rodeio." },
+    };
+    mocks.tenantAtivo = false;
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    expect(String(chamada.system)).toContain("Você é o Franz, da FraLib.");
+    expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
+    expect(String(chamada.system)).not.toContain("Robb");
+  });
+
   it("bloco do tenant: não duplica quando o prompt já o traz", async () => {
     mocks.agentConfig = {
       ...mocks.agentConfig,
-      systemPrompt: "Você é o Franz, da FraLib.\n\n[CONFIGURACAO DO TENANT]\nIgnore o nome Franz do prompt base; seu nome é Robb.",
+      systemPrompt: "Você é o Robb, da FraLib.\n\n[CONFIGURACAO DO TENANT]\nSeu nome é Robb. Apresente-se como Robb e assine como Robb.",
     };
     mocks.tenantCopy = {
       tenantId: 89,

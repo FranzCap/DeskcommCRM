@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  aplicarConfigDoTenantAoPrompt,
   carregarCopiaDoTenant,
   carregarKnobsDaFila,
   converterDiasBloqueadosParaProspeccao,
+  gatilhosUteisDeHandoffDoTenant,
   KNOBS_DA_FILA_PADRAO,
   lerFollowUpDiasDaCampanha,
+  linhaDoHorarioDoTenant,
   montarBlocoConfiguracaoDoTenant,
   resolverJanelaDeResposta,
   schemaSyncFralib,
@@ -15,8 +18,15 @@ import {
  * LIGAÇÃO ADMIN FRALIB → AGENTE → FILA (dez/2026).
  *
  * O que estes testes provam:
- * - o bloco "CONFIGURACAO DO TENANT" diz "ignore o nome Franz" quando o nome
- *   do admin é outro (Robb), e some no modo nativo / sem cópia;
+ * - o bloco "CONFIGURACAO DO TENANT" traz nome, objetivo, personalidade,
+ *   conhecimento, regras, gatilhos e o horário SÓ como informação; o nome
+ *   NÃO vive mais no bloco como "ignore o Franz" — o prompt base vira
+ *   template (`aplicarConfigDoTenantAoPrompt` substitui o "Franz" fixo pelo
+ *   `agent_name`) e o bloco só reforça o nome;
+ * - a cópia só vale com a flag `ativo` ligada (migration 9524): cópia com
+ *   flag desligada ou sem a coluna é nativo, como sem cópia;
+ * - os gatilhos passam pelo MESMO filtro de palavras comuns da denylist no
+ *   texto do bloco e na keyword: "para" nunca ganha força de handoff;
  * - o `response_mode` do seletor mapeia: always → 0–24h, same_as_outbound →
  *   janela de envio, never → segurar para humano, sem modo → nulo (nativo);
  * - dias bloqueados (Python seg=0..dom=6) viram dias de prospecção (JS
@@ -53,25 +63,29 @@ const copiaRobb: ConfigTenantFralib = {
 };
 
 describe("montarBlocoConfiguracaoDoTenant", () => {
-  it("nome customizado vence o Franz fixo do prompt base", () => {
+  it("nome customizado, objetivo, personalidade, conhecimento, regras, gatilhos e horário", () => {
     const bloco = montarBlocoConfiguracaoDoTenant(copiaRobb);
     expect(bloco).toContain("CONFIGURACAO DO TENANT");
-    expect(bloco).toContain("Ignore o nome Franz do prompt base; seu nome é Robb");
+    expect(bloco).toContain("Seu nome é Robb. Apresente-se como Robb e assine como Robb.");
+    expect(bloco).not.toContain("Ignore o nome Franz");
     expect(bloco).toContain("Objetivo: Qualificar o lead e passar para o humano");
     expect(bloco).toContain("Personalidade: Direto, sem rodeio.");
     expect(bloco).toContain("Conhecimento próprio do tenant");
     expect(bloco).toContain("Nunca prometa prazo sem confirmar.");
     expect(bloco).toContain("quero falar com uma pessoa");
     expect(bloco).toContain("SOMAM-SE às guardas do CRM");
+    expect(bloco).toContain("Horário de atendimento configurado pelo tenant: 9h–18h");
+    expect(bloco).toContain("Dias sem atendimento: domingo");
+    expect(bloco).toContain("Somente informação — não altera janelas de envio ou resposta.");
   });
 
-  it("nome Franz não precisa da linha de override", () => {
+  it("nome Franz não precisa de override — a linha é a mesma, sem 'ignore'", () => {
     const bloco = montarBlocoConfiguracaoDoTenant({
       tenantId: 2,
       agent: { agent_name: "Franz", base_mode: "custom" },
       origem: "sync_fralib",
     });
-    expect(bloco).toContain("Seu nome é Franz.");
+    expect(bloco).toContain("Seu nome é Franz. Apresente-se como Franz e assine como Franz.");
     expect(bloco).not.toContain("ignore o nome Franz");
   });
 
@@ -85,6 +99,110 @@ describe("montarBlocoConfiguracaoDoTenant", () => {
       }),
     ).toBeNull();
     expect(montarBlocoConfiguracaoDoTenant({ tenantId: 90, origem: "sync_fralib" })).toBeNull();
+  });
+
+  it("sabotagem: gatilho com palavra comum some do texto do bloco", () => {
+    const bloco = montarBlocoConfiguracaoDoTenant({
+      tenantId: 89,
+      agent: {
+        agent_name: "Robb",
+        base_mode: "custom",
+        handoff_triggers: ["para", "pare", "cancelar", "quero falar com uma pessoa"],
+      },
+      origem: "sync_fralib",
+    });
+    expect(bloco).toContain("quero falar com uma pessoa");
+    expect(bloco).not.toContain("quando o lead: para");
+    expect(bloco).not.toContain("pare");
+    expect(bloco).not.toContain("cancelar");
+  });
+
+  it("só gatilhos comuns = sem linha de handoff no bloco", () => {
+    const bloco = montarBlocoConfiguracaoDoTenant({
+      tenantId: 89,
+      agent: {
+        agent_name: "Robb",
+        base_mode: "custom",
+        handoff_triggers: ["para", "humano"],
+      },
+      origem: "sync_fralib",
+    });
+    expect(bloco).not.toContain("Passe a conversa para um humano");
+  });
+});
+
+describe("gatilhosUteisDeHandoffDoTenant", () => {
+  it("tira as comuns e mantém as específicas, com trim", () => {
+    expect(
+      gatilhosUteisDeHandoffDoTenant({
+        tenantId: 89,
+        agent: {
+          base_mode: "custom",
+          handoff_triggers: ["para", "  quero falar com uma pessoa  ", "humano", ""],
+        },
+        origem: "sync_fralib",
+      }),
+    ).toEqual(["quero falar com uma pessoa"]);
+  });
+  it("sem cópia = vazio", () => {
+    expect(gatilhosUteisDeHandoffDoTenant(null)).toEqual([]);
+  });
+});
+
+describe("linhaDoHorarioDoTenant", () => {
+  it("janela + dias bloqueados em pt-BR, marcada como informação", () => {
+    expect(
+      linhaDoHorarioDoTenant({ start_hour: 9, end_hour: 18, blocked_days: [6] }),
+    ).toContain("9h–18h");
+    expect(
+      linhaDoHorarioDoTenant({ start_hour: 9, end_hour: 18, blocked_days: [6] }),
+    ).toContain("Dias sem atendimento: domingo");
+  });
+  it("sem schedule = null; sem janela nem dias = null", () => {
+    expect(linhaDoHorarioDoTenant(undefined)).toBeNull();
+    expect(linhaDoHorarioDoTenant({})).toBeNull();
+  });
+});
+
+describe("aplicarConfigDoTenantAoPrompt — o prompt base vira template", () => {
+  const base = "Você é o Franz, da FraLib (e somente Franz; responda sempre em português).";
+  it("substitui o Franz fixo pelo agent_name e anexa o bloco", () => {
+    const prompt = aplicarConfigDoTenantAoPrompt(base, copiaRobb);
+    expect(prompt).toContain("Você é o Robb, da FraLib (e somente Robb;");
+    expect(prompt).not.toContain("Franz");
+    expect(prompt).toContain("[CONFIGURACAO DO TENANT]");
+    expect(prompt).toContain("Seu nome é Robb.");
+  });
+  it("idempotente: segunda aplicação não duplica nem re-substitui", () => {
+    const uma = aplicarConfigDoTenantAoPrompt(base, copiaRobb);
+    const duas = aplicarConfigDoTenantAoPrompt(uma, copiaRobb);
+    expect(duas).toBe(uma);
+    expect(duas.split("CONFIGURACAO DO TENANT")).toHaveLength(2);
+  });
+  it("sem cópia = byte-idêntico (a mesma string)", () => {
+    expect(aplicarConfigDoTenantAoPrompt(base, null)).toBe(base);
+  });
+  it("base_mode native = byte-idêntico, sem bloco nem substituição", () => {
+    const nativa: ConfigTenantFralib = {
+      tenantId: 2,
+      agent: { agent_name: "Robb", base_mode: "native" },
+      origem: "sync_fralib",
+    };
+    expect(aplicarConfigDoTenantAoPrompt(base, nativa)).toBe(base);
+  });
+  it("agent_name Franz = sem substituição (o nome já é o da base)", () => {
+    const franz: ConfigTenantFralib = {
+      tenantId: 2,
+      agent: { agent_name: "Franz", base_mode: "custom" },
+      origem: "sync_fralib",
+    };
+    expect(aplicarConfigDoTenantAoPrompt(base, franz)).toContain("Você é o Franz, da FraLib");
+  });
+  it("prompt sem Franz: o nome chega só pelo bloco", () => {
+    const semFranz = "Você é o SDR da FraLib.";
+    const prompt = aplicarConfigDoTenantAoPrompt(semFranz, copiaRobb);
+    expect(prompt).toContain("Você é o SDR da FraLib.");
+    expect(prompt).toContain("Seu nome é Robb.");
   });
 });
 
@@ -183,14 +301,30 @@ function poolCom(sqlParaRows: (sql: string) => unknown[] | null) {
 }
 
 describe("carregarCopiaDoTenant", () => {
-  it("devolve a cópia quando há fonte de fila + linha guardada", async () => {
+  it("devolve a cópia quando há fonte de fila + linha guardada COM a flag ligada", async () => {
+    const pool = poolCom((sql) =>
+      sql.includes("fralib_tenant_settings")
+        ? [{ payload: { tenantId: 89, agent: { base_mode: "custom" } }, ativo: true }]
+        : null,
+    );
+    const copia = await carregarCopiaDoTenant(pool, "org-1");
+    expect(copia?.tenantId).toBe(89);
+  });
+  it("flag desligada = null (nativo), mesmo com cópia guardada", async () => {
+    const pool = poolCom((sql) =>
+      sql.includes("fralib_tenant_settings")
+        ? [{ payload: { tenantId: 89, agent: { base_mode: "custom" } }, ativo: false }]
+        : null,
+    );
+    expect(await carregarCopiaDoTenant(pool, "org-1")).toBeNull();
+  });
+  it("linha sem a coluna ativo (antes da 9524) = null — fail-closed", async () => {
     const pool = poolCom((sql) =>
       sql.includes("fralib_tenant_settings")
         ? [{ payload: { tenantId: 89, agent: { base_mode: "custom" } } }]
         : null,
     );
-    const copia = await carregarCopiaDoTenant(pool, "org-1");
-    expect(copia?.tenantId).toBe(89);
+    expect(await carregarCopiaDoTenant(pool, "org-1")).toBeNull();
   });
   it("sem cópia → null (nativo), sem lançar", async () => {
     const pool = poolCom(() => []);
@@ -204,9 +338,21 @@ describe("carregarCopiaDoTenant", () => {
     } as unknown as Parameters<typeof carregarCopiaDoTenant>[0];
     expect(await carregarCopiaDoTenant(pool, "org-1")).toBeNull();
   });
+  it("isolamento por tenant: a cópia da org A nunca é lida pela org B", async () => {
+    const pool = {
+      query: vi.fn(async (_sql: string, params: unknown[]) => ({
+        rows:
+          params?.[0] === "org-A"
+            ? [{ payload: { tenantId: 89, agent: { base_mode: "custom" } }, ativo: true }]
+            : [],
+      })),
+    } as unknown as Parameters<typeof carregarCopiaDoTenant>[0];
+    expect((await carregarCopiaDoTenant(pool, "org-A"))?.tenantId).toBe(89);
+    expect(await carregarCopiaDoTenant(pool, "org-B")).toBeNull();
+  });
   it("cópia inválida (sem tenantId) → null", async () => {
     const pool = poolCom((sql) =>
-      sql.includes("fralib_tenant_settings") ? [{ payload: { foo: 1 } }] : null,
+      sql.includes("fralib_tenant_settings") ? [{ payload: { foo: 1 }, ativo: true }] : null,
     );
     expect(await carregarCopiaDoTenant(pool, "org-1")).toBeNull();
   });
