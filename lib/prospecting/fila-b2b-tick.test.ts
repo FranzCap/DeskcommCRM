@@ -43,6 +43,8 @@ const mocks = vi.hoisted(() => ({
   followupDays: "2",
   /** `crm_leads.external_id` do lead (vínculo FraLib da ponte). */
   crmLeadExternalId: null as string | null,
+  /** Resposta do canal na checagem da ingestão (null = "não deu para saber"). */
+  whatsappTemConta: null as boolean | null,
   /** Sessão do canal na fonte de fila (passo 1 do tick). */
   sessaoDaFonte: "chan-1" as string | null,
   conversation: {
@@ -79,6 +81,15 @@ vi.mock("@/lib/supabase/admin", () => ({
 vi.mock("@/lib/atendimento/origem", () => ({
   readServiceBoundarySupabase: vi.fn(async () => null),
   assertServiceBoundarySupabase: vi.fn(async () => undefined),
+}));
+
+/** O canal é pedido pela porta do seam (`@/lib/channels`), nunca pelo nome do provider. */
+vi.mock("@/lib/channels", () => ({
+  provedoresQueConferemNumero: () => ["canal-pareado"],
+  getAdapter: () => ({
+    numeroTemConta: vi.fn(async () => mocks.whatsappTemConta),
+  }),
+  resolveSessionRef: (c: { ref: string }) => c.ref,
 }));
 
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
@@ -200,6 +211,13 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   // Vínculo FraLib da ponte: external_id do lead do CRM.
   if (s.includes("FROM public.crm_leads"))
     return { rows: mocks.crmLeadExternalId ? [{ external_id: mocks.crmLeadExternalId }] : [] };
+  // Checagem da ingestão (H2O, Parte 4): telefone do contato.
+  if (s.includes("FROM public.contacts") && s.includes("phone_number"))
+    return { rows: [{ phone_number: "556635319833" }] };
+  // A sessão do canal, carregada pela porta do seam (`consultaPelaConexao`)
+  // quando o tick enfileira o follow-up.
+  if (s.includes("from channel_sessions") && s.includes("provider = any"))
+    return { rows: [{ id: "chan-1", provider: "canal-pareado", ref: "sessao-1" }] };
   if (s.includes("prospecting_queue_events")) return { rows: [] };
   // UPDATEs de status / next_send_at / sticky
   if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
@@ -229,6 +247,7 @@ beforeEach(() => {
   mocks.knobsRow = null;
   mocks.followupDays = "2";
   mocks.crmLeadExternalId = null;
+  mocks.whatsappTemConta = null;
   mocks.sessaoDaFonte = "chan-1";
   mocks.conversation = {
     status: "open",
@@ -473,5 +492,56 @@ describe("processarItemFilaB2BNoTick — knobs do canal", () => {
     );
     expect(rastro).toHaveLength(1);
     expect(rastro[0]?.values?.[2]).toBe("ponte_kanban_falhou");
+  });
+});
+
+/**
+ * O CIRCUITO DE RETORNO (H2O, Parte 5): o envio falhou porque o número não
+ * tem WhatsApp — o item falha E a ponte avisa a FraLib (`sem_whatsapp`),
+ * fire-and-forget com rastro, sem derrubar o tick. Só o motivo exato
+ * `numero_sem_whatsapp` dispara a ponte; qualquer outra falha não.
+ */
+describe("processarItemFilaB2BNoTick — circuito de retorno (H2O, Parte 5)", () => {
+  it("numero_sem_whatsapp → item failed E ponte sem_whatsapp com rastro", async () => {
+    mocks.msgStatus = "failed";
+    mocks.msgErrorCode = "numero_sem_whatsapp";
+    mocks.crmLeadExternalId = "fralib_lead_42";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({
+      processed: true,
+      queueItemId: "q-1",
+      status: "failed",
+      reason: "numero_sem_whatsapp",
+    });
+    // A ponte é fire-and-forget: espera o rastro assentar.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const rastro = chamadasCom("INSERT INTO public.prospecting_queue_events").filter((c) =>
+      JSON.stringify(c.values ?? []).includes("ponte_kanban"),
+    );
+    expect(rastro).toHaveLength(1);
+    expect(rastro[0]?.values?.[2]).toBe("ponte_kanban_falhou");
+    expect(JSON.stringify(rastro[0]?.values ?? [])).toContain("sem_whatsapp");
+  });
+
+  it("outra falha no canal → sem ponte: só numero_sem_whatsapp avisa a FraLib", async () => {
+    mocks.msgStatus = "failed";
+    mocks.msgErrorCode = "wpp_numero_sem_whatsapp";
+    mocks.crmLeadExternalId = "fralib_lead_42";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({
+      processed: true,
+      queueItemId: "q-1",
+      status: "failed",
+      reason: "wpp_numero_sem_whatsapp",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const rastro = chamadasCom("INSERT INTO public.prospecting_queue_events").filter((c) =>
+      JSON.stringify(c.values ?? []).includes("ponte_kanban"),
+    );
+    expect(rastro).toHaveLength(0);
   });
 });

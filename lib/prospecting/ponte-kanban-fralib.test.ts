@@ -15,7 +15,9 @@ import {
  *
  * O que estes testes provam:
  * - o dicionário canônico é exatamente o que o kanban reconhece (nada fora
- *   dele sai — stage inventado é recusado ANTES do HTTP);
+ *   dele sai — stage inventado é recusado ANTES do HTTP), mais o
+ *   `sem_whatsapp` do H2O (Parte 5), que a FraLib só aceita depois da PR do
+ *   vocabulário no fralib-core — até lá, 422 best-effort;
  * - o mapeamento evento → stage: follow-up → f1, qualificado, negociação,
  *   won + convertido, opt-out → lost + descartado, handoff → handoff;
  * - a primeira resposta é julgada pelo MODELO com evidência: qualifying →
@@ -31,7 +33,7 @@ import {
  */
 
 describe("dicionário canônico de sdr_stage", () => {
-  it("tem exatamente os 10 valores que o kanban reconhece", () => {
+  it("tem exatamente os 10 valores que o kanban reconhece + sem_whatsapp (H2O)", () => {
     expect([...SDR_STAGES_CANONICOS]).toEqual([
       "pendente_wpp",
       "hook",
@@ -43,6 +45,9 @@ describe("dicionário canônico de sdr_stage", () => {
       "negotiation",
       "won",
       "lost",
+      // H2O, Parte 5: sai desde já; a FraLib só o aceita depois da PR do
+      // vocabulário no fralib-core — até lá, 422 best-effort.
+      "sem_whatsapp",
     ]);
   });
   it("recusa stage fora do dicionário", () => {
@@ -97,6 +102,11 @@ describe("mapearEventoParaStage", () => {
     expect(mapearEventoParaStage({ tipo: "handoff" })).toEqual({ stage: "handoff" });
     expect(mapearEventoParaStage({ tipo: "avanço_do_lead_state", passo: "lost" })).toBeNull();
     expect(mapearEventoParaStage({ tipo: "avanço_do_lead_state", passo: "contacted" })).toBeNull();
+  });
+  it("número sem WhatsApp (H2O, Parte 5) → sem_whatsapp", () => {
+    expect(mapearEventoParaStage({ tipo: "numero_sem_whatsapp" })).toEqual({
+      stage: "sem_whatsapp",
+    });
   });
 });
 
@@ -242,5 +252,53 @@ describe("notificarEventoDaPonte", () => {
     );
     expect(r).toEqual({ ok: false, motivo: "sem_stage" });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("numero_sem_whatsapp (H2O, Parte 5) → POST sem_whatsapp com o vínculo", async () => {
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200 }) as Response);
+    const pool = poolCom((sql) => {
+      if (sql.includes("fila_b2b_tenant_id")) return [{ fila_b2b_tenant_id: 2 }];
+      if (sql.includes("FROM public.crm_leads") && sql.includes("id = $2"))
+        return [{ external_id: "fralib_lead_42" }];
+      return [];
+    });
+    const r = await notificarEventoDaPonte(
+      pool,
+      "org-1",
+      { crmLeadId: "lead-1", queueItemId: "q-1" },
+      { tipo: "numero_sem_whatsapp" },
+      {
+        baseUrl: "https://fralib.test",
+        token: "t".repeat(32),
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      },
+    );
+    expect(r).toEqual({ ok: true });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://fralib.test/api/leads/42/sdr-stage");
+    expect(JSON.parse(String(init.body))).toEqual({ tenant_id: 2, sdr_stage: "sem_whatsapp" });
+  });
+
+  it("422 da FraLib (vocabulário ainda sem sem_whatsapp) → falha_http, nunca exceção", async () => {
+    const fetch422 = vi.fn(async () => ({ ok: false, status: 422 }) as Response);
+    const pool = poolCom((sql) => {
+      if (sql.includes("fila_b2b_tenant_id")) return [{ fila_b2b_tenant_id: 2 }];
+      if (sql.includes("FROM public.crm_leads") && sql.includes("id = $2"))
+        return [{ external_id: "fralib_lead_42" }];
+      return [];
+    });
+    const r = await notificarEventoDaPonte(
+      pool,
+      "org-1",
+      { crmLeadId: "lead-1", queueItemId: "q-1" },
+      { tipo: "numero_sem_whatsapp" },
+      {
+        baseUrl: "https://fralib.test",
+        token: "t".repeat(32),
+        fetchImpl: fetch422 as unknown as typeof fetch,
+      },
+    );
+    expect(r).toEqual({ ok: false, motivo: "falha_http" });
   });
 });

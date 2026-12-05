@@ -21,8 +21,26 @@ import { enfileirarItemFilaB2B, type EnqueueFilaB2BInput } from "./fila-b2b-stor
 const h = vi.hoisted(() => ({
   ativoExistente: false,
   insertsNaFila: 0,
+  insertsBaseLegal: 0,
   /** valores do último INSERT na fila (ordem das colunas do INSERT). */
   ultimoInsertFila: null as unknown[] | null,
+  /** Resposta do canal na checagem da ingestão (null = "não deu para saber"). */
+  temConta: null as boolean | null,
+  chamadasNumeroTemConta: 0,
+  /** `phone_number` do contato (null = sem telefone). */
+  telefoneDoContato: "556635319833" as string | null,
+}));
+
+/** O canal é pedido pela porta do seam (`@/lib/channels`), nunca pelo nome do provider. */
+vi.mock("@/lib/channels", () => ({
+  provedoresQueConferemNumero: () => ["canal-pareado"],
+  getAdapter: () => ({
+    numeroTemConta: vi.fn(async () => {
+      h.chamadasNumeroTemConta += 1;
+      return h.temConta;
+    }),
+  }),
+  resolveSessionRef: (c: { ref: string }) => c.ref,
 }));
 
 function fakePool(): unknown {
@@ -30,6 +48,7 @@ function fakePool(): unknown {
     const s = String(sql);
     if (s === "BEGIN" || s === "COMMIT" || s === "ROLLBACK") return { rows: [] };
     if (s.includes("prospecting_legal_bases")) {
+      h.insertsBaseLegal += 1;
       return { rows: [{ id: "lb-1", revoked_at: null }] };
     }
     if (s.includes("SELECT id FROM public.prospecting_queue_items")) {
@@ -43,7 +62,19 @@ function fakePool(): unknown {
     if (s.includes("prospecting_queue_events")) return { rows: [] };
     throw new Error(`SQL não previsto no dublê: ${s.slice(0, 80)}`);
   });
-  return { connect: async () => ({ query, release: () => {} }) };
+  // A checagem da ingestão (H2O, Parte 4) lê o telefone no pool, antes da transação.
+  const queryPool = vi.fn(async (sql: string) => {
+    if (String(sql).includes("FROM public.contacts")) {
+      return { rows: h.telefoneDoContato ? [{ phone_number: h.telefoneDoContato }] : [] };
+    }
+    // A sessão do canal, carregada pela porta do seam (`consultaPelaConexao`):
+    // provider capaz de perguntar, com o ref que o adapter usa.
+    if (String(sql).includes("from channel_sessions")) {
+      return { rows: [{ id: "chan-1", provider: "canal-pareado", ref: "sessao-1" }] };
+    }
+    throw new Error(`SQL de pool não previsto no dublê: ${String(sql).slice(0, 80)}`);
+  });
+  return { query: queryPool, connect: async () => ({ query, release: () => {} }) };
 }
 
 function entrada(overrides: Partial<EnqueueFilaB2BInput> = {}): EnqueueFilaB2BInput {
@@ -67,7 +98,11 @@ function entrada(overrides: Partial<EnqueueFilaB2BInput> = {}): EnqueueFilaB2BIn
 beforeEach(() => {
   h.ativoExistente = false;
   h.insertsNaFila = 0;
+  h.insertsBaseLegal = 0;
   h.ultimoInsertFila = null;
+  h.temConta = null;
+  h.chamadasNumeroTemConta = 0;
+  h.telefoneDoContato = "556635319833";
 });
 
 describe("enfileirarItemFilaB2B — dedupe por (org, lead, campanha)", () => {
@@ -132,5 +167,70 @@ describe("enfileirarItemFilaB2B — rewire: o agente sai da origem, não do cham
     expect(res.created).toBe(true);
     expect(h.ultimoInsertFila?.[FINALIDADE]).toBe("followup");
     expect(h.ultimoInsertFila?.[NEXT_SEND_AT]).toBe(quando.toISOString());
+  });
+});
+
+describe("enfileirarItemFilaB2B — checagem na ingestão (H2O, Parte 4)", () => {
+  it("telefone sem WhatsApp → recusado sem_whatsapp, sem base legal e sem item", async () => {
+    h.temConta = false;
+
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
+
+    expect(res).toMatchObject({
+      created: false,
+      queueItemId: null,
+      legalBasisId: null,
+      reason: "sem_whatsapp",
+    });
+    expect(h.chamadasNumeroTemConta).toBe(1);
+    expect(h.insertsBaseLegal, "a recusa é antes da transação: nada de base legal").toBe(0);
+    expect(h.insertsNaFila).toBe(0);
+  });
+
+  it("telefone com WhatsApp → enfileira normal", async () => {
+    h.temConta = true;
+
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
+
+    expect(res.created).toBe(true);
+    expect(h.insertsNaFila).toBe(1);
+    expect(h.insertsBaseLegal).toBe(1);
+  });
+
+  it("consulta indisponível (null) → fail-open, enfileira como antes", async () => {
+    h.temConta = null;
+
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
+
+    expect(res.created).toBe(true);
+    expect(h.insertsNaFila).toBe(1);
+  });
+
+  it("sem sessão do canal → nem pergunta, enfileira", async () => {
+    h.temConta = false;
+
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ channelSessionId: null }));
+
+    expect(res.created).toBe(true);
+    expect(h.chamadasNumeroTemConta).toBe(0);
+  });
+
+  it("sem contato → nem pergunta, enfileira", async () => {
+    h.temConta = false;
+
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ contactId: null }));
+
+    expect(res.created).toBe(true);
+    expect(h.chamadasNumeroTemConta).toBe(0);
+  });
+
+  it("contato sem telefone → fail-open, enfileira sem perguntar", async () => {
+    h.temConta = false;
+    h.telefoneDoContato = null;
+
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
+
+    expect(res.created).toBe(true);
+    expect(h.chamadasNumeroTemConta).toBe(0);
   });
 });
