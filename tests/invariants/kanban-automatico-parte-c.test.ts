@@ -55,10 +55,13 @@ const LEAD = "dddddddd-9524-4000-8000-000000000031";
 const FIXTURES = `
 insert into public.organizations (id, slug, legal_name, display_name)
   values ('${ORG}', 'org-9524', 'Org 9524', 'Org 9524') on conflict do nothing;
+-- O trigger trg_seed_default_pipeline_for_org já criou "Pedidos"/"pedidos"
+-- ao inserir a org (funil padrão, is_default=true). O segundo funil usa
+-- outro slug para não colidir em uniq_crm_pipelines_org_slug.
 insert into public.crm_pipelines (id, organization_id, name, slug)
   values
     ('${PIPE_SDR}', '${ORG}', 'Prospeccao SDR & Demonstracao', 'prospeccao-sdr'),
-    ('${PIPE_OUTRO}', '${ORG}', 'Pedidos', 'pedidos')
+    ('${PIPE_OUTRO}', '${ORG}', 'Outros', 'outros')
   on conflict do nothing;
 insert into public.crm_stages (id, organization_id, pipeline_id, name, slug, position, color, agent_stage_hint, is_won, is_lost)
   values
