@@ -20,6 +20,7 @@ function makeItem(overrides: Partial<ReservedQueueItem> = {}): ReservedQueueItem
     conversation_id: "conv-1",
     site_url: "https://app.seunegociofralib.site/sites/2/demo/",
     external_id: null,
+    indicacao: null,
     reference: "ref-1",
     attempts: 1,
     ...overrides,

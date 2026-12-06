@@ -87068,6 +87068,49 @@ grant select on table public.storage_redaction_queue to authenticated;
 
 
 
+-- 9526 (parte 4 — função e gatilho LGPD): fica ANTES da VARREDURA anon, e não
+-- junto com o resto do apêndice (que fica no fim do arquivo, depois da 9514).
+-- Nenhuma função pode nascer depois da varredura; o corpo em plpgsql não é
+-- validado na criação, então a tabela `contatos_indicados` (que só nasce no
+-- apêndice da 9526, depois da 9514) não precisa existir ainda. O gatilho é
+-- em `contacts`, que já existe. Precedente do apêndice dividido: a 9513.
+
+-- (4) LGPD: anonimizar o contato indicado redige o que foi passado dele.
+-- telefone_passado e nome_passado SÃO o dado pessoal do indicado (o telefone
+-- e o nome que vieram no cartão compartilhado); motivo_recusa é texto livre
+-- que pode nomeá-lo. A porta é a virada de `is_anonymized` em `contacts` — o
+-- mesmo desenho da 0391 (9419) — por onde passam os DOIS caminhos de
+-- anonimização. A LINHA fica (é a trilha de auditoria da indicação); só o
+-- dado pessoal some. O vínculo com quem passou (indicado_por_contato_id)
+-- fica: é só identificador, e o contato de quem passou já é anonimizado na
+-- própria `contacts`.
+create or replace function public.fn_contatos_indicados_do_contato_anonimizado()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.is_anonymized and not coalesce(old.is_anonymized, false) then
+    update public.contatos_indicados
+       set telefone_passado = '[redigido]',
+           nome_passado = null,
+           motivo_recusa = null
+     where organization_id = new.organization_id
+       and contato_id = new.id;
+  end if;
+  return null;
+end;
+$$;
+
+revoke all on function public.fn_contatos_indicados_do_contato_anonimizado() from public;
+revoke execute on function public.fn_contatos_indicados_do_contato_anonimizado() from anon, authenticated;
+
+drop trigger if exists trg_contatos_indicados_do_contato_anonimizado on public.contacts;
+create trigger trg_contatos_indicados_do_contato_anonimizado
+  after update of is_anonymized on public.contacts
+  for each row execute function public.fn_contatos_indicados_do_contato_anonimizado();
+
 -- ---- VARREDURA anon: função nova nasce exposta em quem ATUALIZA (migration 0116) ----
 --
 -- ⚠️ DE PROPÓSITO, NENHUMA FUNÇÃO É CRIADA DEPOIS DESTE BLOCO. Apêndice que cria
@@ -93094,13 +93137,17 @@ UPDATE public.webhook_sources ws
 -- ---------------------------------------------------------------------------
 -- `drop` antes do `add` porque `add constraint` não é idempotente, e num clone
 -- que já tem a constraint a versão vigente é esta.
+-- Este é o BLOCO ÚNICO dos dois CHECKs de origin (uma constraint, um bloco):
+-- a 9526 ampliou o vocabulário com 'contato_indicado' AQUI, em vez de recriar
+-- as constraints num segundo bloco — recriar quebra o re-apply do update.sh
+-- num banco com dados da origem nova (ver baseline-constraint-reconstruida).
 alter table public.prospecting_legal_bases drop constraint if exists prospecting_legal_bases_origin_check;
 alter table public.prospecting_legal_bases add constraint prospecting_legal_bases_origin_check
-  check (origin in ('site_gerado', 'hunter_b2b'));
+  check (origin in ('site_gerado', 'hunter_b2b', 'contato_indicado'));
 
 alter table public.prospecting_queue_items drop constraint if exists prospecting_queue_items_origin_check;
 alter table public.prospecting_queue_items add constraint prospecting_queue_items_origin_check
-  check (origin in ('site_gerado', 'hunter_b2b'));
+  check (origin in ('site_gerado', 'hunter_b2b', 'contato_indicado'));
 
 -- ---------------------------------------------------------------------------
 -- 9518: Rewire do disparo da Fila B2B (finalidade + agente hunter corrigido)
@@ -93381,3 +93428,80 @@ SELECT p.organization_id, p.id, 'Chamar humano', 'chamar-humano',
    AND NOT EXISTS (SELECT 1 FROM public.crm_stages s
                     WHERE s.pipeline_id = p.id
                       AND s.slug IN ('chamar-humano', 'chamar_humano'));
+
+-- 9526: Contato passado vira abordagem ao decisor (contato_indicado)
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9526.
+--
+-- (1) Origem nova 'contato_indicado': nos CHECKs de origin, o vocabulário já
+-- está no BLOCO ÚNICO da 9517 — este bloco NÃO os recria (uma constraint, um
+-- bloco; ver baseline-constraint-reconstruida). No CHECK de tenant fora do 2
+-- (só 'site_gerado' valia; o indicado vale para qualquer tenant), o drop+add
+-- abaixo é o único `add constraint` dessa constraint no arquivo: o corpo a
+-- define inline no CREATE TABLE, e o drop+add é a forma canônica do apêndice.
+-- (2) Coluna indicacao jsonb no item (contexto da indicação, lido pelo tick).
+-- (3) Tabela public.contatos_indicados (trilha de auditoria da indicação),
+-- com RLS por organization_id no padrão das tabelas da fila. Leitura por
+-- organização, escrita a partir de `agent` (o molde da 9515) — a policy `ALL`
+-- só-tenancy deixaria o `viewer` reescrever a trilha pelo PostgREST.
+-- (4) LGPD: a virada de `is_anonymized` redige o dado pessoal do indicado
+-- (gatilho, desenho da 0391/9419).
+-- (5) As três travas do suporte, DEPOIS da tabela e dos grants.
+
+-- `drop` antes do `add` porque `add constraint` não é idempotente, e num clone
+-- que já tem a constraint a versão vigente é esta.
+alter table public.prospecting_queue_items drop constraint if exists prospecting_queue_items_non_t2_only_site;
+alter table public.prospecting_queue_items add constraint prospecting_queue_items_non_t2_only_site
+  check (tenant_id = 2 or origin in ('site_gerado', 'contato_indicado'));
+
+ALTER TABLE public.prospecting_queue_items
+  ADD COLUMN IF NOT EXISTS indicacao jsonb NULL;
+
+CREATE TABLE IF NOT EXISTS public.contatos_indicados (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  contato_id uuid NOT NULL REFERENCES public.contacts(id),
+  indicado_por_contato_id uuid NOT NULL REFERENCES public.contacts(id),
+  conversa_origem_id uuid NOT NULL REFERENCES public.conversations(id),
+  mensagem_origem_id uuid NOT NULL REFERENCES public.messages(id),
+  telefone_passado text NOT NULL,
+  nome_passado text NULL,
+  status text NOT NULL DEFAULT 'pendente'
+    CHECK (status IN ('pendente', 'em_andamento', 'concluido', 'recusado')),
+  motivo_recusa text NULL,
+  queue_item_id uuid NULL REFERENCES public.prospecting_queue_items(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  acted_at timestamptz NULL,
+  CONSTRAINT contatos_indicados_org_mensagem_key UNIQUE (organization_id, mensagem_origem_id)
+);
+
+ALTER TABLE public.contatos_indicados ENABLE ROW LEVEL SECURITY;
+
+-- Leitura por organização; escrita a partir de `agent` (9515). O `DROP` da
+-- policy `ALL` antiga vem primeiro porque o apêndice já circulou com ela (a
+-- policy `ALL` só-tenancy não pode sobreviver ao lado da escrita com papel:
+-- as duas se somariam por OR e o `viewer` continuaria escrevendo).
+DROP POLICY IF EXISTS tenant_isolation_contatos_indicados_all ON public.contatos_indicados;
+DROP POLICY IF EXISTS tenant_isolation_contatos_indicados_select ON public.contatos_indicados;
+DROP POLICY IF EXISTS tenant_isolation_contatos_indicados_write ON public.contatos_indicados;
+CREATE POLICY tenant_isolation_contatos_indicados_select ON public.contatos_indicados
+  FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+CREATE POLICY tenant_isolation_contatos_indicados_write ON public.contatos_indicados
+  FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
+  WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
+
+REVOKE ALL ON public.contatos_indicados FROM anon, public;
+GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, service_role;
+
+-- (4) LGPD: a função e o gatilho vivem ANTES do bloco da VARREDURA anon (ver
+-- o bloco "9526 (parte 4)" acima dele): nenhuma função pode ser criada depois
+-- da varredura, e o resto deste apêndice depende da tabela
+-- `prospecting_queue_items` (9514), que só nasce depois da varredura.
+
+-- ⚠️ AS TRÊS TRAVAS DO SUPORTE, DEPOIS DA TABELA. A varredura de
+-- `fn_aplicar_travas_de_suporte()` percorre `pg_class` no momento em que roda;
+-- sem esta linha a tabela fica sem `support_write_insert/update/delete` na
+-- primeira aplicação do baseline (a segunda aplicação as plantaria, porque a
+-- tabela já existiria quando a varredura rodasse — e instalação e atualização
+-- chegariam a conjuntos diferentes).
+do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;

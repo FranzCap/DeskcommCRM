@@ -28,6 +28,7 @@ function payload(): ExportPayload {
     honorarios_parcelas: [],
     orders: [],
     activities: [],
+    contatos_indicados: [],
     appointments: [],
     sales: [],
     proposals: [],
