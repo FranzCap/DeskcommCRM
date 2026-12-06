@@ -120,7 +120,7 @@ function modelo(roteiro: Resposta[]) {
 async function turno(
   fake: ReturnType<typeof modelo>["fake"],
   opts: { sessao?: string; conversa?: string } = {},
-): Promise<void> {
+): Promise<Error | null> {
   const sessao = opts.sessao ?? SESSION;
   const conversa = opts.conversa ?? CONV;
   if (conversa !== CONV) {
@@ -186,8 +186,21 @@ async function turno(
     clock: () => new Date("2026-07-28T18:00:00Z"),
     sleep: async () => {},
   });
-  await handler(claimed!, pool, { workerId: "mudo" });
-  await m.queue.completeJob(pool, claimed!.id, "mudo");
+  // O turno mudo terminal (PR #36) não volta normal: a escolta reagenda o job
+  // 1 vez e sinaliza JobSettledError — "o run já dispôs do job". O worker
+  // trata via failJob, que no-opa (o lease já não é dele — o job ficou pending,
+  // reagendado). Modelar o worker aqui: sem isto o teste morre no throw antes
+  // de medir o caso/aviso, que já foram gravados dentro do turno. O erro volta
+  // para quem chama conferir; qualquer erro que não seja este sinal continua
+  // falhando o teste pela asserção de cada cenário.
+  try {
+    await handler(claimed!, pool, { workerId: "mudo" });
+    await m.queue.completeJob(pool, claimed!.id, "mudo");
+    return null;
+  } catch (err) {
+    await m.queue.failJob(pool, claimed!.id, "mudo", err);
+    return err as Error;
+  }
 }
 
 /** Casos humanos abertos na conversa — o que os cenários de falha medem. */
@@ -447,8 +460,10 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
     // nada saiu → sinal de falha → UM caso humano.
     const { fake } = modelo([cortado("Claro, o seu pedido fica"), texto("(nada)")]);
     const conversa = crypto.randomUUID();
-    await turno(fake, { sessao: SESSION_CASOS, conversa });
+    const erro = await turno(fake, { sessao: SESSION_CASOS, conversa });
 
+    expect(erro, "o turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro?.message)).toMatch(/turno sem resposta \(/);
     expect(enviados).toEqual([]);
     expect(await contarCasos(conversa), "truncamento sem envio não virou caso").toBe(1);
   });
@@ -457,8 +472,10 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
     // Controle do gate: a sessão base não tem agente com `cases_enabled=true`
     // (e a conversa é a 1:1 do contato nela, a CONV).
     const { fake } = modelo([cortado("Claro, o seu pedido fica"), texto("(nada)")]);
-    await turno(fake);
+    const erro = await turno(fake);
 
+    expect(erro, "o turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro?.message)).toMatch(/turno sem resposta \(/);
     expect(enviados).toEqual([]);
     expect(await contarCasos(CONV), "caso abriu com casos desligados").toBe(0);
   });
@@ -475,8 +492,10 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
       texto("(barrado de novo)"),
     ]);
     const conversa = crypto.randomUUID();
-    await turno(fake, { sessao: SESSION_VETO_CASOS, conversa });
+    const erro = await turno(fake, { sessao: SESSION_VETO_CASOS, conversa });
 
+    expect(erro, "o turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro?.message)).toMatch(/turno sem resposta \(/);
     expect(enviados, "a confirmação passou sem veto — o agenda_stall não estava armado").toEqual([]);
     expect(prompts[2], "a correção do turno mudo não foi pedida").toContain(MARCA_DA_CORRECAO);
     expect(await contarCasos(conversa), "o cliente ficou sem resposta e ninguém do time soube").toBe(1);
@@ -504,8 +523,10 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
     // limitada bateu no mesmo teto (length) → a recuperação falhou → caso.
     const { fake } = modelo([texto("(nada a dizer)"), cortado("(tentei corrigir mas a resposta cortou")]);
     const conversa = crypto.randomUUID();
-    await turno(fake, { sessao: SESSION_CASOS, conversa });
+    const erro = await turno(fake, { sessao: SESSION_CASOS, conversa });
 
+    expect(erro, "o turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro?.message)).toMatch(/turno sem resposta \(/);
     expect(enviados).toEqual([]);
     expect(await contarCasos(conversa), "correção truncada não virou caso").toBe(1);
   });
@@ -521,8 +542,10 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
       texto("(barrado de novo)"),
     ]);
     const conversa = crypto.randomUUID();
-    await turno(fake, { sessao: SESSION_VETO, conversa });
+    const erro = await turno(fake, { sessao: SESSION_VETO, conversa });
 
+    expect(erro, "o turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro?.message)).toMatch(/turno sem resposta \(/);
     expect(enviados, "a confirmação passou sem veto — o agenda_stall não estava armado").toEqual([]);
     expect(prompts[2], "a correção do turno mudo não foi pedida").toContain(MARCA_DA_CORRECAO);
     expect(await contarCasos(conversa), "caso abriu com casos desligados").toBe(0);
@@ -540,8 +563,10 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
 
   it("#4665 saída truncada numa sessão SEM casos ligados também avisa a Central", async () => {
     const { fake } = modelo([cortado("Claro, o seu pedido fica"), texto("(nada)")]);
-    await turno(fake);
+    const erro = await turno(fake);
 
+    expect(erro, "o turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro?.message)).toMatch(/turno sem resposta \(/);
     expect(enviados).toEqual([]);
     const avisos = await avisosDaConversa(CONV);
     expect(avisos).toHaveLength(1);
@@ -557,8 +582,10 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
       texto("(barrado de novo)"),
     ]);
     const conversa = crypto.randomUUID();
-    await turno(fake, { sessao: SESSION_VETO_CASOS, conversa });
+    const erro = await turno(fake, { sessao: SESSION_VETO_CASOS, conversa });
 
+    expect(erro, "o turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro?.message)).toMatch(/turno sem resposta \(/);
     expect(await contarCasos(conversa)).toBe(1);
     expect(
       await avisosDaConversa(conversa),
@@ -582,9 +609,13 @@ describe("o turno de resposta que terminou sem mensagem ao cliente", () => {
   it("#4665 o mesmo turno de novo na mesma conversa não empilha um segundo aviso", async () => {
     const roteiro = () =>
       modelo([cortado("Claro, o seu pedido fica"), texto("(nada)")]).fake;
-    await turno(roteiro());
-    await turno(roteiro());
+    const erro1 = await turno(roteiro());
+    const erro2 = await turno(roteiro());
 
+    expect(erro1, "o 1º turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro1?.message)).toMatch(/turno sem resposta \(/);
+    expect(erro2, "o 2º turno mudo terminal não sinalizou o reagendamento (JobSettledError)").not.toBeNull();
+    expect(String(erro2?.message)).toMatch(/turno sem resposta \(/);
     expect(await avisosDaConversa(CONV)).toHaveLength(1);
   });
 });
