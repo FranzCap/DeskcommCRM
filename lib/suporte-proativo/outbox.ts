@@ -249,7 +249,7 @@ export async function enfileirarAvisoErroGeracao(
  * 9526 — o CHECK da tabela só aceitava `site_generation_failed`.
  *
  * O destino é resolvido aqui (não recebido pronto): o telefone do tenant
- * sai da sessão WAHA do turno (`channel_sessions.phone_number`) — para o
+ * sai da sessão de canal do turno (`channel_sessions.phone_number`) — para o
  * tenant 2 é o 92 (o número do dono); para o 82, o número que o Rudinei
  * conectou. Sem telefone, fail-closed (não enfileira): sem destino não há
  * aviso. O nome do lead sai de `contacts` (só exibição); o tenant inteiro
