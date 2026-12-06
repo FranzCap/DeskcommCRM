@@ -575,10 +575,37 @@ describe("o bloco de dados alcança o que ficou para trás", () => {
       join(process.cwd(), "supabase", "migrations", "20261111031952_9243_anonimizar_alcanca_fichas_fundidas.sql"),
       "utf8",
     );
-    const noBaseline = baseline.slice(baseline.indexOf(INICIO), baseline.indexOf("-- ---- VARREDURA anon:"));
+    // O trecho da 9243 no baseline termina no cabeçalho da 9526 parte 4, e
+    // não na VARREDURA: a 9526 é um apêndice DIVIDIDO (precedente: a 9513) e
+    // a parte 4 dela (função + gatilho LGPD) vive no baseline entre o
+    // conteúdo da 9243 e a varredura — ela NÃO é parte da migration 9243,
+    // então não entra nesta comparação letra a letra. O texto dela também
+    // não é letra a letra o da seção (5) da migration 9526 (o cabeçalho
+    // explica a divisão e a numeração é a do apêndice), então estender o
+    // esperado com o texto da migration não fecharia; o que se confere da
+    // parte 4 é presença, posição e identidade, no caso abaixo.
+    const noBaseline = baseline.slice(
+      baseline.indexOf(INICIO),
+      baseline.indexOf("-- 9526 (parte 4 — função e gatilho LGPD)"),
+    );
     const naMigration = migration.slice(migration.indexOf(INICIO), migration.indexOf(`do ${TAG}`));
     expect(noBaseline.length, "CONTROLE: o trecho foi achado").toBeGreaterThan(1000);
     expect(noBaseline.trim()).toBe(naMigration.trim());
+  });
+
+  it("a 9526 parte 4 está no baseline antes da varredura (apêndice dividido)", () => {
+    const baseline = readFileSync(join(process.cwd(), "supabase", "baseline.sql"), "utf8");
+    const inicio9243 = baseline.indexOf("-- Põe um arquivo na fila de remoção.");
+    const parte4 = baseline.indexOf("-- 9526 (parte 4 — função e gatilho LGPD)");
+    const varredura = baseline.indexOf("-- ---- VARREDURA anon:");
+    expect(parte4, "CONTROLE: a parte 4 da 9526 foi achada").toBeGreaterThan(-1);
+    expect(parte4, "a parte 4 da 9526 vem depois do conteúdo da 9243").toBeGreaterThan(inicio9243);
+    expect(parte4, "a parte 4 da 9526 vem antes da varredura anon").toBeLessThan(varredura);
+    const bloco = baseline.slice(parte4, varredura);
+    expect(bloco).toContain(
+      "create or replace function public.fn_contatos_indicados_do_contato_anonimizado()",
+    );
+    expect(bloco).toContain("create trigger trg_contatos_indicados_do_contato_anonimizado");
   });
 
   it("anonimiza descendência de quem já está anonimizado, deixa a marca, e repetir não muda nada", () => {
