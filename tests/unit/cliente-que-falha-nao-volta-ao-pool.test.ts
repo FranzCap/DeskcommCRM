@@ -191,21 +191,26 @@ function argsDoTurno(pool: pg.Pool, extras: Partial<RunBeforeSendArgs> = {}): Ru
 
 describe('#2506 · before-send.ts (lock por número + envio)', () => {
   it('a espera do lock que rejeita solta o cliente COM erro e o erro sobe', async () => {
-    const cliente = clienteFalso('pg_advisory_xact_lock');
+    // O lock agora é `pg_try_advisory_xact_lock` com poll: a rejeição da
+    // consulta estoura na primeira tentativa, como antes estourava a espera
+    // do `pg_advisory_xact_lock` — o cliente volta ao pool COM o erro.
+    const cliente = clienteFalso('pg_try_advisory_xact_lock');
     const pool = poolFalso(cliente);
 
     await expect(runBeforeSend(argsDoTurno(pool))).rejects.toThrow(MENSAGEM);
 
     expect(comandosDaTransacao(cliente)).toEqual([
       'begin',
-      'select pg_advisory_xact_lock(hashtext($1))',
+      'select pg_try_advisory_xact_lock(hashtext($1))',
       'rollback',
     ]);
     liberouComErro(cliente);
   });
 
   it('caminho feliz: envia, commita e solta o cliente SEM erro', async () => {
-    const cliente = clienteFalso();
+    const cliente = clienteFalso(undefined, [
+      ['pg_try_advisory_xact_lock', [{ pg_try_advisory_xact_lock: true }]],
+    ]);
     const pool = poolFalso(cliente);
 
     const r = await runBeforeSend(argsDoTurno(pool));

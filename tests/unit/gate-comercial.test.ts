@@ -10,7 +10,17 @@ function chamaCadeiaReal(args: { body: string; armado: boolean }): {
   inserts: ReturnType<typeof vi.fn>;
   send: ReturnType<typeof vi.fn>;
 } {
-  const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+  const client = {
+    query: vi.fn(async (sql: string) => {
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+      // o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (String(sql).toLowerCase().includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
+      return { rows: [] };
+    }),
+    release: vi.fn(),
+  };
   const inserts = vi.fn().mockResolvedValue({ rows: [{ id: "trace-1" }] });
   const pool = { connect: vi.fn().mockResolvedValue(client), query: inserts } as unknown as pg.Pool;
   const log: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -52,8 +62,11 @@ describe("a cadeia REAL barra a resposta comercial — e só quando armada", () 
       code: "commercial_requires_human",
       detail: { restricted_kind: "commercial" },
     });
-    const sql = String(inserts.mock.calls[0]?.[0] ?? "");
-    expect(sql).toMatch(/insert into before_send_traces/);
+    // O `inserts` é o `pool.query`: a pré-leitura do pré-sono (provider,
+    // knobs, estado) também passa por ele antes do trace — o insert do
+    // trace é o que casa com o padrão, não o primeiro call.
+    const chamadas = inserts.mock.calls.map(([c]) => String(c));
+    expect(chamadas.some((c) => /insert into before_send_traces/.test(c))).toBe(true);
   });
 
   // O gate julga com a régua de SAÍDA, mais estrita que a de entrada (#3270).
@@ -97,7 +110,20 @@ describe("a cadeia REAL barra a resposta comercial — e só quando armada", () 
 describe("sem o argumento, a cadeia lê a restrição da organização (falha fechada)", () => {
   const ORG = "00000000-0000-4000-8000-000000000001";
   function cadeia(camada: boolean | "falha", extra: Partial<Parameters<typeof runBeforeSend>[0]> = {}) {
-    const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+    const client = {
+      // Retorno largo de propósito: o teste abaixo sobrescreve a implementação
+      // (`mockImplementation`) com linhas de policy — o tipo estreito do
+      // `vi.fn` inferido rejeitaria a troca.
+      query: vi.fn(async (sql: string): Promise<{ rows: unknown[] }> => {
+        // O try-lock do número (fail-closed): sem a linha, a cadeia entende
+        // que o lock não veio e adia o envio — o fake tem de modelar o pg.
+        if (String(sql).toLowerCase().includes("pg_try_advisory_xact_lock")) {
+          return { rows: [{ pg_try_advisory_xact_lock: true }] };
+        }
+        return { rows: [] };
+      }),
+      release: vi.fn(),
+    };
     const leituras: unknown[][] = [];
     const pool = {
       connect: vi.fn().mockResolvedValue(client),
@@ -184,7 +210,9 @@ describe("sem o argumento, a cadeia lê a restrição da organização (falha fe
           ai_gate_mode: null, ai_test_phone_numbers: null, contact_phone_number: null };
     const { run, send, leituras, client } = cadeia(true, via === "approvedReply" ? { approvedReply: escopo } : { meetingDelivery: escopo });
     client.query.mockImplementation(async (sql: string) =>
-      /fn_reply_delivery_policy|fn_meet_delivery_policy/.test(sql) ? { rows: [{ policy: politica }] } : { rows: [] });
+      /fn_reply_delivery_policy|fn_meet_delivery_policy/.test(sql) ? { rows: [{ policy: politica }] }
+      : /pg_try_advisory_xact_lock/i.test(sql) ? { rows: [{ pg_try_advisory_xact_lock: true }] }
+      : { rows: [] });
     const r = await run;
     expect(r.status).toBe("sent");
     expect(send).toHaveBeenCalledOnce();

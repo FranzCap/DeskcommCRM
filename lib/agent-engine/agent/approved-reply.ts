@@ -125,6 +125,13 @@ export function createApprovedReplyHandler(
           await settle(result.nextAllowedAt ? "queued" : "failed", result.code);
           return;
         }
+        if (result.status === "adiado") {
+          // Envio ADIADO pelo before-send: a resposta aprovada fica "queued"
+          // para a próxima tentativa (mesmo estado do veto com janela) — o
+          // job retoma depois, sem marcar a resposta como falha.
+          await settle("queued", "envio_adiado");
+          return;
+        }
         // The receipt transaction may commit before its HTTP response is lost.
         // Reconcile that acceptance before retrying an unavailable transport.
         if (result.outcome.kind === "unavailable") {

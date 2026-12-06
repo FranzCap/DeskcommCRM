@@ -140,6 +140,13 @@ export function createMeetDeliveryHandler(deps: {
           await settle(result.nextAllowedAt ? "queued" : `blocked:${reason}`, result.nextAllowedAt);
           return;
         }
+        if (result.status === "adiado") {
+          // Envio ADIADO pelo before-send: a entrega fica "queued" para a
+          // próxima tentativa (mesmo estado do veto com janela) — o job
+          // retoma depois, sem marcar a entrega como falha.
+          await settle("queued", result.nextAllowedAt);
+          return;
+        }
         switch (result.outcome.kind) {
           case "sent":
           case "already_sent":

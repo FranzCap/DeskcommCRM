@@ -3,6 +3,7 @@ import { prospectingConversationContext } from "@/lib/prospecting/context";
 import { setExecutionAgentOperation } from '@/lib/atendimento/fronteira-server';
 import { TIPOS_DE_CASO, TIPOS_DE_CASO_PARA_A_IA } from "@/lib/ai/case-copy";
 import { DEFAULT_CHANNEL_PROVIDER } from '@/lib/channels/capabilities';
+import { enfileirarAvisoTurnoSemResposta } from '@/lib/suporte-proativo/outbox';
 import { randomUUID } from 'node:crypto';
 import {
   applyPreviewPolicy,
@@ -2760,12 +2761,62 @@ export async function runAgentTurn(
       },
       () => executarTurnoDoAgente(deps, job, pool, ctx, input),
     );
+
+    // Turno mudo (falha terminal): o turno voltou sem erro, mas o desfecho
+    // diz que o modelo ficou mudo sem razão legítima — o caso Splash/Bella
+    // (05/dez/2026). Sem este bloco, o trace marcava 'completed' com 0
+    // enviadas e o aviso proativo (que lê status='failed') nunca via o caso.
+    // O 'adiado' NÃO passa aqui: é espera, não falha — o turno que adiou já
+    // decidiu o reagendamento na conclusão dele (ele conhece `outcomes`, a
+    // escolta não), e o trace dele não é falha.
+    if (desfecho.adiamento === undefined || desfecho.adiamento === null) {
+      const falha = desfecho.falhaTerminal;
+      if (falha !== undefined && falha !== null) {
+        status = 'failed';
+        const jaReagendado = job.payload?.turno_mudo_reagendado === true;
+        if (!jaReagendado) {
+          // Retry 1 vez: o turno roda de novo em 5 min (SEND_QUEUED_RETRY_MS)
+          // com o marcador no payload — se falhar de novo, NÃO reagenda.
+          await rescheduleJob(pool, job.id, ctx.workerId, {
+            acquiredAt: claimOfJob(job)?.acquired_at,
+            delayMs: deps.knobs.queuedRetryDelayMs,
+            reason: `turno sem resposta (${falha.codigo}) — reagendado 1 vez`,
+            payloadPatch: { turno_mudo_reagendado: true },
+          });
+        } else {
+          // 2ª falha seguida: sem retry — o aviso proativo sai pela outbox
+          // (o drain lê suporte_proativo_outbox; nenhum código lê
+          // agent_turn_traces para avisar). Best-effort: o trace 'failed'
+          // já está garantido pelo status acima, mesmo que o aviso falhe.
+          await enfileirarAvisoTurnoSemResposta(pool, {
+            organizationId: job.organization_id,
+            jobId: job.id,
+            leadId: leadIdDoJob,
+            channelSessionId: input.channelSessionId,
+            codigo: falha.codigo,
+            mensagem: falha.mensagem,
+          }).catch((err) => {
+            logDaEscolta.warn('aviso proativo de turno sem resposta falhou (best-effort)', {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+        // JobSettledError: o worker não completa o job (ele já foi
+        // reagendado ou avisado). O catch abaixo GUARDA o 'failed' pré-setado
+        // — sem a guarda, todo JobSettledError viraria 'aborted' e o
+        // relatório diário (que conta status='failed') não veria o caso.
+        throw new JobSettledError(`turno sem resposta (${falha.codigo}): ${falha.mensagem}`);
+      }
+    }
   } catch (e) {
     erro = e;
     // Job devolvido à fila (cap de envio, janela horária, handoff) não é falha
     // do turno: é um turno que não devia acontecer agora, e o motivo fica no
     // registro para quem for ler depois.
-    status = e instanceof JobSettledError ? 'aborted' : 'failed';
+    // Guarda: o bloco de falha terminal acima já marcou 'failed' ANTES de
+    // lançar o JobSettledError — sem ela, o 'failed' viraria 'aborted' aqui
+    // e o relatório diário não veria o caso.
+    if (status !== 'failed') status = e instanceof JobSettledError ? 'aborted' : 'failed';
     throw e;
   } finally {
     await gravarTracoDoTurno(deps.log, pool, {
@@ -4755,6 +4806,13 @@ async function executarTurnoDoAgente(
   // Lido por função: atribuído numa closure, comparar a variável direto estreita o tipo
   // para `null` e quebra o `if (pacingCapVeto !== null …)` do fim do turno.
   const capDeEnvioAtingido = (): boolean => pacingCapVeto !== null;
+  // Envio ADIADO pelo before-send neste turno (`lock_ocupado` ou
+  // `throttle_residual`) — mesmo molde do cap: capturado aqui porque o adiado
+  // não empurra outcome nenhum a `outcomes`, e a conclusão do turno precisa
+  // reagendar o job para a hora. O 'adiado' NÃO é veto nem falha: o turno que
+  // adiou espera, não desiste — e NÃO cai no bloco de falha terminal.
+  let adiamentoDeEnvio: { motivo: string; nextAllowedAt: Date } | null = null;
+  const envioAdiado = (): boolean => adiamentoDeEnvio !== null;
   // Best-effort: move o lead pra etapa `crm_stages.slug='chamar-humano'` do pipeline
   // dele (se o tenant tiver criado essa etapa — opt-in, ver `lib/leads/handoff-stage-move.ts`)
   // sempre que um caso humano abre neste turno, deliberado (open_human_case) ou pelo
@@ -5218,6 +5276,24 @@ async function executarTurnoDoAgente(
         if (chain.status === 'vetoed') {
           if (VETOS_IRREVOGAVEIS.has(chain.code)) vetoIrrevogavel = true;
           return { ok: false, error: { code: chain.code, message: chain.message } };
+        }
+        if (chain.status === 'adiado') {
+          // Envio ADIADO pelo before-send (lock ocupado ou resíduo de
+          // throttle): mesmo padrão do send_message — guarda para a conclusão
+          // do turno reagendar o JOB inteiro para a hora, e erro de ENSINO
+          // pt-br para o modelo não tentar de novo neste turno.
+          adiamentoDeEnvio = { motivo: chain.motivo, nextAllowedAt: chain.nextAllowedAt };
+          return {
+            ok: false,
+            error: {
+              code: 'envio_adiado',
+              message:
+                'O envio foi adiado para ' +
+                chain.nextAllowedAt.toISOString() +
+                ' (o número está ocupado no momento) — não tente de novo neste turno; ' +
+                'o turno será retomado na hora certa.',
+            },
+          };
         }
         const outcome = chain.outcome;
         outcomes.push(outcome);
@@ -6217,6 +6293,27 @@ async function executarTurnoDoAgente(
             // Erro de ENSINO pt-br (mesmo shape de get_lead_context/breaker): o
             // modelo o vê no turno seguinte. NÃO é exceção — não derruba o run.
             return { ok: false, error: { code: chain.code, message: chain.message } };
+          }
+          if (chain.status === 'adiado') {
+            // Envio ADIADO pelo before-send (lock ocupado ou resíduo de
+            // throttle): reescrever o texto não resolve (é espera, não
+            // conteúdo) — ensinar o modelo a "tentar de novo" só gasta passo.
+            // Guarda para a conclusão do turno reagendar o JOB inteiro para
+            // a hora (mesmo padrão do cap de envio), em vez de deixar o lead
+            // sem resposta. Erro de ENSINO pt-br: o modelo o vê no turno
+            // seguinte; NÃO é exceção — não derruba o run.
+            adiamentoDeEnvio = { motivo: chain.motivo, nextAllowedAt: chain.nextAllowedAt };
+            return {
+              ok: false,
+              error: {
+                code: 'envio_adiado',
+                message:
+                  'O envio foi adiado para ' +
+                  chain.nextAllowedAt.toISOString() +
+                  ' (o número está ocupado no momento) — não tente de novo neste turno; ' +
+                  'o turno será retomado na hora certa.',
+              },
+            };
           }
           const outcome = chain.outcome;
           outcomes.push(outcome);
@@ -7538,6 +7635,15 @@ async function executarTurnoDoAgente(
                 });
               },
             });
+            // 'adiado' vira 'queued' ("na fila"): o aviso da troca sai quando o
+            // turno reagendado rodar — o cliente não fica sem ele, e o turno
+            // não o conta como enviado nem como bloqueado. O adiamento é
+            // capturado para a conclusão reagendar o job (quando nada mais
+            // saiu neste turno).
+            if (chain.status === 'adiado') {
+              adiamentoDeEnvio = { motivo: chain.motivo, nextAllowedAt: chain.nextAllowedAt };
+              return 'queued';
+            }
             return chain.status === 'vetoed' ? 'blocked' : chain.outcome.kind;
           },
         },
@@ -7922,8 +8028,12 @@ async function executarTurnoDoAgente(
           finishReason: turn.result.finishReason,
         }),
       });
+    // Turno que será REAGENDADO (envio adiado pelo before-send) não gasta a
+    // correção: o turno volta na hora certa e tenta de novo — simetria com o
+    // cap de envio, que também isenta (o `capDeEnvio` abaixo).
     const correcaoDoTurnoMudoPedida =
-      preview?.kind === 'assisted'
+      !envioAdiado() &&
+      (preview?.kind === 'assisted'
         ? pedidoHumano || previaPedeCorrecaoDoTurnoMudo({
             textoEscrito: turn.result.text,
             candidatos: preview.result.candidates.length,
@@ -7938,7 +8048,7 @@ async function executarTurnoDoAgente(
             turnoDescartado,
             passouParaAEquipe,
             capDeEnvio: capDeEnvioAtingido(),
-          });
+          }));
     if (correcaoDoTurnoMudoPedida) {
       runLog.warn('turno terminou sem mensagem ao cliente — pedindo UMA correção', {
         // `liveJob()` LANÇA na prévia (`preview_operational_job_forbidden`, #2996):
@@ -8028,7 +8138,10 @@ async function executarTurnoDoAgente(
       !vetoIrrevogavel &&
       !turnoDescartado &&
       !passouParaAEquipe &&
-      !capDeEnvioAtingido();
+      !capDeEnvioAtingido() &&
+      // Envio adiado não é silêncio: o turno será reagendado para a hora, e
+      // a falha terminal (abaixo) não pode marcar como falha o que é espera.
+      !envioAdiado();
     if (silencioSemRazaoLegitima && (saidaTruncada || correcaoTruncou || correcaoTentouEnviar || tetoNaCorrecao)) {
       const desfechoTerminal = saidaTruncada
         ? 'output_truncated_recovered_failed'
@@ -8075,6 +8188,17 @@ async function executarTurnoDoAgente(
             traduzir('O turno terminou sem mensagem para o cliente e a correção automática da IA gastou todas as etapas em consultas, sem chegar a responder.', idioma),
         }[desfechoTerminal],
       });
+      // Falha terminal VISÍVEL para a escolta (o caso Splash): o trace deste
+      // turno vira 'failed' — a escolta lê `desfecho.falhaTerminal`, reagenda
+      // o job 1 vez e, se falhar de novo, avisa o dono pelo WhatsApp. Sem
+      // isto, o caso humano abria mas o trace marcava 'completed' com 0
+      // enviadas, e nenhum relatório via o defeito.
+      if (input.tracoDoTurno !== undefined) {
+        input.tracoDoTurno.desfecho.falhaTerminal = {
+          codigo: desfechoTerminal,
+          mensagem: `${textosDaFalha('pt-BR').titulo} — ${textosDaFalha('pt-BR').resumo}`,
+        };
+      }
       if (agentConfig?.casesEnabled === true && !openedCaseThisTurn && !haCasoAberto) {
         try {
           const caso = await openCase(
@@ -8197,7 +8321,15 @@ async function executarTurnoDoAgente(
                 });
               },
             });
-            return chain.status !== 'vetoed' && (chain.outcome.kind === 'sent' || chain.outcome.kind === 'already_sent');
+            // 'adiado' é falso aqui: a pergunta NÃO saiu — e o adiamento é
+            // capturado para a conclusão reagendar o job (quando nada mais
+            // saiu neste turno). O `!== 'vetoed'` antigo leria `chain.outcome`
+            // no ramo novo, que não tem `outcome`.
+            if (chain.status === 'adiado') {
+              adiamentoDeEnvio = { motivo: chain.motivo, nextAllowedAt: chain.nextAllowedAt };
+              return false;
+            }
+            return chain.status === 'sent' && (chain.outcome.kind === 'sent' || chain.outcome.kind === 'already_sent');
           },
         },
       );
@@ -8672,6 +8804,40 @@ async function executarTurnoDoAgente(
       }
       throw new JobSettledError(
         'cap de envio atingido — job reagendado para a próxima abertura, sem mensagem enviada',
+      );
+    }
+
+    // Envio ADIADO pelo before-send (lock ocupado ou resíduo de throttle) e
+    // nada saiu: mesmo contrato do cap acima — adia sem gastar `attempts`, o
+    // job volta a 'pending' na hora certa e o mesmo turno roda de novo, com o
+    // mesmo contexto. Sem isto, o job terminava 'ok' com `messages_sent: 0` e
+    // o lead ficava sem resposta até escrever de novo (o caso Splash, que o
+    // lock travado produzia em silêncio).
+    if (adiamentoDeEnvio !== null && outcomes.length === 0) {
+      // Capturado num `const`: mesmo motivo do cap — `adiamentoDeEnvio` é
+      // reatribuído numa closure, e o TS reabre a união depois de qualquer
+      // chamada.
+      const adiamento = adiamentoDeEnvio;
+      // O desfecho é escrito ANTES do throw: o código abaixo (que escreve
+      // `messagesSent`/`model`) nunca roda neste caminho, e a escolta lê
+      // `desfecho.adiamento` para não tratar o adiado como turno mudo.
+      if (input.tracoDoTurno !== undefined) {
+        input.tracoDoTurno.desfecho.adiamento = {
+          motivo: adiamento.motivo,
+          nextAllowedAt: adiamento.nextAllowedAt,
+        };
+      }
+      await rescheduleJob(pool, liveJob().id, ctx.workerId, {
+        acquiredAt: claimOfJob(liveJob())?.acquired_at,
+        delayMs: Math.max(adiamento.nextAllowedAt.getTime() - clock().getTime(), 1_000),
+        reason: `envio adiado (${adiamento.motivo}) — turno reagendado para a próxima tentativa`,
+      });
+      runLog.info('turno adiado — envio adiado pelo before-send antes de qualquer mensagem sair', {
+        motivo: adiamento.motivo,
+        proxima_tentativa: adiamento.nextAllowedAt.toISOString(),
+      });
+      throw new JobSettledError(
+        'envio adiado pelo before-send — job reagendado para a próxima tentativa, sem mensagem enviada',
       );
     }
 

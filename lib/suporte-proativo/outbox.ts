@@ -15,6 +15,7 @@
  *    job, outro `external_id`) não gera segundo aviso no mesmo dia; o
  *    cooldown é do suporte proativo (desenho §1.3), não do webhook.
  */
+import type pg from "pg";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { logger } from "@/lib/logger";
@@ -133,7 +134,8 @@ export async function buscarLeadPorIdFralib(
 
 export type ResultadoEnfileiramento =
   | { inserido: true; id: string; duplicado: false }
-  | { inserido: false; duplicado: true; motivo: "external_id" | "cooldown_24h"; id: string | null };
+  | { inserido: false; duplicado: true; motivo: "external_id" | "cooldown_24h"; id: string | null }
+  | { inserido: false; duplicado: false; motivo: "sem_telefone"; id: null };
 
 /**
  * Enfileira o aviso na outbox, com o dedup das duas camadas.
@@ -229,4 +231,133 @@ export async function enfileirarAvisoErroGeracao(
     throw new Error(`falha ao enfileirar aviso de erro de geração: ${error.message}`);
   }
   return { inserido: true, id: (criado as { id: string }).id, duplicado: false };
+}
+
+/**
+ * Enfileira o aviso de TURNO SEM RESPOSTA na outbox (pg direto, não
+ * Supabase — a escolta já tem o pool).
+ *
+ * Chamado pela escolta (`runAgentTurn`) quando um turno falhou DUAS vezes
+ * seguidas ficando mudo (o caso Splash/Bella, 05/dez/2026): o trace `failed`
+ * alimenta o relatório diário, mas o WhatsApp ao dono SÓ sai pela outbox —
+ * nenhum código lê `agent_turn_traces` para avisar. É este enfileiramento
+ * que faz o aviso existir.
+ *
+ * Dedup igual ao do erro de geração: `external_id` exato
+ * (`turno_sem_resposta_<jobId>`) + cooldown de 24h por lead+erro
+ * (`erro_tipo = 'turno_sem_resposta'`). O `kind` novo exige a migration
+ * 9526 — o CHECK da tabela só aceitava `site_generation_failed`.
+ *
+ * O destino é resolvido aqui (não recebido pronto): o telefone do tenant
+ * sai da sessão de canal do turno (`channel_sessions.phone_number`) — para o
+ * tenant 2 é o 92 (o número do dono); para o 82, o número que o Rudinei
+ * conectou. Sem telefone, fail-closed (não enfileira): sem destino não há
+ * aviso. O nome do lead sai de `contacts` (só exibição); o tenant inteiro
+ * sai de `fralib_tenant_settings` (informativo, null quando não há linha).
+ * `leadId` é o uuid do contato no CRM (o `contact_id` do job): é ele que o
+ * cooldown usa, e não o uuid da FraLib — a coluna não tem FK.
+ */
+export async function enfileirarAvisoTurnoSemResposta(
+  pool: pg.Pool,
+  input: {
+    organizationId: string;
+    jobId: string;
+    leadId: string;
+    channelSessionId: string | null;
+    codigo: string;
+    mensagem: string;
+  },
+): Promise<ResultadoEnfileiramento> {
+  const externalId = `turno_sem_resposta_${input.jobId}`;
+
+  const { rows: existentes } = await pool.query<{ id: string }>(
+    `select id from suporte_proativo_outbox where organization_id = $1 and external_id = $2 limit 1`,
+    [input.organizationId, externalId],
+  );
+  if (existentes[0] !== undefined) {
+    return { inserido: false, duplicado: true, motivo: "external_id", id: existentes[0].id };
+  }
+
+  // Cooldown de 24h por lead+erro: item ainda vivo (pending/sending) ou já
+  // enviado nas últimas 24h barra o segundo aviso do mesmo erro no mesmo
+  // lead. `blocked`/`uncertain` NÃO barram: o tenant nunca foi avisado.
+  const { rows: noCooldown } = await pool.query<{ id: string }>(
+    `select id from suporte_proativo_outbox
+      where organization_id = $1 and lead_id = $2 and erro_tipo = 'turno_sem_resposta'
+        and status in ('pending', 'sending', 'sent')
+        and created_at > now() - ($3 || ' hours')::interval
+      limit 1`,
+    [input.organizationId, input.leadId, String(COOLDOWN_POR_LEAD_ERRO_HORAS)],
+  );
+  if (noCooldown[0] !== undefined) {
+    return { inserido: false, duplicado: true, motivo: "cooldown_24h", id: noCooldown[0].id };
+  }
+
+  const { rows: sessoes } = await pool.query<{ phone_number: string | null }>(
+    `select phone_number from channel_sessions where organization_id = $1 and id = $2 limit 1`,
+    [input.organizationId, input.channelSessionId],
+  );
+  const telefoneTenant = sessoes[0]?.phone_number ?? null;
+  if (!telefoneTenant) {
+    logger.warn("[suporte-proativo] turno sem resposta sem telefone do tenant — aviso não enfileirado", {
+      organization_id: input.organizationId,
+      job_id: input.jobId,
+    });
+    return { inserido: false, duplicado: false, motivo: "sem_telefone", id: null };
+  }
+
+  const { rows: contatos } = await pool.query<{ name: string | null }>(
+    `select name from contacts where organization_id = $1 and id = $2 limit 1`,
+    [input.organizationId, input.leadId],
+  );
+  const { rows: tenants } = await pool.query<{ tenant_id: number | null }>(
+    `select tenant_id from fralib_tenant_settings where organization_id = $1 limit 1`,
+    [input.organizationId],
+  );
+
+  try {
+    const { rows: criados } = await pool.query<{ id: string }>(
+      `insert into suporte_proativo_outbox
+         (organization_id, tenant_id, external_id, kind, lead_id, lead_nome,
+          telefone_tenant, erro_tipo, erro_codigo, mensagem_amigavel, status)
+       values ($1, $2, $3, 'turno_sem_resposta', $4, $5, $6, 'turno_sem_resposta', $7, $8, 'pending')
+       returning id`,
+      [
+        input.organizationId,
+        tenants[0]?.tenant_id ?? null,
+        externalId,
+        input.leadId,
+        contatos[0]?.name ?? null,
+        telefoneTenant,
+        input.codigo.slice(0, 120),
+        input.mensagem.slice(0, 1000),
+      ],
+    );
+    const criado = criados[0];
+    if (criado === undefined) throw new Error("insert na outbox não devolveu id");
+    return { inserido: true, id: criado.id, duplicado: false };
+  } catch (err) {
+    // Corrida: o segundo INSERT simultâneo com o mesmo external_id cai no
+    // índice único — é o mesmo desfecho do fast-path acima, sem 500.
+    if (err instanceof Error && (err as { code?: unknown }).code === "23505") {
+      const { rows: vencedores } = await pool.query<{ id: string }>(
+        `select id from suporte_proativo_outbox where organization_id = $1 and external_id = $2 limit 1`,
+        [input.organizationId, externalId],
+      );
+      return {
+        inserido: false,
+        duplicado: true,
+        motivo: "external_id",
+        id: vencedores[0]?.id ?? null,
+      };
+    }
+    logger.error("[suporte-proativo] insert do turno sem resposta na outbox falhou", {
+      organization_id: input.organizationId,
+      job_id: input.jobId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    throw new Error(
+      `falha ao enfileirar aviso de turno sem resposta: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }

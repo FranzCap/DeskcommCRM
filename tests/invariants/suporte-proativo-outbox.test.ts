@@ -187,4 +187,20 @@ describe("o servidor grava e lê — e o dedup por external_id segura o reenvio"
     );
     expect(erro, "status fora do vocabulário entrou — o drenador leria um estado que não conhece").not.toBeNull();
   });
+
+  it("o CHECK de kind aceita 'turno_sem_resposta' e recusa kind fora do vocabulário", () => {
+    // A migration 9526 (fix do before_send) abriu o vocabulário para o aviso
+    // do turno mudo: sem ela, o segundo aviso do turno quebrou na inserção.
+    const erroTurno = erroSob(
+      "service_role",
+      `insert into public.${TABELA}(organization_id, external_id, kind, telefone_tenant, erro_tipo) values ('${ORG}', 'turno_sem_resposta_job-x', 'turno_sem_resposta', '5511999990000', 'turno_sem_resposta')`,
+    );
+    expect(erroTurno, "kind 'turno_sem_resposta' foi recusado — o aviso do turno mudo não enfileira").toBeNull();
+    sql(`delete from public.${TABELA} where organization_id = '${ORG}' and external_id = 'turno_sem_resposta_job-x';`);
+    const erroFora = erroSob(
+      "service_role",
+      `insert into public.${TABELA}(organization_id, external_id, kind, telefone_tenant, erro_tipo) values ('${ORG}', 'fralib_lead_x_falha_j3', 'aviso_desconhecido', '5511999990000', 'outro')`,
+    );
+    expect(erroFora, "kind fora do vocabulário entrou — o drenador leria um aviso que não conhece").not.toBeNull();
+  });
 });

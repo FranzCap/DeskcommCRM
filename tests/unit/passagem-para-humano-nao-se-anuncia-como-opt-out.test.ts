@@ -77,6 +77,11 @@ function clienteComTravas(travas: { stopped: boolean; stop_por_handoff: boolean;
     query: vi.fn(async (sql: string) => {
       const s = String(sql).toLowerCase().trim();
       if (s.includes("stop_por_handoff")) return { rows: [travas], rowCount: 1 };
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+      // o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (s.includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }], rowCount: 1 };
+      }
       return { rows: [], rowCount: 0 };
     }),
     release: vi.fn(),

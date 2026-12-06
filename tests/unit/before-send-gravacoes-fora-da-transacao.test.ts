@@ -52,6 +52,11 @@ function clienteComTransacao(): { cliente: pg.PoolClient; estado: EstadoTransaca
       const s = String(sql).toLowerCase().trim();
       if (s === 'begin') estado.aberta = true;
       if (s === 'commit' || s === 'rollback') estado.aberta = false;
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende
+      // que o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (s.includes('pg_try_advisory_xact_lock')) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }], rowCount: 1 };
+      }
       return { rows: [], rowCount: 1 };
     }),
     release: vi.fn(),

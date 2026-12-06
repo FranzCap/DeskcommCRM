@@ -88,6 +88,9 @@ function linhaParaItem(linha: Record<string, unknown>): ItemDaOutbox {
     organization_id: linha["organization_id"] as string,
     tenant_id: (linha["tenant_id"] as number | null) ?? null,
     external_id: linha["external_id"] as string,
+    // Default defensivo: linha sem `kind` (banco anterior à 9526, ou fake de
+    // teste antigo) é o kind original — nunca um kind vazio.
+    kind: typeof linha["kind"] === "string" && linha["kind"] ? linha["kind"] : "site_generation_failed",
     lead_id: (linha["lead_id"] as string | null) ?? null,
     lead_nome: (linha["lead_nome"] as string | null) ?? null,
     telefone_tenant: linha["telefone_tenant"] as string,
@@ -330,7 +333,7 @@ async function processarItem(
         name: atual.telefone_tenant,
         phone_number: atual.telefone_tenant,
         source: "suporte_proativo",
-        source_metadata: { origem: "site_generation_failed", outbox_id: atual.id },
+        source_metadata: { origem: atual.kind, outbox_id: atual.id },
       })
       .select("id")
       .maybeSingle();
@@ -464,7 +467,7 @@ async function marcarEnviado(deps: DepsDoDreno, item: ItemDaOutbox, resumo: Resu
     [item.id],
   );
   resumo.enviados += 1;
-  logger.info("[suporte-proativo] aviso de erro de geração enviado", {
+  logger.info("[suporte-proativo] aviso do suporte proativo enviado", {
     outbox_id: item.id,
     organization_id: item.organization_id,
     tenant_id: item.tenant_id,

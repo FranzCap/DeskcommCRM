@@ -417,6 +417,24 @@ export async function resumePersistedCatalogPresentation(
     return { handled: true, disposition: "settled" };
   }
 
+  // Envio ADIADO pelo before-send (lock ocupado ou resíduo de throttle):
+  // mesmo contrato do veto com `next_allowed_at` — o job volta para a hora e
+  // a apresentação retoma do mesmo seq, sem cancelar o plano.
+  if (result.reason === "adiado") {
+    const rescheduled = await rescheduleJob(pool, job.id, ctx.workerId, {
+      acquiredAt: claim.acquired_at,
+      delayMs: Math.max(
+        result.next_allowed_at.getTime() - (deps.clock?.() ?? new Date()).getTime(),
+        1_000,
+      ),
+      reason: `apresentacao do catalogo adiada (${result.motivo}) — retomada na próxima tentativa`,
+    });
+    if (rescheduled === null) {
+      throw new CatalogPresentationResumeError("catalog_presentation_job_lease_lost");
+    }
+    return { handled: true, disposition: "settled" };
+  }
+
   if (result.reason === "vetoed") {
     if (result.next_allowed_at !== undefined) {
       const rescheduled = await rescheduleJob(pool, job.id, ctx.workerId, {

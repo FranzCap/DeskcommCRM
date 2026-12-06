@@ -93381,3 +93381,34 @@ SELECT p.organization_id, p.id, 'Chamar humano', 'chamar-humano',
    AND NOT EXISTS (SELECT 1 FROM public.crm_stages s
                     WHERE s.pipeline_id = p.id
                       AND s.slug IN ('chamar-humano', 'chamar_humano'));
+
+-- 9526: kind turno_sem_resposta na outbox do suporte proativo
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9526 (mesma troca de CHECK). O aviso de
+-- turno sem resposta enfileira na mesma outbox que o erro de geração, com
+-- kind 'turno_sem_resposta'; o CHECK da 9522 só aceitava
+-- 'site_generation_failed'. Troca só quando a definição ainda é a velha.
+-- O `drop constraint if exists` literal cobre o nome canônico; o bloco
+-- dinâmico cobre o nome que não for o canônico (ver a migration 9526).
+
+alter table public.suporte_proativo_outbox drop constraint if exists suporte_proativo_outbox_kind_check;
+
+do $$
+declare
+  nome_da_constraint text;
+  definicao text;
+begin
+  select conname, pg_get_constraintdef(oid) into nome_da_constraint, definicao
+    from pg_constraint
+   where conrelid = 'public.suporte_proativo_outbox'::regclass and contype = 'c'
+     and pg_get_constraintdef(oid) like '%kind%' limit 1;
+  if definicao is not null and definicao not like '%turno_sem_resposta%' then
+    execute 'alter table public.suporte_proativo_outbox drop constraint ' || quote_ident(nome_da_constraint);
+    definicao := null;
+  end if;
+  if definicao is null then
+    alter table public.suporte_proativo_outbox
+      add constraint suporte_proativo_outbox_kind_check
+      check (kind in ('site_generation_failed', 'turno_sem_resposta'));
+  end if;
+end $$;

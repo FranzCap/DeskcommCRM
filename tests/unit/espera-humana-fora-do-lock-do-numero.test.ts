@@ -48,7 +48,10 @@ function poolFalso(eventos: Eventos) {
   const client = {
     query: vi.fn(async (sql: string): Promise<{ rows: unknown[] }> => {
       const s = String(sql).toLowerCase().trim();
-      if (s.includes('pg_advisory_xact_lock')) eventos.push('lock');
+      if (s.includes('pg_try_advisory_xact_lock')) {
+        eventos.push('lock');
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
       if (s === 'begin') eventos.push('begin');
       if (s === 'commit') eventos.push('commit');
       if (s === 'rollback') eventos.push('rollback');
