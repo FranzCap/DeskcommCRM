@@ -57,6 +57,15 @@
  * de hoje (sem router) com outcome 'classifier_failed' + log.warn. Um lead
  * real está esperando resposta; o router é estritamente aditivo.
  *
+ * ACIMA de tudo isso, o Degrau -1 (regra do 92, decisões (b)/(c), 06/dez/2026):
+ * no 92, o contato que é usuário da FraLib (telefone no espelho
+ * `fralib_usuarios_espelho`, migration 9528) é atendido pelo agente de
+ * suporte — antes da campanha, da fila e do roteador. A identidade vence a
+ * origem; só a passagem EXPLÍCITA (#4318) vence a identidade, e o follow-up
+ * (signal null) nem passa pelo degrau. Falha aberta: espelho vazio ou
+ * suporte sem versão publicada ⇒ segue pela régua normal. Detalhe em
+ * `usuario-fralib.ts`.
+ *
  * ⚠️ "silêncio não é desfecho possível" (regra 5) vale para os turnos que
  * CHEGAM aqui. O gate de elegibilidade (migration 0203, canal com
  * `metadata.ai_gate = 'allowlist'`) barra ANTES — no drain e no início do turno,
@@ -75,6 +84,12 @@ import type { LlmEdgeConfig } from '../edge/llm/run-model-call';
 import { temIaDeSempre } from '../edge/llm/credentials';
 import { agenteDaCampanhaDaConversa, agenteDaCampanhaDeEntrada } from './agente-da-campanha';
 import { agenteDaFilaDaConversa } from './agente-da-fila';
+import {
+  AGENTE_SUPORTE_FRALIB_ID,
+  ehUsuarioFralib,
+  ORG_92_ID,
+  SESSAO_92_ID,
+} from './usuario-fralib';
 import { agentePorRemetente } from './sender-routing';
 import { registrarDecisaoDoRoteador } from './router-decision-log';
 import { loadActiveRouter, type LoadedRouter, type RouterMember } from './router-config';
@@ -120,7 +135,14 @@ export interface TurnAgentResolution {
     /** A conversa nasceu de uma campanha que declarou agente (migration 0267). */
     | 'campanha'
     /** A conversa nasceu de uma abordagem da Fila B2B (rewire, 03/dez/2026). */
-    | 'fila_b2b';
+    | 'fila_b2b'
+    /**
+     * O contato é usuário da FraLib escrevendo no 92 (regra do 92, decisões
+     * (b)/(c), 06/dez/2026): atende o agente de suporte, acima da origem
+     * campanha/fila. O telefone dele está no espelho `fralib_usuarios_espelho`
+     * (migration 9528).
+     */
+    | 'usuario_fralib';
   /**
    * Fluxo de atendimento que o membro casado aponta (migration 0394; 0237 na branch do autor). O turno
    * começa o fluxo para o contato; `null` = nenhum. Só rótulos casados o trazem
@@ -200,6 +222,13 @@ export interface ResolveTurnAgentDeps {
    * pelo mesmo motivo dos degraus de campanha.
    */
   agenteDaFila?: typeof agenteDaFilaDaConversa;
+  /**
+   * O degrau do USUÁRIO da FraLib no 92 (regra do 92, decisões (b)/(c),
+   * 06/dez/2026): o contato é usuário da FraLib quando o telefone dele está
+   * no espelho (`fralib_usuarios_espelho`, migration 9528). Injetável pelo
+   * mesmo motivo dos degraus de campanha.
+   */
+  usuarioFralib?: typeof ehUsuarioFralib;
   loadActiveRouter?: typeof loadActiveRouter;
   loadPublishedAgentConfigById?: typeof loadPublishedAgentConfigById;
   loadPublishedAgentConfig?: typeof loadPublishedAgentConfig;
@@ -447,6 +476,57 @@ export async function resolveTurnAgent(
         confidence: null, outcome: agentId ? 'classified' : 'fallback',
       };
     }
+    // ─── Degrau -1: o USUÁRIO da FraLib no 92 (regra do 92, decisões (b)/(c)) ───
+    //
+    // ACIMA de campanha/fila/roteador, de propósito — e é a decisão (b) que o
+    // põe aqui: a checagem de identidade vence a origem. A regra do dono é
+    // keyed em QUEM a pessoa é ("vê se o número está no banco de usuários"),
+    // não no fio da conversa; um usuário pagante com o site fora do ar que
+    // recebe um pitch de vendas em vez de ajuda é o pior erro deste número,
+    // e lead não está no espelho — então o degrau nunca rouba um lead para o
+    // suporte. Quem atende é o agente de suporte que já existe (decisão (b):
+    // `AGENTE_SUPORTE_FRALIB_ID`), e o "jeito" dele é o atendimento de
+    // suporte, não a venda (decisão (c) — ver `usuario-fralib.ts`).
+    //
+    // Só vale onde a regra vale: sessão do 92 + org do 92, turno com inbound
+    // (`signal !== null` — follow-up mantém o agente da conversa), e sem
+    // passagem EXPLÍCITA pendente (#4318: quem foi passado de propósito não
+    // volta sozinho — a decisão deliberada vence a regra automática). O
+    // sticky comum NÃO segura: o envio da fila carimba o agente da fila como
+    // sticky, e se ele segurasse, a checagem nunca venceria a fila.
+    //
+    // Falha ABERTA como os degraus de origem: espelho vazio, telefone fora
+    // dele, suporte sem versão publicada — o turno segue pela régua normal
+    // em vez de calar. Enquanto o espelho estiver vazio (a ponte da FraLib
+    // ainda não o alimenta), o degrau é inerte.
+    if (
+      input.signal !== null &&
+      input.passagemExplicita !== true &&
+      input.tenantId === ORG_92_ID &&
+      input.channelSessionId === SESSAO_92_ID
+    ) {
+      const _ehUsuarioFralib = deps.usuarioFralib ?? ehUsuarioFralib;
+      const tenantFralib = await _ehUsuarioFralib(db, input.tenantId, input.leadId);
+      if (tenantFralib !== null) {
+        const config = await _loadAgentById(db, input.tenantId, AGENTE_SUPORTE_FRALIB_ID);
+        if (config !== null) {
+          deps.log.info('turno pelo agente de suporte: o contato é usuário da FraLib (regra do 92)', {
+            tenantId: input.tenantId,
+            conversationId: input.conversationId,
+            agentId: config.agentId,
+            agentVersionId: config.versionId,
+            tenantFralib,
+          });
+          return { config, routerId: null, intentName: null, confidence: null, outcome: 'usuario_fralib' };
+        }
+        deps.log.warn('usuário da FraLib no 92 sem versão publicada do suporte; seguindo pela régua do número', {
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          tenantFralib,
+        });
+      }
+    }
+
     // ─── Degrau 0: a campanha que criou esta conversa ───
     //
     // ACIMA do roteador de propósito. O roteador é do NÚMERO e classifica

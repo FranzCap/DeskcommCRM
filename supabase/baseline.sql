@@ -93535,3 +93535,27 @@ GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, serv
 -- tabela já existiria quando a varredura rodasse — e instalação e atualização
 -- chegariam a conjuntos diferentes).
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
+
+
+-- 9528: espelho de usuários da FraLib por telefone
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9528 (mesma tabela). A fonte da checagem
+-- de identidade do degrau -1 da regra do 92: o turno do 92 vê se o telefone
+-- do contato está no espelho e, se estiver, o agente de suporte atende. A
+-- chave é o telefone canônico (DDD + 9 dígitos); a ponte da FraLib alimenta
+-- o espelho e o backfill o preenche. Tabela só do servidor, sem
+-- `organization_id` — RLS ligada sem policy, só `service_role` (ver a
+-- migration 9528).
+
+create table if not exists public.fralib_usuarios_espelho (
+  telefone_normalizado text primary key,
+  tenant_id integer not null,
+  status text not null,
+  atualizado_em timestamptz not null default now()
+);
+
+alter table public.fralib_usuarios_espelho enable row level security;
+
+revoke all on public.fralib_usuarios_espelho from anon, authenticated, public;
+
+grant select, insert, update, delete on public.fralib_usuarios_espelho to service_role;
