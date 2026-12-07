@@ -134,8 +134,42 @@ import { entraPorPacote, type ToolBundle, type ToolRisk } from "./pacotes";
  * 1 vaga", `tests/unit/teto-do-atender-bate-com-a-recusa-da-spec.test.ts` e
  * `tests/e2e/capacidades-do-agente.spec.ts`). Com 32 essa recusa deixa de
  * existir. Se o `organizar` do #4523 precisar de 32, ele sobe com a medição dele.
+ *
+ * ═══ 31 → 42: os três pacotes de capacidade do agente cabem juntos ═══════════
+ *
+ * Decisão do dono (06/dez/2026): ligar "Atender e responder" + "Aprender e
+ * evoluir" agora e "Não perder o cliente" depois, nos agentes dos tenants.
+ * Medido no head desta linha, com o catálogo SERVIDO a esta instalação
+ * (módulos ligados = nenhum: `platform_config` só tem MODULO_BANCO_EXTERNO=
+ * desligado; `modulos_instalados` vazio; nenhuma capacidade de organização
+ * ligada) e a partir das 4 capacidades que os agentes de tenant já têm
+ * (`crm_move_lead_stage`, `crm_update_lead`, `crm_get_lead` do `vender` +
+ * `crm_create_task` do `escalar`):
+ *
+ *  - `atender`: 21 automáticas, 0 críticas; `evoluir`: 5 automáticas,
+ *    0 críticas; `reter`: 13 automáticas, 1 crítica (`crm_close_demand`);
+ *  - Atender+Evoluir+atuais = 28 — cabe no teto 31, e é o que foi ligado em
+ *    produção nos 5 agentes com sessão WORKING (rodada 2 das capacidades);
+ *  - a união dos três pacotes + atuais = 41 automáticas. 41 NÃO resolve: a
+ *    régua que fixa este número é `vagasExigidasPeloPacote` — automáticas +
+ *    críticas reservadas — e com 41 ligar o `reter` depois dos outros dois
+ *    seria recusado com "faltam 1 vaga", o defeito da #162 (o pacote promete
+ *    uma escolha que o produto não permite fazer);
+ *  - 42 é o MENOR teto em que os três pacotes + atuais cabem com a crítica
+ *    do `reter` reservada. Subir além seria apostar contra a heurística de
+ *    degradação sem medir, como nas subidas anteriores.
+ *
+ * Consequência medida, não escondida: a recusa que o caso e2e
+ * `capacidades-do-agente.spec.ts` cobra (seed 11 + atender 21 = 32 contra
+ * 31) deixa de existir no teto 42. O seed cresce 11 → 22 (só leitura e
+ * escrita simples FORA do `atender`, nos dois lugares que o guardam:
+ * `TOOLS_DO_SEED` na spec e `TOOLS_LIGADAS` em
+ * `scripts/seed-e2e-capacidades.ts`): 22 + 21 = 43, recusa por 1 vaga;
+ * desligar uma deixa 21 + 21 = 42, o teto exato. O guarda
+ * `tests/unit/teto-do-atender-bate-com-a-recusa-da-spec.test.ts` lê o seed
+ * do arquivo e continua cobrando o excedente 1 sem tocar no número.
  */
-export const TETO_TOOLS_POR_AGENTE = 31;
+export const TETO_TOOLS_POR_AGENTE = 42;
 
 /** O mínimo que a regra precisa saber de uma capacidade. */
 export interface CapacidadeSelecionavel {
