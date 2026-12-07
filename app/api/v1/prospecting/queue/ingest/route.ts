@@ -15,7 +15,10 @@ const ingestItemSchema = z.object({
   organizationId: z.string().uuid(),
   tenantId: z.number().int().positive(),
   leadId: z.string().min(1),
-  origin: z.enum(["site_gerado", "hunter_b2b"]),
+  // As origens válidas da fila (o mesmo trio de `OrigemFilaB2B`): sem a
+  // origem nova aqui, a ingestão HTTP recusaria o indicado com 400 mesmo com
+  // o tipo, os CHECKs e o validador aceitando.
+  origin: z.enum(["site_gerado", "hunter_b2b", "contato_indicado"]),
   reference: z.string().min(1),
   campaignId: z.string().uuid().nullable().optional(),
   channelSessionId: z.string().nullable().optional(),

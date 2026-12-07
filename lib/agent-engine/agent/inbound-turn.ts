@@ -179,6 +179,7 @@ import {
 import { buildOrigemBlock } from './abertura/origem-do-contato';
 import { agendaNoFechamento } from './abertura/agenda-no-fechamento';
 import { applyScheduleFollowup, type FollowupWindowKnobs } from './schedule-followup';
+import { iniciarAbordagemIndicado } from './iniciar-abordagem-indicado';
 import { podeExporScheduleFollowup } from '@/lib/followup/callback-policy';
 import {
   avisarLeadDaEscalacao,
@@ -565,6 +566,25 @@ export const AGENT_TOOL_DEFS = {
           'URL de imagem (jpg, png, webp) copiada de um resultado de dados deste turno; outra URL não é ' +
             'buscada. O texto vira a legenda. Não use com produto_codigo.',
         ),
+    }),
+  },
+  iniciar_abordagem_indicado: {
+    description:
+      'Quando alguém nesta conversa passou o contato do responsável/decisor: abre a abordagem com essa pessoa. ' +
+      'Cria o contato e a conversa dele, registra a indicação como base legal e enfileira a primeira mensagem na fila B2B, ' +
+      'que envia na janela e no ritmo da campanha. Use UMA vez por contato passado. ' +
+      'Se recusar (mesmo número, sem WhatsApp, já em abordagem), avise a pessoa nesta conversa e não insista.',
+    inputSchema: z.object({
+      telefone: z
+        .string()
+        .min(8)
+        .describe('telefone do cartão passado, como aparece no vCard (com DDI/DDD quando houver)'),
+      nome: z.string().optional().describe('nome do cartão passado, como aparece no vCard'),
+      mensagem_origem_id: z
+        .string()
+        .uuid()
+        .optional()
+        .describe('id da linha type=contact desta conversa, quando souber'),
     }),
   },
   update_lead_state: {
@@ -6746,6 +6766,38 @@ async function executarTurnoDoAgente(
       },
     });
   }
+
+  // Contato passado na conversa (contato_indicado): o agente abre a abordagem
+  // com o decisor. A ferramenta é fail-closed e NUNCA envia direto — só
+  // enfileira; o envio é o tick. Tenant/conversa/contato vêm da ROW do job
+  // (closure), nunca do payload do modelo.
+  rawTools.iniciar_abordagem_indicado = tool({
+    ...AGENT_TOOL_DEFS.iniciar_abordagem_indicado,
+    execute: async ({ telefone, nome, mensagem_origem_id }) => {
+      try {
+        return await iniciarAbordagemIndicado(
+          {
+            pool,
+            admin: createAdminClient(),
+            organizationId: tenantId,
+            remetenteContactId: leadId,
+            conversationId: input.conversationId,
+            requestId: liveJob().id,
+          },
+          { telefone, nome, mensagem_origem_id },
+        );
+      } catch (err) {
+        noteRunError(err instanceof Error ? err : new Error(String(err)));
+        return {
+          ok: false,
+          error: {
+            code: 'internal_error',
+            message: 'erro interno ao abrir a abordagem — encerre o turno agora.',
+          },
+        };
+      }
+    },
+  });
 
   // Fase 2 (Task 6): read_skill_reference só entra quando alguma skill CASADA neste
   // turno carrega references no manifesto (Task 3) — sem isso oferecer a tool seria

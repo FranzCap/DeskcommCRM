@@ -68,6 +68,7 @@ function payload(patch: Partial<ExportPayload> = {}): ExportPayload {
     honorarios_parcelas: [],
     orders: [],
     activities: [],
+    contatos_indicados: [],
     appointments: [],
     sales: [],
     proposals: [],

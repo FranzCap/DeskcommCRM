@@ -335,6 +335,12 @@ const DECISOES: Record<string, Decisao> = {
     caminho: "gatilho",
     razao: "Doc 199 (pergunta 2 = A): ctwa_clid liga a pessoa ao anúncio em que clicou na Meta; fn_apaga_cliques_ctwa_de_contato_anonimizado (0806) APAGA as linhas do contato na virada de is_anonymized. Custo aceito: clique antigo reenviado pela Meta seria contado de novo.",
   },
+  contatos_indicados: {
+    decidida: "redigir",
+    caminho: "gatilho",
+    razao:
+      "9527 (#32): telefone_passado e nome_passado SÃO o dado pessoal do indicado — o telefone e o nome que vieram no cartão compartilhado — e motivo_recusa é texto livre que pode nomeá-lo; `trg_contatos_indicados_do_contato_anonimizado`, em `contacts` AFTER UPDATE OF is_anonymized, redige os três na virada. A LINHA fica (é a trilha de auditoria da indicação); o vínculo com quem passou (indicado_por_contato_id) fica, porque é só identificador e o contato de quem passou já é anonimizado na própria `contacts`.",
+  },
   // ── manter: a linha e o conteúdo ficam, por decisão ───────────────────────
   satisfacao_do_atendimento: {
     decidida: "manter",

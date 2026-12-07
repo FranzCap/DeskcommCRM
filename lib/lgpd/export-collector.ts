@@ -179,6 +179,30 @@ export interface ActivityRow {
 }
 
 /**
+ * O contato passado por outra pessoa (`contatos_indicados`, migration 9527).
+ *
+ * Entra porque a anonimização o REDIGE (o gatilho da 9527): o telefone e o
+ * nome que vieram no cartão compartilhado, e o motivo da recusa, são dado
+ * pessoal DO INDICADO — e o que se apaga a pedido do titular é o que se
+ * entrega a pedido dele. O titular aqui é o indicado (`contato_id`); quem
+ * passou o cartão (`indicado_por_contato_id`) é terceiro e não vai ao arquivo
+ * (a projeção tira as chaves `*_id`).
+ */
+export interface ContatoIndicadoRow {
+  id: string;
+  telefone_passado: string;
+  nome_passado: string | null;
+  status: string;
+  motivo_recusa: string | null;
+  conversa_origem_id: string;
+  mensagem_origem_id: string;
+  indicado_por_contato_id: string;
+  queue_item_id: string | null;
+  created_at: string;
+  acted_at: string | null;
+}
+
+/**
  * A proposta de campo lida num documento do negócio (`lead_field_proposals`,
  * migration 0772).
  *
@@ -822,6 +846,8 @@ export interface ExportPayload {
   lead_field_proposals: LeadFieldProposalRow[];
   orders: OrderRow[];
   activities: ActivityRow[];
+  /** O contato passado por outra pessoa (migration 9527): o dado do indicado, que a anonimização redige. */
+  contatos_indicados: ContatoIndicadoRow[];
   checkpoints: CheckpointRow[];
   /** Opcionais: payload gerado antes da 9095 não os tem. */
   mcp_pedidos_de_acesso?: AcessoMcpRow[];
@@ -1778,6 +1804,32 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
     } else if (data) {
       conferirTeto("activities", data, 500);
       activities = data;
+    }
+  }
+
+  // Contatos indicados — o titular é o INDICADO: o telefone e o nome dele
+  // vieram no cartão que outra pessoa passou (migration 9527). A anonimização
+  // redige o que foi passado dele; o que se apaga a pedido dele é o que se
+  // entrega a pedido dele (Art. 18 II).
+  let contatos_indicados: ContatoIndicadoRow[] = [];
+  if (contactId) {
+    const { data, error } = await admin
+      .from("contatos_indicados")
+      .select(
+        "id, telefone_passado, nome_passado, status, motivo_recusa, conversa_origem_id, mensagem_origem_id, indicado_por_contato_id, queue_item_id, created_at, acted_at",
+      )
+      .eq("organization_id", organizationId)
+      .eq("contato_id", contactId)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (error) {
+      logger.warn("[lgpd-export-worker] contatos_indicados load failed", {
+        request_id: requestId,
+        error: error.message,
+      });
+    } else if (data) {
+      conferirTeto("contatos_indicados", data, 500);
+      contatos_indicados = data;
     }
   }
 
@@ -2775,6 +2827,7 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
     ...(amigoInstalado ? { amigo_vinculos } : {}),
     orders,
     activities,
+    contatos_indicados,
     checkpoints,
     mcp_pedidos_de_acesso: mcpPedidos,
     mcp_acessos: mcpAcessos,
@@ -2977,6 +3030,7 @@ function emptyPayload(
     honorarios_parcelas: [],
     orders: [],
     activities: [],
+    contatos_indicados: [],
     checkpoints: [],
     mcp_pedidos_de_acesso: [],
     mcp_acessos: [],

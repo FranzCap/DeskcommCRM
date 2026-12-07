@@ -20,10 +20,16 @@ import { enfileirarItemFilaB2B, type EnqueueFilaB2BInput } from "./fila-b2b-stor
 
 const h = vi.hoisted(() => ({
   ativoExistente: false,
+  /** Contato do item ativo (null = o dedupe barra qualquer contato, como antes). */
+  ativoContatoId: null as string | null,
+  /** Base legal revogada (opt-out): o item nasce blocked_lgpd. */
+  baseLegalRevogada: false,
   insertsNaFila: 0,
   insertsBaseLegal: 0,
   /** valores do último INSERT na fila (ordem das colunas do INSERT). */
   ultimoInsertFila: null as unknown[] | null,
+  /** valores do último INSERT na base legal (org, tenant, lead, origin, reference). */
+  ultimaBaseLegal: null as unknown[] | null,
   /** Resposta do canal na checagem da ingestão (null = "não deu para saber"). */
   temConta: null as boolean | null,
   chamadasNumeroTemConta: 0,
@@ -51,10 +57,16 @@ function fakePool(): unknown {
     if (s === "BEGIN" || s === "COMMIT" || s === "ROLLBACK") return { rows: [] };
     if (s.includes("prospecting_legal_bases")) {
       h.insertsBaseLegal += 1;
-      return { rows: [{ id: "lb-1", revoked_at: null }] };
+      h.ultimaBaseLegal = values ?? null;
+      return { rows: [{ id: "lb-1", revoked_at: h.baseLegalRevogada ? "2026-12-05T00:00:00Z" : null }] };
     }
     if (s.includes("SELECT id FROM public.prospecting_queue_items")) {
-      return { rows: h.ativoExistente ? [{ id: "q-existente" }] : [] };
+      // Dedupe por (org, lead, campanha, contato): o ativo só barra o segundo
+      // enqueue quando é o MESMO contato — outro indicado do mesmo lead passa.
+      const contato = values?.[3] as string | null | undefined;
+      const bloqueia =
+        h.ativoExistente && (h.ativoContatoId === null || contato === h.ativoContatoId);
+      return { rows: bloqueia ? [{ id: "q-existente" }] : [] };
     }
     if (s.includes("INSERT INTO public.prospecting_queue_items")) {
       h.insertsNaFila += 1;
@@ -103,9 +115,12 @@ function entrada(overrides: Partial<EnqueueFilaB2BInput> = {}): EnqueueFilaB2BIn
 
 beforeEach(() => {
   h.ativoExistente = false;
+  h.ativoContatoId = null;
+  h.baseLegalRevogada = false;
   h.insertsNaFila = 0;
   h.insertsBaseLegal = 0;
   h.ultimoInsertFila = null;
+  h.ultimaBaseLegal = null;
   h.temConta = null;
   h.chamadasNumeroTemConta = 0;
   h.telefoneDoContato = "556635319833";
@@ -201,6 +216,87 @@ describe("enfileirarItemFilaB2B — rewire: o agente sai da origem, não do cham
     expect(res.created).toBe(true);
     expect(h.ultimoInsertFila?.[FINALIDADE]).toBe("followup");
     expect(h.ultimoInsertFila?.[NEXT_SEND_AT]).toBe(quando.toISOString());
+  });
+});
+
+describe("enfileirarItemFilaB2B — contato_indicado", () => {
+  // Ordem das colunas do INSERT: org, tenant, lead, origin, finalidade,
+  // priority, status, campaign, channel, agent_id, contact, conversation,
+  // site_url, legal_basis, idempotency_key, next_send_at, indicacao.
+  const ORIGIN = 3;
+  const STATUS = 6;
+  const IDEMPOTENCY_KEY = 14;
+  const INDICACAO = 16;
+
+  function entradaIndicado(overrides: Partial<EnqueueFilaB2BInput> = {}): EnqueueFilaB2BInput {
+    return entrada({
+      tenantId: 82,
+      origin: "contato_indicado",
+      reference:
+        "Indicado por Maria da Cross em 2026-12-05T11:33:00.000Z na conversa conv-origem — contato passado pela própria pessoa no WhatsApp",
+      contactId: "contact-joao",
+      conversationId: "conv-joao",
+      indicacao: {
+        indicado_por_nome: "Maria da Cross",
+        indicado_por_contact_id: "contato-remetente",
+        conversa_origem_id: "conv-origem",
+        mensagem_origem_id: "mensagem-1",
+      },
+      idempotencyKey: "indicacao:82:lead-1:+5541998887777",
+      ...overrides,
+    });
+  }
+
+  it("15. contato_indicado de tenant 82 → aceito; base legal com a reference da indicação", async () => {
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entradaIndicado());
+
+    expect(res).toMatchObject({ created: true, queueItemId: "q-novo", legalBasisId: "lb-1" });
+    expect(h.insertsBaseLegal).toBe(1);
+    expect(h.insertsNaFila).toBe(1);
+    expect(h.ultimoInsertFila?.[ORIGIN]).toBe("contato_indicado");
+    expect(h.ultimoInsertFila?.[STATUS]).toBe("pending");
+    expect(h.ultimoInsertFila?.[IDEMPOTENCY_KEY]).toBe("indicacao:82:lead-1:+5541998887777");
+    expect(JSON.parse(h.ultimoInsertFila?.[INDICACAO] as string)).toEqual({
+      indicado_por_nome: "Maria da Cross",
+      indicado_por_contact_id: "contato-remetente",
+      conversa_origem_id: "conv-origem",
+      mensagem_origem_id: "mensagem-1",
+    });
+    // A base legal é legítimo interesse (o type é default da tabela) com a
+    // reference da indicação — quem indicou + data + conversa.
+    expect(h.ultimaBaseLegal?.[3]).toBe("contato_indicado");
+    expect(h.ultimaBaseLegal?.[4]).toContain("Maria da Cross");
+    expect(h.ultimaBaseLegal?.[4]).toContain("conv-origem");
+  });
+
+  it("16. item ativo do lead + indicado com outro contato → segundo item aceito; mesmo contato → recusado", async () => {
+    h.ativoExistente = true;
+    h.ativoContatoId = "contact-1";
+
+    const outroContato = await enfileirarItemFilaB2B(fakePool() as never, entradaIndicado());
+    expect(outroContato.created).toBe(true);
+    expect(h.insertsNaFila).toBe(1);
+
+    const mesmoContato = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entradaIndicado({ contactId: "contact-1" }),
+    );
+    expect(mesmoContato).toMatchObject({
+      created: false,
+      queueItemId: null,
+      reason: "duplicate_lead_campaign_active",
+    });
+    expect(h.insertsNaFila, "o segundo enqueue do mesmo contato não insere").toBe(1);
+  });
+
+  it("19. contato_indicado com base legal revogada (opt-out) → item nasce blocked_lgpd", async () => {
+    h.baseLegalRevogada = true;
+
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entradaIndicado());
+
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[ORIGIN]).toBe("contato_indicado");
+    expect(h.ultimoInsertFila?.[STATUS]).toBe("blocked_lgpd");
   });
 });
 

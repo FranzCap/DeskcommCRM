@@ -123,6 +123,8 @@ beforeAll(() => {
       v_regra uuid;
       v_prospect_legal_id uuid;
       v_prospect_item_id uuid;
+      v_indicador uuid;
+      v_msg uuid;
     begin
       foreach v_org in array array['${ORG_A}'::uuid, '${ORG_B}'::uuid] loop
         select id into v_sess from public.channel_sessions where organization_id = v_org limit 1;
@@ -144,6 +146,25 @@ beforeAll(() => {
         if not exists (select 1 from public.messages where organization_id = v_org) then
           insert into public.messages (organization_id, conversation_id, channel_session_id, contact_id, type, direction, body)
             values (v_org, v_conv, v_sess, v_contact, 'text', 'inbound', 'rls invariant probe');
+        end if;
+
+        -- migration 9527 (contato passado, #32) — a trilha de auditoria da
+        -- indicação. Dois contatos: quem passou (v_contact, o da conversa) e
+        -- quem foi indicado (v_indicador). A mensagem de origem é a semeada
+        -- acima, na conversa original (v_conv ainda não foi reatribuída aqui).
+        select id into v_indicador from public.contacts
+          where organization_id = v_org and display_name = 'RLS Invariant Indicado';
+        if v_indicador is null then
+          insert into public.contacts (organization_id, display_name)
+            values (v_org, 'RLS Invariant Indicado') returning id into v_indicador;
+        end if;
+        select id into v_msg from public.messages
+          where organization_id = v_org and conversation_id = v_conv limit 1;
+        if not exists (select 1 from public.contatos_indicados where organization_id = v_org) then
+          insert into public.contatos_indicados
+            (organization_id, contato_id, indicado_por_contato_id, conversa_origem_id, mensagem_origem_id, telefone_passado, nome_passado)
+          values
+            (v_org, v_indicador, v_contact, v_conv, v_msg, '+5500000000001', 'RLS Invariant Indicado');
         end if;
 
         -- migration 0419 — o rascunho sugerido por integração (#1611): o TEXTO
@@ -1039,6 +1060,11 @@ export const TABLES = [
   "prospecting_queue_items",
   "prospecting_send_batches",
   "prospecting_queue_events",
+  // migration 9527 (contato passado, #32) — a trilha de auditoria da
+  // indicação. A leitura é org-scoped sem gate de papel (o `agent` semeado é
+  // controle positivo legítimo); a escrita exige `agent`+ e é medida em
+  // rbac-config-ia-canais.test.ts. A semente vive no seed deste arquivo.
+  "contatos_indicados",
   // ⚠️ As quatro tabelas das agências (migrations 9373–9379, #4034) NÃO entram
   // nesta lista, pelo mesmo motivo de `cobranca_assinaturas`: a leitura de
   // `agencia_configuracoes` e `agencia_clientes` só existe para o `admin` direto

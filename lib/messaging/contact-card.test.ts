@@ -22,6 +22,22 @@ describe("contact-card", () => {
     expect(resolveSharedContact({ type: "contact", body: "BEGIN:VCARD\nEND:VCARD", metadata: {} })).toBeNull();
   });
 
+  it("parseVcard prefere o celular quando o vCard traz fixo + celular", () => {
+    const vcard =
+      "BEGIN:VCARD\nVERSION:3.0\nFN:João Cx\nTEL;TYPE=VOICE:+554133334444\nTEL;TYPE=CELL:+5541998887777\nEND:VCARD";
+    const parsed = parseVcard(vcard);
+    expect(parsed?.name).toBe("João Cx");
+    expect(parsed?.phone_number).toBe("+5541998887777");
+  });
+
+  it("parseVcard prefere o celular mesmo sem TYPE=CELL, e o fixo só vale sozinho", () => {
+    const comDois =
+      "BEGIN:VCARD\nVERSION:3.0\nFN:João Cx\nTEL:+554133334444\nTEL:+5541998887777\nEND:VCARD";
+    expect(parseVcard(comDois)?.phone_number).toBe("+5541998887777");
+    const soFixo = "BEGIN:VCARD\nVERSION:3.0\nFN:João Cx\nTEL:+554133334444\nEND:VCARD";
+    expect(parseVcard(soFixo)?.phone_number).toBe("+554133334444");
+  });
+
   it("sharedContactFromMetadata lê objeto gravado", () => {
     const c = sharedContactFromMetadata({
       shared_contact: { contact_id: "abc", name: "João", phone_number: "+5511888777666" },
