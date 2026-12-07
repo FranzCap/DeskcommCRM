@@ -1371,6 +1371,12 @@ export async function processarItemFilaB2BNoTick(
         const motivo = msg.error_code ?? msg.error_message ?? "envio_falhou";
         await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
           erro: motivo,
+          // A ESCADA lê este marcador (peça 8): só a falha que o canal
+          // confirmou conta como falha de entrega. Falha de validação
+          // (campanha pausada, conversa inelegível) também marca o item
+          // `failed`, mas não é saúde do número — sem o marcador, um dia de
+          // campanha pausada derrubaria a escada.
+          falha_de_entrega: true,
         });
         logger.error("[fila-b2b] envio falhou no canal; item marcado failed, não sent", {
           organization_id: organizationId,
