@@ -182,6 +182,19 @@ export const NAV_CATALOG = [
     minRole: "admin",
     section: "O dia a dia da venda",
   },
+  {
+    // Sem `sidebar: true` pelo mesmo motivo da Prospecção acima: o menu
+    // lateral está no limite medido, e a porta vive no hub do grupo CRM e no
+    // ⌘K. É a tela que mostra a fila B2B — o que espera, o que travou, o que
+    // foi enviado — por tenant e por campanha.
+    href: "/app/prospecting/fila",
+    label: "Fila B2B",
+    description: "O que está na fila de abordagens, o que travou e o que já foi enviado.",
+    icon: "ListChecks",
+    group: "crm",
+    minRole: "admin",
+    section: "O dia a dia da venda",
+  },
   // ---- Atendimento — onde o operador passa o dia ----
   {
     href: "/app/inbox",
