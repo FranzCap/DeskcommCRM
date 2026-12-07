@@ -148,7 +148,7 @@ beforeAll(() => {
             values (v_org, v_conv, v_sess, v_contact, 'text', 'inbound', 'rls invariant probe');
         end if;
 
-        -- migration 9526 (contato passado, #32) — a trilha de auditoria da
+        -- migration 9527 (contato passado, #32) — a trilha de auditoria da
         -- indicação. Dois contatos: quem passou (v_contact, o da conversa) e
         -- quem foi indicado (v_indicador). A mensagem de origem é a semeada
         -- acima, na conversa original (v_conv ainda não foi reatribuída aqui).
@@ -1060,7 +1060,7 @@ export const TABLES = [
   "prospecting_queue_items",
   "prospecting_send_batches",
   "prospecting_queue_events",
-  // migration 9526 (contato passado, #32) — a trilha de auditoria da
+  // migration 9527 (contato passado, #32) — a trilha de auditoria da
   // indicação. A leitura é org-scoped sem gate de papel (o `agent` semeado é
   // controle positivo legítimo); a escrita exige `agent`+ e é medida em
   // rbac-config-ia-canais.test.ts. A semente vive no seed deste arquivo.

@@ -48,7 +48,7 @@ function seedConfig(): void {
     insert into public.messages (id, organization_id, conversation_id, channel_session_id, contact_id, type, direction, body)
       select '${INDICADO_MESSAGE}', '${GOV_ORG}', '${GOV_CONV_UNASSIGNED}', '${GOV_SESSION}', '${GOV_CONTACT_1}', 'text', 'inbound', 'Gov invariant probe'
       where not exists (select 1 from public.messages where id = '${INDICADO_MESSAGE}');
-    -- ON CONFLICT não aceita o UNIQUE DEFERRABLE da 9526 como árbitro
+    -- ON CONFLICT não aceita o UNIQUE DEFERRABLE da 9527 como árbitro
     -- (uq_contatos_indicados_mensagem é DEFERRABLE INITIALLY DEFERRED) —
     -- a guarda é WHERE NOT EXISTS, como o seed de rls-isolation.
     insert into public.contatos_indicados (organization_id, contato_id, indicado_por_contato_id, conversa_origem_id, mensagem_origem_id, telefone_passado, nome_passado)
@@ -182,7 +182,7 @@ describe("0150 — o segredo cifrado some da superfície do browser", () => {
   });
 });
 
-describe("9526 — a indicação de contato: escrita exige agent+", () => {
+describe("9527 — a indicação de contato: escrita exige agent+", () => {
   // A trilha de auditoria da indicação (quem passou o contato de quem, em
   // qual conversa) é escrita pelo servidor, mas a policy `ALL` só-tenancy
   // deixava o `viewer` reescrevê-la falando direto com o PostgREST — o mesmo
@@ -261,8 +261,8 @@ describe("0150 — a dívida de RBAC não cresce", () => {
       // A trilha e as versões de follow-up saíram da dívida na 0490 (#1915): o
       // par de casos está em followup-trilha-e-versoes-rls-por-operacao.test.ts.
       "followup_enrollment_events", "followup_flow_versions",
-      // A trilha da indicação saiu da dívida na 9526 (#32): a escrita exige
-      // `agent`+ e o par de casos está no describe "9526" deste arquivo.
+      // A trilha da indicação saiu da dívida na 9527 (#32): a escrita exige
+      // `agent`+ e o par de casos está no describe "9527" deste arquivo.
       "contatos_indicados",
     ];
     const semRole = sql(`

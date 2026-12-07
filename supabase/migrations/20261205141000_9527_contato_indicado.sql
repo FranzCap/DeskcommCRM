@@ -1,6 +1,6 @@
 -- manifest: contato passado na conversa vira abordagem ao decisor (contato_indicado): origem nova nos CHECKs da fila, coluna indicacao no item e tabela contatos_indicados com RLS por organization_id, leitura por organização e escrita a partir de agent, gatilho LGPD na anonimização e travas do suporte.
 -- =============================================================================
--- Migration 9526: contato passado vira abordagem ao decisor (contato_indicado)
+-- Migration 9527: contato passado vira abordagem ao decisor (contato_indicado)
 -- =============================================================================
 --
 -- (1) Origem nova 'contato_indicado' nos CHECKs de origin das duas tabelas da

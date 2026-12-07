@@ -87068,11 +87068,11 @@ grant select on table public.storage_redaction_queue to authenticated;
 
 
 
--- 9526 (parte 4 — função e gatilho LGPD): fica ANTES da VARREDURA anon, e não
+-- 9527 (parte 4 — função e gatilho LGPD): fica ANTES da VARREDURA anon, e não
 -- junto com o resto do apêndice (que fica no fim do arquivo, depois da 9514).
 -- Nenhuma função pode nascer depois da varredura; o corpo em plpgsql não é
 -- validado na criação, então a tabela `contatos_indicados` (que só nasce no
--- apêndice da 9526, depois da 9514) não precisa existir ainda. O gatilho é
+-- apêndice da 9527, depois da 9514) não precisa existir ainda. O gatilho é
 -- em `contacts`, que já existe. Precedente do apêndice dividido: a 9513.
 
 -- (4) LGPD: anonimizar o contato indicado redige o que foi passado dele.
@@ -93138,7 +93138,7 @@ UPDATE public.webhook_sources ws
 -- `drop` antes do `add` porque `add constraint` não é idempotente, e num clone
 -- que já tem a constraint a versão vigente é esta.
 -- Este é o BLOCO ÚNICO dos dois CHECKs de origin (uma constraint, um bloco):
--- a 9526 ampliou o vocabulário com 'contato_indicado' AQUI, em vez de recriar
+-- a 9527 ampliou o vocabulário com 'contato_indicado' AQUI, em vez de recriar
 -- as constraints num segundo bloco — recriar quebra o re-apply do update.sh
 -- num banco com dados da origem nova (ver baseline-constraint-reconstruida).
 alter table public.prospecting_legal_bases drop constraint if exists prospecting_legal_bases_origin_check;
@@ -93459,9 +93459,9 @@ begin
       check (kind in ('site_generation_failed', 'turno_sem_resposta'));
   end if;
 end $$;
--- 9526: Contato passado vira abordagem ao decisor (contato_indicado)
+-- 9527: Contato passado vira abordagem ao decisor (contato_indicado)
 -- ---------------------------------------------------------------------------
--- Espelho idempotente da migration 9526.
+-- Espelho idempotente da migration 9527.
 --
 -- (1) Origem nova 'contato_indicado': nos CHECKs de origin, o vocabulário já
 -- está no BLOCO ÚNICO da 9517 — este bloco NÃO os recria (uma constraint, um
@@ -93524,7 +93524,7 @@ REVOKE ALL ON public.contatos_indicados FROM anon, public;
 GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, service_role;
 
 -- (4) LGPD: a função e o gatilho vivem ANTES do bloco da VARREDURA anon (ver
--- o bloco "9526 (parte 4)" acima dele): nenhuma função pode ser criada depois
+-- o bloco "9527 (parte 4)" acima dele): nenhuma função pode ser criada depois
 -- da varredura, e o resto deste apêndice depende da tabela
 -- `prospecting_queue_items` (9514), que só nasce depois da varredura.
 

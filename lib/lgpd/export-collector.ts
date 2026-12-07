@@ -179,9 +179,9 @@ export interface ActivityRow {
 }
 
 /**
- * O contato passado por outra pessoa (`contatos_indicados`, migration 9526).
+ * O contato passado por outra pessoa (`contatos_indicados`, migration 9527).
  *
- * Entra porque a anonimização o REDIGE (o gatilho da 9526): o telefone e o
+ * Entra porque a anonimização o REDIGE (o gatilho da 9527): o telefone e o
  * nome que vieram no cartão compartilhado, e o motivo da recusa, são dado
  * pessoal DO INDICADO — e o que se apaga a pedido do titular é o que se
  * entrega a pedido dele. O titular aqui é o indicado (`contato_id`); quem
@@ -846,7 +846,7 @@ export interface ExportPayload {
   lead_field_proposals: LeadFieldProposalRow[];
   orders: OrderRow[];
   activities: ActivityRow[];
-  /** O contato passado por outra pessoa (migration 9526): o dado do indicado, que a anonimização redige. */
+  /** O contato passado por outra pessoa (migration 9527): o dado do indicado, que a anonimização redige. */
   contatos_indicados: ContatoIndicadoRow[];
   checkpoints: CheckpointRow[];
   /** Opcionais: payload gerado antes da 9095 não os tem. */
@@ -1808,7 +1808,7 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
   }
 
   // Contatos indicados — o titular é o INDICADO: o telefone e o nome dele
-  // vieram no cartão que outra pessoa passou (migration 9526). A anonimização
+  // vieram no cartão que outra pessoa passou (migration 9527). A anonimização
   // redige o que foi passado dele; o que se apaga a pedido dele é o que se
   // entrega a pedido dele (Art. 18 II).
   let contatos_indicados: ContatoIndicadoRow[] = [];

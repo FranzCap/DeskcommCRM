@@ -50,7 +50,7 @@
  * `"lead_attachments": []`; o resto segue byte a byte.
  *
  * Sétima exceção, regravando `data-*.json`: a seção `contatos_indicados`
- * (migration 9526), os contatos que outra pessoa passou pelo cartão. Entra pela
+ * (migration 9527), os contatos que outra pessoa passou pelo cartão. Entra pela
  * mesma regra do `lead_attachments` (#3229, Art. 18 II): o que a anonimização
  * redige a pedido dele é o que se entrega a pedido dele. A diferença nos dois
  * arquivos é só a linha `"contatos_indicados": []`; o resto segue byte a byte.
