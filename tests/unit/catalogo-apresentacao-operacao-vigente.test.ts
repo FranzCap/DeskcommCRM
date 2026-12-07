@@ -81,7 +81,13 @@ function world(change?: (state: ReturnType<typeof stateOfAgent>) => void, curren
     if (s.includes("select source, consent, is_anonymized")) return { rows: [{ source: "whatsapp", consent: {}, is_anonymized: false }], rowCount: 1 };
     if (s.startsWith("insert into send_ledger")) return { rows: [{ id: `a9019000-2222-4000-8000-00000000000${++ledgerNumber}` }], rowCount: 1 };
     if (s.startsWith("insert into before_send_traces")) return { rows: [{ id: "a9019000-3333-4000-8000-000000000001" }], rowCount: 1 };
-    if (["begin", "commit", "rollback"].includes(s) || s.startsWith("select pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
+    if (["begin", "commit", "rollback"].includes(s)) return { rows: [], rowCount: 0 };
+    // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+    // o lock não veio e adia o envio — o fake tem de modelar o pg.
+    if (s.startsWith("select pg_try_advisory_xact_lock")) {
+      return { rows: [{ pg_try_advisory_xact_lock: true }], rowCount: 1 };
+    }
+    if (s.startsWith("select pg_advisory_xact_lock")) return { rows: [], rowCount: 0 };
     if (s.includes("from organizations o left join channel_knobs")) return { rows: [], rowCount: 0 };
     if (s.includes("from channel_sessions") || s.includes("from channel_knobs") || s.includes("from channel_session_health") ||
         s.includes("from pacing_ledger") || s.includes("from outbound_copies") || s.includes("from promise_table_pointers") ||

@@ -1485,6 +1485,23 @@ export type BeforeSendResult =
       message: string;
       nextAllowedAt?: Date;
       trace: GateTraceEntry[];
+    }
+  | {
+      /** O envio NÃO foi vetado nem enviado: foi ADIADO para `nextAllowedAt`.
+       *
+       * Dois motivos, e só dois — o chamador REAGENDA o trabalho (turno/job)
+       * para a hora, nunca re-tenta em laço e nunca trata como veto:
+       * - `lock_ocupado`: outro envio do MESMO número segurava a trava quando
+       *   o orçamento de 15 s acabou. O turno reagendado tenta de novo depois.
+       * - `throttle_residual`: o espaçamento anti-ban ainda pedia mais de 5 s
+       *   quando a transação avaliou (outro envio passou na frente entre a
+       *   pré-leitura e o lock), e o resíduo persistiu na 2ª tentativa.
+       * O 'adiado' NÃO passa pelo bloco de falha terminal do turno mudo: não
+       * é falha, é espera — e o trace do turno fica 'aborted', não 'failed'. */
+      status: 'adiado';
+      motivo: 'lock_ocupado' | 'throttle_residual';
+      nextAllowedAt: Date;
+      trace: GateTraceEntry[];
     };
 
 export interface RunBeforeSendArgs {
@@ -1745,6 +1762,175 @@ function rastroDoEstilo(
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Teto do resíduo de throttle que pode dormir DENTRO da transação (5 s).
+ *
+ * O grosso do espaçamento anti-ban dorme FORA (ver
+ * `dormirThrottleForaDaTransacao`); dentro só fica o resíduo — o que mudou
+ * entre a pré-leitura e o lock. Acima do teto, a transação faz rollback
+ * limpo e o resíduo dorme fora, com UMA nova tentativa; se persistir, o
+ * envio é ADIADO (`throttle_residual`), nunca dormido com o lock na mão.
+ * 5 s, não 0: o estado lido sob o lock é sempre um pouco mais novo que o da
+ * pré-leitura, e um resíduo de milissegundos não vale um rollback.
+ */
+const TETO_DO_RESIDUO_DO_THROTTLE_MS = 5_000;
+
+/** Pausa entre tentativas do lock do número (250 ms). */
+const INTERVALO_DA_TENTATIVA_DO_LOCK_MS = 250;
+
+/** Tentativas do lock: 60 × 250 ms ≈ 15 s de orçamento. Contagem, não
+ * relógio: com `sleep` fake (testes) o relógio não anda e o orçamento por
+ * tempo nunca acabaria — a contagem acaba sempre. */
+const TENTATIVAS_MAXIMAS_DO_LOCK = 60;
+
+/** Para quando reagendar um envio adiado por lock ocupado (60 s).
+ *
+ * Quem segurava o lock, depois deste conserto, o segura no máximo pelo
+ * resíduo (≤ 5 s) + o envio ao canal (limitado pelo timeout do CRM): 60 s
+ * dá folga sem deixar o lead esperando uma eternidade. É atraso de retry,
+ * não regra de negócio — o turno reagendado tenta de novo na hora. */
+const ADIAMENTO_DO_LOCK_OCUPADO_MS = 60_000;
+
+/**
+ * O espaçamento anti-ban (throttle) dorme FORA da transação — antes de tomar
+ * conexão.
+ *
+ * A causa raiz do travamento do 92 (05/dez/2026): a cadeia dormia o throttle
+ * (até ~12 min) DENTRO da transação, segurando o `pg_advisory_xact_lock` do
+ * número; todo outro envio do mesmo número enfileirava atrás do lock, a
+ * espera passava dos 60 s do pool e o rollback também estourava os 60 s.
+ *
+ * O helper lê provider/knobs/estado no pool (SEM lock — `loadChannelKnobs` e
+ * `loadPacingState` recebem `Queryable`, e o pool serve) e roda o MESMO
+ * `decidePacing` que o gate de pacing roda dentro, com `rng` fixo em 1.0
+ * (jitter MÁXIMO): o sono fora é o teto do que a transação pediria depois,
+ * então dentro só resta o resíduo. Se a decisão for veto (fora da janela,
+ * cap batido), NÃO dorme nada — o veto é do gate, dentro, como sempre.
+ *
+ * Fail-open de propósito: qualquer falha de leitura aqui NÃO pode derrubar
+ * o envio — o gate dentro continua valendo, e o pior caso é dormir o
+ * resíduo dentro (teto de 5 s) ou adiar. Falha vira `warn` + retorno 0.
+ *
+ * Devolve quantos ms dormiu (0 quando não dormiu) — o teste mede por ele
+ * que o sono aconteceu antes do `pool.connect()`.
+ */
+async function dormirThrottleForaDaTransacao(
+  args: RunBeforeSendArgs,
+  agora: Date,
+): Promise<number> {
+  const dormir = args.sleep ?? realSleep;
+  try {
+    const provider = await loadChannelProvider(args.pool, args.tenantId, args.channelSessionId);
+    const { banRisk } = capabilitiesOf(provider);
+    const pacingCfg = await loadChannelKnobs(args.pool, args.tenantId, args.channelSessionId, args.log);
+    const pacingState = await loadPacingState(args.pool, args.tenantId, args.channelSessionId, {
+      now: agora,
+      timezone: pacingCfg.knobs.timezone,
+      numberActivatedAt: pacingCfg.numberActivatedAt,
+    });
+    // A abordagem só muda a decisão com `tetoSoAbordagem` ligado — e só aí
+    // vale a consulta ao ledger (mesma conta que a transação faz dentro).
+    const tetoSoAbordagem = pacingCfg.knobs.tetoSoAbordagem === true;
+    const abordagem: boolean | undefined =
+      args.resposta === true
+        ? false
+        : tetoSoAbordagem
+          ? (await countPriorAcceptedSends(args.pool, args.tenantId, args.leadId, args.channelSessionId)) === 0
+          : undefined;
+    const decisao = decidePacing({
+      now: agora,
+      knobs: pacingCfg.knobs,
+      state: pacingState,
+      crmDailyLimit: args.crmDailyLimit,
+      banRisk,
+      resposta: args.resposta,
+      ...(abordagem !== undefined ? { abordagem } : {}),
+      // Jitter máximo: o sono fora cobre o pior caso que o gate pediria
+      // dentro (que usa rng real), então o resíduo dentro tende a zero.
+      rng: () => 1.0,
+    });
+    if (!decisao.allow || decisao.waitMs <= 0) return 0;
+    await dormir(decisao.waitMs);
+    return decisao.waitMs;
+  } catch (err) {
+    args.log.warn('pré-sono do throttle fora da transação falhou — o gate dentro continua valendo', {
+      channel_session_id: args.channelSessionId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return 0;
+  }
+}
+
+/**
+ * O lock do número COM orçamento — `pg_try_advisory_xact_lock` com poll.
+ *
+ * O `pg_advisory_xact_lock` antigo esperava SEM teto: com o throttle dormindo
+ * dentro da transação, a espera passava dos 60 s do pool e o rollback
+ * também. Aqui cada tentativa é não-bloqueante; sem o lock em ~15 s, o
+ * chamador faz rollback limpo e ADIA o envio (`lock_ocupado`) em vez de
+ * morrer na fila. `false` = sem lock; `true` = lock na mão (xact — solto no
+ * commit/rollback, sem vazamento).
+ *
+ * Linha SEM `pg_try_advisory_xact_lock` em `rows[0]` (fake de teste que não
+ * modela a função) NÃO conta como adquirido: fail-closed — o teste que
+ * exercita o caminho feliz modela a linha, como o pg real devolve.
+ */
+async function adquirirLockDoNumero(
+  client: pg.PoolClient,
+  channelSessionId: string,
+  sleep: (ms: number) => Promise<void>,
+): Promise<boolean> {
+  for (let tentativa = 1; tentativa <= TENTATIVAS_MAXIMAS_DO_LOCK; tentativa += 1) {
+    const { rows } = await client.query<{ pg_try_advisory_xact_lock: boolean }>(
+      'select pg_try_advisory_xact_lock(hashtext($1))',
+      [channelSessionId],
+    );
+    if (rows[0]?.pg_try_advisory_xact_lock === true) return true;
+    if (tentativa < TENTATIVAS_MAXIMAS_DO_LOCK) await sleep(INTERVALO_DA_TENTATIVA_DO_LOCK_MS);
+  }
+  return false;
+}
+
+/** Erro em forma de log: nome + mensagem + código, sem stack e sem PII. */
+function resumoDoErro(err: unknown): { nome: string; mensagem: string; codigo?: string } {
+  // AggregateError (o do `rollback()`): a mensagem agregada é só o rótulo
+  // ("rollback falhou após erro...") — o detalhe acionável mora nas causas
+  // internas, e é ele que o log precisa trazer.
+  if (err instanceof AggregateError) {
+    const causas = err.errors
+      .map((causa) => (causa instanceof Error ? causa.message : String(causa)).slice(0, 200))
+      .join(' | ');
+    return { nome: 'AggregateError', mensagem: causas.slice(0, 300) };
+  }
+  if (err instanceof Error) {
+    const codigo = (err as { code?: unknown }).code;
+    return {
+      nome: err.name,
+      mensagem: err.message.slice(0, 300),
+      ...(typeof codigo === 'string' || typeof codigo === 'number' ? { codigo: String(codigo) } : {}),
+    };
+  }
+  return { nome: 'erro', mensagem: String(err).slice(0, 300) };
+}
+
+/**
+ * Trace de RESERVA — a tentativa que falhou ANTES de a cadeia avaliar.
+ *
+ * A cadeia quebrou antes de `evaluateBeforeSend` (lock sem orçamento, leitura
+ * sob o lock, rollback que lançou): não há trace de gates para persistir, e
+ * sem esta linha o `before_send_traces` não tem NADA do job caído — o defeito
+ * que tornava o Splash indepurável. Uma entrada só, com o código do motivo:
+ * `lock_ocupado` (o lock não veio no orçamento) ou `erro_na_cadeia` (a
+ * cadeia quebrou antes de avaliar). Sem jobId não persiste (testes sem job
+ * real) — igual ao `persistTrace`.
+ */
+async function persistTraceDeReserva(
+  args: RunBeforeSendArgs,
+  codigo: 'lock_ocupado' | 'erro_na_cadeia',
+): Promise<string | null> {
+  return persistTrace(args, [{ gate: 'cadeia_before_send', verdict: 'skipped', code: codigo }], null);
+}
+
+/**
  * Roda a cadeia before_send para UMA tentativa de envio. Curto-circuita no 1º veto
  * (o resto da cadeia é registrado como 'skipped'); só chama `send()` se todos passam.
  * Serializa o read-then-act por número via advisory xact lock (ver cabeçalho).
@@ -1827,6 +2013,27 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
     args.conferirAfirmacoes ? args.conferirAfirmacoes(bodyDoModelo) : null,
   ]);
 
+  // O relógio EFETIVO do envio: `args.now` é o instante em que o turno
+  // chamou a cadeia, e o pré-sono abaixo move o tempo real para frente. A
+  // transação tem de julgar com o tempo DEPOIS do sono — com `args.now` cru,
+  // o resíduo dentro seria o sono inteiro de novo, e todo envio com throttle
+  // terminaria 'adiado'. O deslocamento é real (`Date.now()`), não o `sleep`
+  // injetado: em teste, sem sono real, o efetivo é `args.now`.
+  const inicioDoRun = Date.now();
+  const agoraEfetivo = (): Date => new Date(args.now.getTime() + (Date.now() - inicioDoRun));
+
+  // (1) O throttle dorme FORA da transação — ver `dormirThrottleForaDaTransacao`.
+  await dormirThrottleForaDaTransacao(args, agoraEfetivo());
+
+  // UMA tentativa de envio na transação. Closure (não função de módulo)
+  // porque lê tudo que o pré-trabalho acima já calculou (estilo, corpo,
+  // classificação semântica): a 2ª tentativa NÃO re-classifica nem re-espera
+  // — só re-tenta a transação. O laço abaixo a roda até 2 vezes; erro de
+  // verdade (transporte, banco) lança e não re-tenta.
+  const tentarEnvioNaTransacao = async (): Promise<
+    | BeforeSendResult
+    | { status: 'residuo_grande'; residuoMs: number; nextAllowedAt: Date; trace: GateTraceEntry[] }
+  > => {
   const client = await args.pool.connect();
   // #2506: consulta que estoura o query_timeout rejeita sem destruir o socket
   // (pg 8.23). Liberar com release() sem erro devolve um cliente com a transação
@@ -1845,7 +2052,30 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
   try {
     await client.query('begin');
     // Serialização por número: dois workers no MESMO channel_session esperam a vez.
-    await client.query('select pg_advisory_xact_lock(hashtext($1))', [args.channelSessionId]);
+    // (2) O lock tem ORÇAMENTO (~15 s): `pg_try_advisory_xact_lock` com poll.
+    // O `pg_advisory_xact_lock` antigo esperava sem teto — com o throttle
+    // dormindo dentro, a espera passava dos 60 s do pool e o rollback também.
+    // Sem o lock no orçamento, rollback limpo + trace marcador + 'adiado':
+    // o chamador reagenda o trabalho, nunca morre na fila do lock.
+    const lockAdquirido = await adquirirLockDoNumero(
+      client,
+      args.channelSessionId,
+      args.sleep ?? realSleep,
+    );
+    if (!lockAdquirido) {
+      await client.query('rollback');
+      transacaoFechada = true;
+      await persistTraceDeReserva(args, 'lock_ocupado');
+      args.log.warn('lock do número ocupado após o orçamento — envio adiado, sem espera na fila', {
+        channel_session_id: args.channelSessionId,
+      });
+      return {
+        status: 'adiado',
+        motivo: 'lock_ocupado',
+        nextAllowedAt: new Date(agoraEfetivo().getTime() + ADIAMENTO_DO_LOCK_OCUPADO_MS),
+        trace: [{ gate: 'cadeia_before_send', verdict: 'skipped', code: 'lock_ocupado' }],
+      };
+    }
 
     // Estado confiável carregado SOB o lock (os contadores de cap/janela de copies
     // são racy — precisam ver o que o worker anterior já efetivou).
@@ -1895,7 +2125,7 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
       args.log,
     );
     const pacingState = await loadPacingState(client, args.tenantId, args.channelSessionId, {
-      now: args.now,
+      now: agoraEfetivo(),
       timezone: pacingCfg.knobs.timezone,
       numberActivatedAt: pacingCfg.numberActivatedAt,
     });
@@ -1958,7 +2188,7 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
     );
 
     const ctx: GateContext = {
-      now: args.now,
+      now: agoraEfetivo(),
       body: bodyDoModelo,
       optedOut,
       ...(args.optedOutThisTurn !== true && stopDaFonte.motivo !== null
@@ -2084,7 +2314,25 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
       return { status: 'vetoed', trace, ...veto };
     }
 
-    // Throttle: espera o gap restante (bounded pelos knobs) antes do envio.
+    // Throttle: espera o gap restante antes do envio — SÓ o resíduo, com
+    // teto de 5 s. O grosso já dormiu fora (`dormirThrottleForaDaTransacao`);
+    // resíduo grande é outro envio que passou na frente entre a pré-leitura
+    // e o lock: rollback limpo, o laço dorme o resíduo fora e tenta a
+    // transação 1 vez de novo. Dormir o resíduo aqui seguraria o lock do
+    // número — exatamente o travamento que esta PR conserta.
+    if (throttleWaitMs > TETO_DO_RESIDUO_DO_THROTTLE_MS) {
+      await client.query('rollback');
+      transacaoFechada = true;
+      // A tentativa avaliou (o trace existe): ele sobrevive ao rollback,
+      // autônomo no pool — a auditoria do adiamento, não do veto.
+      await persistTrace(args, trace, null);
+      return {
+        status: 'residuo_grande',
+        residuoMs: throttleWaitMs,
+        nextAllowedAt: new Date(agoraEfetivo().getTime() + throttleWaitMs),
+        trace,
+      };
+    }
     if (throttleWaitMs > 0) await (args.sleep ?? realSleep)(throttleWaitMs);
 
     // ctx.body é o corpo FINAL (emendado pelo disclosureGate F4-05 quando aplicável).
@@ -2096,7 +2344,7 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
     // já foram (ou serão) contabilizados na tentativa original — o ledger F2-06 faz as
     // repetições curto-circuitarem, então re-registrar aqui inflaria o cap.
     if (outcome.kind === 'sent') {
-      await recordSend(client, args.tenantId, args.channelSessionId, args.now, {
+      await recordSend(client, args.tenantId, args.channelSessionId, agoraEfetivo(), {
         resposta: tipoDeEnvio(args.resposta) === 'resposta',
         ...(abordagem !== undefined ? { abordagem } : {}),
       });
@@ -2118,16 +2366,57 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
     erroNaTransacao = err instanceof Error ? err : new Error(String(err));
     // Uma tx já fechada (commit/rollback explícito acima) não pode ser rollback de novo.
     if (!transacaoFechada) {
-      await rollback(client, err);
+      // (3) A causa interna NUNCA mais some: se o rollback TAMBÉM falhar, os
+      // DOIS erros vão para o log (nome/mensagem/código) — antes, o
+      // AggregateError do rollback substituía a causa original, e o trace nem
+      // era persistido (o `await rollback` lançava antes dele). O erro que
+      // sobe é o ORIGINAL: é ele que o chamador pode tratar; a falha do
+      // rollback fica no log e no trace de reserva.
+      let erroDoRollback: unknown = null;
+      try {
+        await rollback(client, err);
+      } catch (rollbackErr) {
+        erroDoRollback = rollbackErr;
+      }
+      if (erroDoRollback !== null) {
+        args.log.error('rollback falhou após erro na cadeia before_send — causa original preservada', {
+          channel_session_id: args.channelSessionId,
+          erro_original: resumoDoErro(err),
+          erro_rollback: resumoDoErro(erroDoRollback),
+        });
+      }
       // Auditoria da tentativa que ERROU (ex.: envio com o transporte fora): o rollback desfaz
       // a tx, mas a linha de auditoria é autônoma no pool e sobrevive — gravada AQUI, fora da
       // janela, para não reabrir o ciclo do #2426. O veto já gravou o seu no ramo dele.
+      // Sem trace de gates (a cadeia quebrou antes de avaliar), persiste o
+      // trace de RESERVA — sem ele o job caído não deixa rastro nenhum.
       if (traceDaAuditoria !== undefined) await persistTrace(args, traceDaAuditoria, null);
+      else await persistTraceDeReserva(args, 'erro_na_cadeia');
     }
     throw err;
   } finally {
     client.release(erroNaTransacao);
   }
+  };
+
+  // Até 2 tentativas de transação: a 1ª pode encontrar o resíduo de throttle
+  // grande demais (outro envio passou na frente entre a pré-leitura e o
+  // lock); a 2ª é a última — resíduo persistente vira 'adiado', não sono com
+  // o lock na mão. Erro de verdade (transporte, banco) lança e não re-tenta.
+  for (let tentativa = 1; tentativa <= 2; tentativa += 1) {
+    const resultado = await tentarEnvioNaTransacao();
+    if (resultado.status !== 'residuo_grande') return resultado;
+    if (tentativa === 2) {
+      return {
+        status: 'adiado',
+        motivo: 'throttle_residual',
+        nextAllowedAt: resultado.nextAllowedAt,
+        trace: resultado.trace,
+      };
+    }
+    await (args.sleep ?? realSleep)(resultado.residuoMs);
+  }
+  throw new Error('runBeforeSend: laço de tentativas sem retorno');
 }
 
 /**

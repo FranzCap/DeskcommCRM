@@ -35,6 +35,11 @@ function bancada(opcoes: { tetoSoAbordagem: boolean | null; abordagensHoje?: num
   const client = {
     query: vi.fn(async (sql: string, params: unknown[] = []) => {
       consultas.push({ sql, params });
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+      // o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (sql.toLowerCase().includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
       if (sql.includes("left join channel_knobs k")) {
         return {
           rows: [

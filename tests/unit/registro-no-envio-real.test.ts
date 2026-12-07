@@ -15,7 +15,17 @@ import {
 const AFIRMACAO = "Já registrei seu interesse.";
 
 function tentarEnvio(body: string, desfecho?: DesfechoDaEscrita) {
-  const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() };
+  const client = {
+    query: vi.fn(async (sql: string) => {
+      // O try-lock do número (fail-closed): sem a linha, a cadeia entende que
+      // o lock não veio e adia o envio — o fake tem de modelar o pg.
+      if (String(sql).toLowerCase().includes("pg_try_advisory_xact_lock")) {
+        return { rows: [{ pg_try_advisory_xact_lock: true }] };
+      }
+      return { rows: [] };
+    }),
+    release: vi.fn(),
+  };
   const pool = {
     connect: vi.fn().mockResolvedValue(client),
     query: vi.fn().mockResolvedValue({ rows: [{ id: "trace-registro" }] }),

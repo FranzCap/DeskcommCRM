@@ -99,6 +99,14 @@ export type CatalogPresentationExecutionResult =
     }
   | {
       status: "stopped";
+      reason: "adiado";
+      motivo: "lock_ocupado" | "throttle_residual";
+      next_allowed_at: Date;
+      steps: CatalogPresentationExecutedStep[];
+      next_seq: number;
+    }
+  | {
+      status: "stopped";
       reason: "queued" | "blocked" | "failed" | "unavailable";
       outcome: ChannelSendResult;
       steps: CatalogPresentationExecutedStep[];
@@ -236,6 +244,21 @@ export async function executeCatalogPresentationSerial(
         code: guarded.code,
         message: guarded.message,
         ...(guarded.nextAllowedAt !== undefined ? { next_allowed_at: guarded.nextAllowedAt } : {}),
+        steps,
+        next_seq: seq,
+      };
+    }
+
+    // Envio ADIADO pelo before-send (lock ocupado ou resíduo de throttle):
+    // a apresentação PARA neste seq (nada saiu) e a retomada reagenda o job
+    // para a hora — o mesmo contrato do veto com `next_allowed_at`, sem
+    // cancelar o plano nem pular o item.
+    if (guarded.status === "adiado") {
+      return {
+        status: "stopped",
+        reason: "adiado",
+        motivo: guarded.motivo,
+        next_allowed_at: guarded.nextAllowedAt,
         steps,
         next_seq: seq,
       };

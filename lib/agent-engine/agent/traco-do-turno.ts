@@ -93,6 +93,25 @@ export interface DesfechoDoTurno {
   config?: TurnAgentResolution["config"] | null;
   /** Mensagens do histórico que de fato entraram na abertura, já depois da compactação. */
   historicoMensagens?: number;
+  /**
+   * Falha TERMINAL do turno: o modelo ficou mudo sem razão legítima (sem
+   * envio, sem veto, sem handoff, sem cap) — o caso Splash/Bella (05/dez).
+   * A escolta (`runAgentTurn`) lê este campo DEPOIS que o turno retorna sem
+   * erro e marca o trace `failed` + reagenda o job 1 vez; na 2ª falha,
+   * enfileira o aviso proativo na outbox (o WhatsApp só sai por lá — nenhum
+   * código lê `agent_turn_traces` para avisar).
+   *
+   * NÃO é setado quando o envio foi ADIADO (`adiamento` abaixo): adiado é
+   * espera, não falha — o turno reagendado tenta de novo na hora.
+   */
+  falhaTerminal?: { codigo: string; mensagem: string } | null;
+  /**
+   * O turno terminou sem enviar porque o envio foi ADIADO pelo before-send
+   * (lock ocupado ou resíduo de throttle): a escolta reagenda o job para
+   * `nextAllowedAt` e marca o trace `aborted`. Sem este campo, o turno
+   * adiado cairia no bloco de falha terminal como se fosse mudo.
+   */
+  adiamento?: { motivo: string; nextAllowedAt: Date } | null;
 }
 
 export interface EntradaDoTraco {
