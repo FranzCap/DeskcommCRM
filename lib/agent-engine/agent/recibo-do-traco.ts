@@ -54,6 +54,7 @@ const FERRAMENTAS = new Set([
   ...VALID_TOOL_IDS,
   "get_lead_context",
   "send_message",
+  "enviar_email",
   "update_lead_state",
   "schedule_followup",
   "save_lead_note",

@@ -29,6 +29,7 @@ import {
   type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+import { enviarEmailDaAbordagem } from "./email-da-abordagem";
 import {
   carregarKnobsDaFila,
   lerAgenteDaCampanha,
@@ -1422,6 +1423,41 @@ export async function processarItemFilaB2BNoTick(
 
       const externalId = msg.external_id ?? msg.id ?? `sent-${randomUUID()}`;
       await registrarEnvioAceitoFilaB2B(pool, organizationId, item.id, externalId, requestId);
+
+      // O E-MAIL JUNTO DO WHATSAPP (peça 8, rodada 3): o mesmo item, o mesmo
+      // texto, o segundo canal — só para o lead COM e-mail (sem e-mail, nada
+      // muda). Best-effort de propósito: o WhatsApp já foi aceito, e nada
+      // aqui pode desfazer o envio, falhar o item ou derrubar o tick. O
+      // desfecho (enviado, sem e-mail, recusado, teto, falhou) fica no log e
+      // na linha de entrega; o status do item continua sendo o do WhatsApp.
+      try {
+        const email = await enviarEmailDaAbordagem(
+          { admin, pool },
+          {
+            organizationId,
+            queueItemId: item.id,
+            contactId: item.contact_id,
+            conversationId: item.conversation_id,
+            finalidade: item.finalidade,
+            texto: abordagem.texto,
+            requestId,
+          },
+        );
+        logger.info("[fila-b2b] e-mail da abordagem", {
+          organization_id: organizationId,
+          queue_item_id: item.id,
+          lead_id: item.lead_id,
+          finalidade: item.finalidade,
+          status: email.status,
+          motivo: email.status === "enviado" ? undefined : email.motivo,
+        });
+      } catch (err) {
+        logger.warn("[fila-b2b] e-mail da abordagem falhou sem derrubar o item", {
+          organization_id: organizationId,
+          queue_item_id: item.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
 
       // A CONVERSA NASCE GRUDADA NO AGENTE (rewire): grava o agente da
       // origem como ativo desde o envio — é o que faz a resposta voltar para

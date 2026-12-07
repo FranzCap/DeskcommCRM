@@ -146,6 +146,20 @@
       "label": "Turno de follow-up (followup-turn)"
     },
     {
+      "id": "email-abordagem",
+      "lane": "app",
+      "col": 4,
+      "type": "component",
+      "label": "E-mail junto com o WhatsApp (mesmo texto, sem link; remetente da organização)"
+    },
+    {
+      "id": "email-entrega",
+      "lane": "db",
+      "col": 5,
+      "type": "component",
+      "label": "prospecting_email_envios: aceite + bounce (webhook Resend, Svix)"
+    },
+    {
       "id": "saida-configuravel",
       "lane": "app",
       "col": 5,
@@ -311,6 +325,26 @@
       "from": "followup-turn",
       "to": "saida-configuravel",
       "label": "conta e reserva a saída antes de enviar"
+    },
+    {
+      "from": "queue",
+      "to": "email-abordagem",
+      "label": "mesmo item, mesmo texto, depois do WhatsApp aceito; sem e-mail no card, nada muda"
+    },
+    {
+      "from": "inbound-turn",
+      "to": "email-abordagem",
+      "label": "ferramenta enviar_email, só para o e-mail do card do lead"
+    },
+    {
+      "from": "email-abordagem",
+      "to": "email-entrega",
+      "label": "aceite registrado; bounce e entrega voltam pelo webhook"
+    },
+    {
+      "from": "email-entrega",
+      "to": "operator",
+      "label": "devolução e entrega na auditoria (prospecting.email_*)"
     },
     {
       "from": "saida-configuravel",

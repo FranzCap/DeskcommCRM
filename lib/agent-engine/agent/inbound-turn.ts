@@ -180,6 +180,7 @@ import { buildOrigemBlock } from './abertura/origem-do-contato';
 import { agendaNoFechamento } from './abertura/agenda-no-fechamento';
 import { applyScheduleFollowup, type FollowupWindowKnobs } from './schedule-followup';
 import { iniciarAbordagemIndicado } from './iniciar-abordagem-indicado';
+import { executarEnvioDeEmailDoTurno } from './enviar-email-do-turno';
 import { podeExporScheduleFollowup } from '@/lib/followup/callback-policy';
 import {
   avisarLeadDaEscalacao,
@@ -566,6 +567,16 @@ export const AGENT_TOOL_DEFS = {
           'URL de imagem (jpg, png, webp) copiada de um resultado de dados deste turno; outra URL não é ' +
             'buscada. O texto vira a legenda. Não use com produto_codigo.',
         ),
+    }),
+  },
+  enviar_email: {
+    description:
+      'Envia UM e-mail ao lead desta conversa, para o endereço cadastrado no card dele. Use quando a pessoa ' +
+      'pedir contato por e-mail, ou quando o WhatsApp não for o melhor caminho. O destino é sempre o e-mail ' +
+      'do cadastro — nunca invente outro endereço. Sem e-mail cadastrado, a ferramenta avisa e não envia.',
+    inputSchema: z.object({
+      assunto: z.string().min(1).describe('assunto do e-mail, pronto para envio'),
+      corpo: z.string().min(1).describe('corpo do e-mail, no idioma da conversa com o lead, pronto para envio'),
     }),
   },
   iniciar_abordagem_indicado: {
@@ -6472,6 +6483,23 @@ async function executarTurnoDoAgente(
           // legítimas.
           dupTrava.liberar(body);
         }
+      },
+    }),
+    enviar_email: tool({
+      ...AGENT_TOOL_DEFS.enviar_email,
+      execute: async ({ assunto, corpo }) => {
+        // Desfecho é ensino, nunca exceção: o módulo devolve o erro legível
+        // e o turno segue — um e-mail que não saiu não cala o atendimento.
+        return executarEnvioDeEmailDoTurno(
+          { admin: createAdminClient() },
+          {
+            organizationId: tenantId,
+            contactId: leadId,
+            conversationId: input.conversationId,
+            assunto,
+            corpo,
+          },
+        );
       },
     }),
     update_lead_state: tool({

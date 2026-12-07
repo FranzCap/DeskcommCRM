@@ -673,6 +673,7 @@ export function applyPreviewPolicy(
               catalog ||
               [
                 'send_template',
+                'enviar_email',
                 'update_lead_state',
                 'save_lead_note',
                 'request_human_handoff',

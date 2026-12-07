@@ -54,6 +54,7 @@ export function criarFilaDeEnvio(): <R>(corpo: () => Promise<R>) => Promise<R> {
 export const FERRAMENTAS_QUE_FALAM_COM_O_CLIENTE = [
   'send_message',
   'send_template',
+  'enviar_email',
   'present_catalog_items',
   'request_human_handoff',
 ] as const;

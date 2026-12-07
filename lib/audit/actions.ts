@@ -389,6 +389,21 @@ export const AUDIT_ACTIONS = [
   // depois de aceita (watchdog, handler, webhook de status), e a reserva voltou.
   // Gravada pelo gatilho `fn_prospeccao_saida_volta_com_a_mensagem` (0705).
   "prospecting.exit_offer_withdrawn",
+  // O E-MAIL que CHEGOU (webhook de entrega da Resend): o aceite do servidor
+  // prova que saiu, este é o que prova que chegou. Sem texto, sem endereço —
+  // só os ponteiros (o id da linha de entrega e o status).
+  "prospecting.email_entregue",
+  // O E-MAIL que VOLTOU (webhook de entrega da Resend): endereço inexistente
+  // ou recusado, com o motivo do provedor. É a resposta a "por que este lead
+  // nunca respondeu por e-mail" — sem texto, sem endereço, só os ponteiros
+  // e o motivo.
+  "prospecting.email_devolvido",
+  // O E-MAIL que o DESTINATÁRIO marcou como spam (webhook de entrega da
+  // Resend). Sem texto, sem endereço — só os ponteiros.
+  "prospecting.email_reclamado",
+  // O E-MAIL ADIADO pelo provedor (webhook de entrega da Resend): a entrega
+  // foi postergada, sem falha. Sem texto, sem endereço — só os ponteiros.
+  "prospecting.email_adiado",
   "channel.pairing_code_requested",
   "channel.social_configured",
   "channel.social_disconnected",

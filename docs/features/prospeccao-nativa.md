@@ -127,6 +127,12 @@ A opção de parar de receber ("responda PARAR") é oferecida na **primeira mens
 
 **Ajustar o ritmo depois de iniciada.** Com a campanha **pausada**, o administrador troca o limite por dia (1 a 50) e o intervalo (5 a 1440 minutos) em **Editar ritmo**, ao lado de **Retomar fila**; a ação é `adjust_pace` em `POST /api/v1/prospecting` (issue #2095). O valor novo vale a partir do próximo envio. Só esses dois campos mudam: conexão, agente, funil, base legal e instrução da campanha seguem fixos depois de iniciada. A mudança entra em `api_audit_log` com o ritmo anterior e o novo.
 
+### E-mail junto com o WhatsApp
+
+Quando o lead tem e-mail no card, a abordagem sai **também por e-mail**, no mesmo turno do WhatsApp, com o **mesmo texto** — sem link, com o assunto tirado da primeira frase. Sem e-mail no card, nada muda: só o WhatsApp sai. O e-mail nunca muda o destino do item na fila nem pausa a campanha; se ele falhar, o WhatsApp já saiu e o item segue o destino do WhatsApp.
+
+O envio é registrado com o aceite do provedor (`prospecting_email_envios`, com o id da mensagem do provedor). O bounce volta por webhook do Resend (`POST /api/v1/webhooks/email/resend`, assinatura Svix com `RESEND_WEBHOOK_SECRET`) e fica registrado no mesmo envio, com o motivo, e entra na auditoria (`prospecting.email_devolvido` / `prospecting.email_entregue`); "lido" não é usado como prova. O e-mail sai pelo remetente da organização — SMTP configurado, senão a conta Resend da organização — e, sem remetente, só o WhatsApp sai. Teto de 200 e-mails por hora por organização. O agente também pode enviar e-mail sozinho quando alguém pede por e-mail (ferramenta `enviar_email`), sempre para o e-mail do card do lead.
+
 ### De onde vem a primeira mensagem
 
 Por padrão, o ângulo da primeira mensagem vem da **estratégia do site**: a auditoria de cada empresa e as ofertas marcadas entram por cima do prompt do agente. A campanha pode escolher, no rádio **De onde vem a primeira mensagem** do passo de configuração, o **prompt do agente** (`config.fonte_da_abordagem = "agente"`): o roteiro do agente escolhido vira a referência principal e nenhum ângulo de auditoria entra na mensagem. Nos dois modos continuam valendo as regras de transparência da abordagem fria, a voz, o rascunho guardado e a oferta de saída (a regra decisória é uma só, `entradasDaAbordagem` em `lib/prospecting/estrategia-site.ts`, chamada pelo envio e pela prévia, para a tela e o envio não divergirem).
