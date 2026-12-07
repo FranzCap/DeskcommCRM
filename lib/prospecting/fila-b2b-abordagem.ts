@@ -68,6 +68,12 @@ export interface DadosDoLeadParaAbordagem {
    * nada liberado — o brief segue exatamente como era antes.
    */
   camposDoNegocio: { label: string; valor: string }[];
+  /**
+   * Nome do sócio-administrador (QSA — dado público da Receita), quando a
+   * ponte FraLib o mandou no `custom_fields` do lead. Sem ele, null e o
+   * brief segue como hoje.
+   */
+  socioAdministrador: string | null;
 }
 
 export interface IndicacaoParaBrief {
@@ -122,6 +128,7 @@ export async function lerDadosDoLeadParaAbordagem(
     cidade: null,
     estado: null,
     camposDoNegocio: [],
+    socioAdministrador: null,
   };
   try {
     const [contato, lead] = await Promise.all([
@@ -136,8 +143,14 @@ export async function lerDadosDoLeadParaAbordagem(
         title: string | null;
         custom_fields: Record<string, unknown> | null;
         pipeline_settings: Record<string, unknown> | null;
+        socio_administrador: string | null;
       }>(
-        `SELECT l.title, l.custom_fields, p.settings AS pipeline_settings
+        // `custom_fields` guarda tipos mistos: só vale quando o valor é
+        // string; número/booleano/objeto ali não é nome de sócio.
+        `SELECT l.title, l.custom_fields, p.settings AS pipeline_settings,
+                CASE WHEN jsonb_typeof(l.custom_fields->'socio_administrador') = 'string'
+                  THEN l.custom_fields->>'socio_administrador'
+                  ELSE NULL END AS socio_administrador
            FROM public.crm_leads l
            LEFT JOIN public.crm_pipelines p
              ON p.id = l.pipeline_id AND p.organization_id = l.organization_id
@@ -160,6 +173,8 @@ export async function lerDadosDoLeadParaAbordagem(
       cidade: c?.city?.trim() || null,
       estado: c?.state?.trim() || null,
       camposDoNegocio,
+      socioAdministrador:
+        typeof l?.socio_administrador === "string" ? l.socio_administrador.trim() || null : null,
     };
   } catch (err) {
     // O brief sem nome ainda escreve uma abordagem (o agente usa o roteiro);
@@ -239,6 +254,15 @@ function montarBriefDaAbordagem(
   // roteiro manda não inventar o dado. Vazio = brief como era antes.
   for (const campo of dados.camposDoNegocio) {
     linhas.push(`${campo.label}: ${campo.valor}`);
+  }
+  // QSA é dado público da Receita: quando a ponte FraLib mandou o nome do
+  // sócio-administrador, o agente chama o dono pelo primeiro nome na
+  // abertura ("Oi, Gabriela, …"). Sem sócio, o brief fica idêntico ao de
+  // hoje — vale para abordagem inicial e follow-up.
+  if (dados.socioAdministrador) {
+    linhas.push(
+      `Sócio-administrador (QSA — dado público da Receita): ${dados.socioAdministrador} — chame-o pelo primeiro nome na abertura ("Oi, Gabriela, …").`,
+    );
   }
   if (input.indicacao) {
     linhas.push(

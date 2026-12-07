@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   leadCustomFields: null as Record<string, unknown> | null,
   /** `settings` do funil do lead (null = sem declaração de campos). */
   pipelineSettings: null as Record<string, unknown> | null,
+  /** Valor de `custom_fields->>'socio_administrador'` do lead (null = sem sócio). */
+  leadSocio: null as string | number | null,
   poolThrows: false,
   /** Cópia do tenant devolvida pela query de `fralib_tenant_settings` (null = sem cópia). */
   tenantCopy: null as Record<string, unknown> | null,
@@ -59,6 +61,7 @@ function fakePool(): unknown {
               title: mocks.leadTitle,
               custom_fields: mocks.leadCustomFields,
               pipeline_settings: mocks.pipelineSettings,
+              socio_administrador: mocks.leadSocio,
             },
           ],
         };
@@ -92,6 +95,7 @@ beforeEach(() => {
   mocks.poolThrows = false;
   mocks.leadCustomFields = null;
   mocks.pipelineSettings = null;
+  mocks.leadSocio = null;
   mocks.tenantCopy = null;
   mocks.tenantAtivo = true;
   vi.mocked(runModelCall).mockClear();
@@ -144,7 +148,30 @@ describe("lerDadosDoLeadParaAbordagem", () => {
       cidade: "Campina Grande do Sul",
       estado: "PR",
       camposDoNegocio: [],
+      socioAdministrador: null,
     });
+  });
+
+  it("traz o sócio-administrador quando o lead tem o campo", async () => {
+    mocks.leadSocio = "Gabriela Silva";
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados.socioAdministrador).toBe("Gabriela Silva");
+  });
+
+  it("sócio vazio ou só espaços vira null", async () => {
+    mocks.leadSocio = "   ";
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados.socioAdministrador).toBeNull();
+  });
+
+  it("sócio não-string no custom_fields vira null (defensivo)", async () => {
+    // Na query real o CASE com jsonb_typeof já barra o valor; aqui o dublê
+    // entrega o número cru e o `typeof` no código não deixa derrubar a
+    // leitura — o resto dos dados continua vindo.
+    mocks.leadSocio = 123;
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados.socioAdministrador).toBeNull();
+    expect(dados.nomeEmpresa).toBe("Energia Solar Ltda");
   });
 
   it("sem contato, usa o título do lead", async () => {
@@ -155,7 +182,7 @@ describe("lerDadosDoLeadParaAbordagem", () => {
   it("banco fora não derruba o envio: brief sem nome", async () => {
     mocks.poolThrows = true;
     const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
-    expect(dados).toEqual({ nomeEmpresa: null, cidade: null, estado: null, camposDoNegocio: [] });
+    expect(dados).toEqual({ nomeEmpresa: null, cidade: null, estado: null, camposDoNegocio: [], socioAdministrador: null });
   });
 
   it("lê concorrente e avaliação do custom_fields quando o funil liberou para a IA", async () => {
@@ -300,6 +327,40 @@ describe("gerarAbordagemDaFila", () => {
     expect(validarTextoDaAbordagem(`Olá, João! Veja ${entradaBase.siteUrl} que ficou pronto`, entradaBase.siteUrl)).not.toContain(
       "app.seunegociofralib.site",
     );
+  });
+
+  it("sócio-administrador: o brief traz a linha do QSA com o nome completo", async () => {
+    mocks.leadSocio = "Gabriela Silva";
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).toContain(
+      'Sócio-administrador (QSA — dado público da Receita): Gabriela Silva — chame-o pelo primeiro nome na abertura ("Oi, Gabriela, …").',
+    );
+  });
+
+  it("sem sócio: o brief fica idêntico ao de hoje, sem linha do QSA", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).not.toContain("Sócio-administrador");
+    expect(brief).not.toContain("QSA");
+  });
+
+  it("follow-up: o brief também traz a linha do sócio", async () => {
+    mocks.leadSocio = "Gabriela Silva";
+    const res = await gerarAbordagemDaFila(fakePool() as never, {
+      ...entradaBase,
+      finalidade: "followup",
+      primeiraMensagem: "Olá! Seu site ficou pronto.",
+    });
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).toContain("SEGUNDA mensagem (follow-up)");
+    expect(brief).toContain("Sócio-administrador (QSA — dado público da Receita): Gabriela Silva");
   });
 
   it("modelo fora do ar: sem texto, nunca fallback fixo", async () => {
