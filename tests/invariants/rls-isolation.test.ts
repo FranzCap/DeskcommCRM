@@ -789,7 +789,11 @@ beforeAll(() => {
           values
             -- migration 9523: channel_session_id é uuid, não text — o cast
             -- para text quebrava o planejamento (uuid = text) e o seed morria.
-            (v_org, 2, 'lead-rls-inv-' || v_org::text, 'site_gerado', 10, 'pending', v_prospect_legal_id, 'idem-rls-inv-' || v_org::text, v_sess)
+            -- migration 9529: lead_id também é uuid — o valor textual
+            -- 'lead-rls-inv-...' recusaria o insert; v_org já é uuid e é
+            -- único por org, como o lead_id textual era. (A base legal acima
+            -- continua com o texto: prospecting_legal_bases.lead_id é text.)
+            (v_org, 2, v_org, 'site_gerado', 10, 'pending', v_prospect_legal_id, 'idem-rls-inv-' || v_org::text, v_sess)
           returning id into v_prospect_item_id;
         else
           select id into v_prospect_item_id from public.prospecting_queue_items where organization_id = v_org limit 1;

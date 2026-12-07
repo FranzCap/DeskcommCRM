@@ -20,9 +20,14 @@
  * o planejamento aqui — e o teste diz qual query.
  *
  * A migration 9523 converte as 4 colunas (`channel_session_id`,
- * `conversation_id`, `contact_id`, `agent_id`) para uuid; o apêndice do
- * baseline faz o mesmo no caminho de instalação. Este teste roda sobre o
- * baseline, então é o apêndice que ele prova — e o invariante
+ * `conversation_id`, `contact_id`, `agent_id`) para uuid; a migration 9529
+ * converte a 5ª (`lead_id`), que o FIX.md da 9523 afirmou ser "texto de
+ * verdade" — no contexto do script `ops:sem-whatsapp`
+ * (`scripts/varredura-numero-sem-whatsapp.ts`, linha 66: `lead_id = l.id`
+ * contra `crm_leads.id` uuid) o valor guardado é uuid, e o Postgres recusa
+ * a query no planejamento (`operator does not exist: text = uuid`). O
+ * apêndice do baseline faz o mesmo no caminho de instalação. Este teste
+ * roda sobre o baseline, então é o apêndice que ele prova — e o invariante
  * `baseline-e-cadeia-chegam-ao-mesmo-schema` prova que a migration chega ao
  * mesmo lugar.
  */
@@ -41,6 +46,13 @@ const CONVERSA_RESERVA = "71000000-0000-4000-8000-000000000077";
 const CONVERSA_ABORDAGEM = "71000000-0000-4000-8000-000000000078";
 const ITEM_RESERVA = "71000000-0000-4000-8000-000000000079";
 const ITEM_ABORDAGEM = "71000000-0000-4000-8000-00000000007a";
+// Os lead_ids da fixture SÃO uuids de crm_leads (migration 9529): antes
+// eram texto ('lead-reserva-9523'), e o cast da 9529 recusaria o seed.
+const LEAD_RESERVA = "71000000-0000-4000-8000-00000000007c";
+const LEAD_ABORDAGEM = "71000000-0000-4000-8000-00000000007d";
+const PIPELINE = "71000000-0000-4000-8000-00000000007e";
+const STAGE = "71000000-0000-4000-8000-00000000007f";
+const MENSAGEM_SEM_WHATSAPP = "71000000-0000-4000-8000-000000000080";
 
 // Texto VERBATIM de `reservarProximoItemFilaB2B`
 // (lib/prospecting/fila-b2b-store.ts), com $1 substituído pelo literal da org.
@@ -108,6 +120,37 @@ SELECT q.id, q.organization_id, q.tenant_id, q.lead_id, q.origin,
  ORDER BY q.sent_at ASC
  LIMIT 20`;
 
+// Texto VERBATIM da varredura sem-whatsapp
+// (scripts/varredura-numero-sem-whatsapp.ts, SQL_AFETADOS), com $1/$2/$3
+// substituídos pelos literais da org, dos 90 dias (default) e do limite.
+// O join que a 9529 conserta é o LATERAL q: `lead_id = l.id` contra
+// `crm_leads.id` (uuid). Sem a conversão o Postgres recusa o planejamento
+// com `operator does not exist: text = uuid` — e o `pnpm ops:sem-whatsapp`
+// não lista ninguém.
+const SEM_WHATSAPP_SQL = `
+  SELECT m.id AS message_id, m.organization_id, m.created_at,
+         c.display_name AS contato,
+         l.id AS crm_lead_id, l.title AS lead, l.external_id AS fralib_external_id,
+         q.id AS queue_item_id, q.status AS queue_status, q.origin AS queue_origin
+    FROM public.messages m
+    LEFT JOIN public.contacts c
+      ON c.id = m.contact_id AND c.organization_id = m.organization_id
+    LEFT JOIN LATERAL (
+      SELECT id, title, external_id FROM public.crm_leads
+       WHERE organization_id = m.organization_id AND contact_id = m.contact_id
+       ORDER BY updated_at DESC LIMIT 1
+    ) l ON true
+    LEFT JOIN LATERAL (
+      SELECT id, status, origin FROM public.prospecting_queue_items
+       WHERE organization_id = m.organization_id AND lead_id = l.id
+       ORDER BY created_at DESC LIMIT 1
+    ) q ON true
+   WHERE m.error_code = 'numero_sem_whatsapp'
+     AND ('${ORG}'::uuid IS NULL OR m.organization_id = '${ORG}')
+     AND m.created_at >= now() - ('90' || ' days')::interval
+   ORDER BY m.created_at DESC
+   LIMIT 200`;
+
 beforeAll(() => {
   sql(`
     INSERT INTO public.organizations (id, slug, legal_name, display_name)
@@ -154,7 +197,7 @@ beforeAll(() => {
       (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
        campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
        legal_basis_id, idempotency_key)
-    VALUES ('${ITEM_RESERVA}', '${ORG}', 2, 'lead-reserva-9523', 'site_gerado', 'abordagem_inicial', 10, 'pending',
+    VALUES ('${ITEM_RESERVA}', '${ORG}', 2, '${LEAD_RESERVA}', 'site_gerado', 'abordagem_inicial', 10, 'pending',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO}', '${CONVERSA_RESERVA}',
             '${BASE_LEGAL}', 'fila-b2b-uuid-9523-reserva')
     ON CONFLICT (id) DO NOTHING;
@@ -163,25 +206,45 @@ beforeAll(() => {
       (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
        campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
        legal_basis_id, idempotency_key, sent_at)
-    VALUES ('${ITEM_ABORDAGEM}', '${ORG}', 2, 'lead-abordagem-9523', 'site_gerado', 'abordagem_inicial', 10, 'sent',
+    VALUES ('${ITEM_ABORDAGEM}', '${ORG}', 2, '${LEAD_ABORDAGEM}', 'site_gerado', 'abordagem_inicial', 10, 'sent',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_ABORDAGEM}', '${CONVERSA_ABORDAGEM}',
             '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem', now() - interval '3 days')
+    ON CONFLICT (id) DO NOTHING;
+
+    -- Semente da varredura sem-whatsapp (migration 9529): o lead do CRM é o
+    -- MESMO uuid do lead_id do item da abordagem — é esse vínculo que a
+    -- query do script exercita (lead_id = l.id). A mensagem falhada por
+    -- numero_sem_whatsapp é do contato da abordagem, na conversa dela.
+    INSERT INTO public.crm_pipelines (id, organization_id, name, slug)
+    VALUES ('${PIPELINE}', '${ORG}', 'Pipeline Fila UUID 9529', 'fila-uuid-9529')
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.crm_stages (id, organization_id, pipeline_id, name, slug, position)
+    VALUES ('${STAGE}', '${ORG}', '${PIPELINE}', 'Etapa Fila UUID 9529', 'fila-uuid-9529', 1000)
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.crm_leads (id, organization_id, pipeline_id, stage_id, contact_id, title, external_id)
+    VALUES ('${LEAD_ABORDAGEM}', '${ORG}', '${PIPELINE}', '${STAGE}', '${CONTATO_ABORDAGEM}', 'Lead Abordagem 9529', 'fralib_lead_${LEAD_ABORDAGEM}')
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.messages (id, organization_id, conversation_id, channel_session_id, contact_id, type, direction, status, error_code, body)
+    VALUES ('${MENSAGEM_SEM_WHATSAPP}', '${ORG}', '${CONVERSA_ABORDAGEM}', '${SESSAO}', '${CONTATO_ABORDAGEM}', 'text', 'outbound', 'failed', 'numero_sem_whatsapp', 'mensagem de teste sem-whatsapp 9529')
     ON CONFLICT (id) DO NOTHING;
   `);
 });
 
-describe("fila B2B: as colunas de id são uuid, não text (migration 9523)", () => {
-  it("as 4 colunas são uuid no schema que o self-hoster aplica", () => {
+describe("fila B2B: as colunas de id são uuid, não text (migrations 9523 e 9529)", () => {
+  it("as 5 colunas são uuid no schema que o self-hoster aplica", () => {
     const tipos = sql(`
       SELECT column_name || '=' || data_type
         FROM information_schema.columns
        WHERE table_schema = 'public'
          AND table_name = 'prospecting_queue_items'
-         AND column_name IN ('channel_session_id', 'conversation_id', 'contact_id', 'agent_id')
+         AND column_name IN ('channel_session_id', 'conversation_id', 'contact_id', 'agent_id', 'lead_id')
        ORDER BY column_name;
     `);
     const linhas = tipos.split("\n").filter(Boolean);
-    expect(linhas).toHaveLength(4);
+    expect(linhas).toHaveLength(5);
     for (const linha of linhas) {
       expect(
         linha,
@@ -214,5 +277,20 @@ describe("fila B2B: as colunas de id são uuid, não text (migration 9523)", () 
       `a varredura não devolveu a abordagem enviada há 3 dias — o join com conversations recusou ou o filtro barrou: ${saida}`,
     ).toHaveLength(1);
     expect(linhas[0]?.split("|")[0]).toBe(ITEM_ABORDAGEM);
+  });
+
+  it("a varredura sem-whatsapp planeja e executa — e acha o lead da abordagem", () => {
+    const saida = sql(`${SEM_WHATSAPP_SQL};`);
+    const linhas = saida.split("\n").filter(Boolean);
+    expect(
+      linhas,
+      `a varredura sem-whatsapp não devolveu a mensagem falhada — o join lead_id = l.id recusou ou o vínculo lead/item quebrou: ${saida}`,
+    ).toHaveLength(1);
+    const campos = linhas[0]?.split("|") ?? [];
+    expect(campos[0]).toBe(MENSAGEM_SEM_WHATSAPP);
+    expect(campos[4]).toBe(LEAD_ABORDAGEM);
+    expect(campos[7]).toBe(ITEM_ABORDAGEM);
+    expect(campos[8]).toBe("sent");
+    expect(campos[9]).toBe("site_gerado");
   });
 });

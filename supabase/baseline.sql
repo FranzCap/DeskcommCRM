@@ -93535,3 +93535,31 @@ GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, serv
 -- tabela já existiria quando a varredura rodasse — e instalação e atualização
 -- chegariam a conjuntos diferentes).
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
+
+-- 9529: Fila B2B — lead_id em texto vira uuid
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9529 (mesmo DDL). `lead_id` nasceu text
+-- na 9514 e o join da varredura sem-whatsapp com `crm_leads.id` (uuid)
+-- recusa a query no planejamento (`operator does not exist: text = uuid`).
+-- O DELETE apaga só a sonda sintética `canary-4192049684` (valor + org
+-- exatos); qualquer outro valor não-uuid falha o cast em vez de apagar dado.
+-- A guarda `data_type <> 'uuid'` envolve o DELETE e o ALTER: na reaplicação
+-- o bloco inteiro é no-op.
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'prospecting_queue_items'
+      AND column_name = 'lead_id'
+      AND data_type <> 'uuid'
+  ) THEN
+    DELETE FROM public.prospecting_queue_items
+     WHERE lead_id = 'canary-4192049684'
+       AND organization_id = '92049684-0000-4000-8000-000000000001';
+
+    ALTER TABLE public.prospecting_queue_items
+      ALTER COLUMN lead_id TYPE uuid USING lead_id::uuid;
+  END IF;
+END $$;
