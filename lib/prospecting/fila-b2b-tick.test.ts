@@ -46,6 +46,10 @@ const mocks = vi.hoisted(() => ({
   /** `config.agent_id` da campanha (null = sem agente configurado). */
   agenteDaCampanha: null as string | null,
   abordagemTexto: "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
+  /** Desfecho do passo de e-mail da abordagem (peça 8). */
+  emailResultado: { status: "enviado", emailId: "re_1", via: "resend" } as Record<string, unknown>,
+  /** O passo de e-mail lança (transporte fora): o item NÃO pode cair por isso. */
+  emailLanca: false,
   /** Linha de `channel_knobs` do canal (null = sem linha → defaults de hoje). */
   knobsRow: null as Record<string, unknown> | null,
   /** `config.followup_days` da campanha (string, como vem do banco). */
@@ -95,6 +99,23 @@ vi.mock("./fila-b2b-abordagem", async (importOriginal) => {
   };
 });
 
+/**
+ * O passo de e-mail da abordagem (peça 8): dublado para medir a FIAÇÃO no
+ * tick — chamado depois do WhatsApp aceito, com o mesmo item e o mesmo
+ * texto; falhando sem derrubar o item. O passo em si tem os testes dele
+ * (`email-da-abordagem.test.ts`).
+ */
+vi.mock("./email-da-abordagem", async (importOriginal) => {
+  const real = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...real,
+    enviarEmailDaAbordagem: vi.fn(async () => {
+      if (mocks.emailLanca) throw new Error("transporte fora");
+      return mocks.emailResultado;
+    }),
+  };
+});
+
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: vi.fn(() => makeMockDb()),
 }));
@@ -115,6 +136,7 @@ vi.mock("@/lib/channels", () => ({
 
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import { gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+import { enviarEmailDaAbordagem } from "./email-da-abordagem";
 
 /** O mesmo dublê de `fila-b2b-guard.test.ts`: campanha rodando, contato ok, org ativa. */
 function makeMockDb() {
@@ -312,6 +334,8 @@ beforeEach(() => {
   mocks.funisDoAgente = ["pipe-1"];
   mocks.atividades = [];
   mocks.sessaoDaFonte = "chan-1";
+  mocks.emailResultado = { status: "enviado", emailId: "re_1", via: "resend" };
+  mocks.emailLanca = false;
   mocks.conversation = {
     status: "open",
     last_inbound_at: null,
@@ -322,6 +346,7 @@ beforeEach(() => {
   mocks.chamadas = [];
   vi.mocked(sendMessageHandler).mockClear();
   vi.mocked(gerarAbordagemDaFila).mockClear();
+  vi.mocked(enviarEmailDaAbordagem).mockClear();
 });
 
 describe("processarItemFilaB2BNoTick — rewire", () => {
@@ -815,5 +840,36 @@ describe("processarItemFilaB2BNoTick — kanban automático, parte C", () => {
     for (const c of doKanban) {
       expect(c.values?.[0]).toBe("org-1");
     }
+  });
+
+  it("e-mail junto do WhatsApp (peça 8): o mesmo item, o mesmo texto, depois do aceite", async () => {
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    expect(vi.mocked(sendMessageHandler)).toHaveBeenCalledOnce();
+    expect(vi.mocked(enviarEmailDaAbordagem)).toHaveBeenCalledOnce();
+    const entrada = vi.mocked(enviarEmailDaAbordagem).mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(entrada.queueItemId).toBe("q-1");
+    expect(entrada.contactId).toBe("contact-1");
+    expect(entrada.conversationId).toBe("conv-1");
+    expect(entrada.texto).toBe(mocks.abordagemTexto);
+  });
+
+  it("lead sem e-mail (peça 8): só WhatsApp — o item sai sent e o passo registra sem_email", async () => {
+    mocks.emailResultado = { status: "sem_email", motivo: "sem_email" };
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    expect(vi.mocked(sendMessageHandler)).toHaveBeenCalledOnce();
+    expect(vi.mocked(enviarEmailDaAbordagem)).toHaveBeenCalledOnce();
+  });
+
+  it("falha do e-mail (peça 8): não derruba o item nem o WhatsApp", async () => {
+    mocks.emailLanca = true;
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    expect(vi.mocked(sendMessageHandler)).toHaveBeenCalledOnce();
+    expect(vi.mocked(enviarEmailDaAbordagem)).toHaveBeenCalledOnce();
   });
 });

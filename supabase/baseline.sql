@@ -93535,3 +93535,80 @@ GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, serv
 -- tabela já existiria quando a varredura rodasse — e instalação e atualização
 -- chegariam a conjuntos diferentes).
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
+
+-- 9531: Canal de e-mail na abordagem (fila B2B)
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9531.
+--
+-- (1) Tabela public.prospecting_email_envios — uma linha por e-mail enviado
+-- (ou tentado) na abordagem: aceite do servidor (provider_message_id +
+-- status `aceito`) e bounce, que só chega depois pelo webhook (`devolvido`).
+-- Sem endereço de e-mail nela, de propósito: o endereço mora só em
+-- `contacts.email`, então anonimizar o contato não precisa redigir nada aqui.
+-- (2) O vocabulário de `prospecting_queue_events` ganha `email_enviado` e
+-- `email_falhou`. O `drop`+`add` abaixo é o ÚNICO dessa constraint no
+-- arquivo depois da 9519: a lista inclui tudo o que as anteriores já
+-- tinham — inclusive `replied`, que o CREATE TABLE da 9514 já trazia mas o
+-- `drop`+`add` da 9519 tinha deixado cair (num clone fresco, inserir
+-- `replied` falharia no CHECK).
+-- (3) RLS por organization_id no padrão das tabelas da fila; escrita a
+-- partir de `agent` (molde da 9515).
+-- (4) As três travas do suporte, DEPOIS da tabela e dos grants.
+
+CREATE TABLE IF NOT EXISTS public.prospecting_email_envios (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  queue_item_id uuid NULL REFERENCES public.prospecting_queue_items(id) ON DELETE SET NULL,
+  contact_id uuid NULL REFERENCES public.contacts(id) ON DELETE SET NULL,
+  conversation_id uuid NULL REFERENCES public.conversations(id) ON DELETE SET NULL,
+  provider_message_id text NULL,
+  status text NOT NULL DEFAULT 'aceito'
+    CHECK (status IN ('aceito', 'entregue', 'devolvido', 'reclamado', 'adiado', 'falhou')),
+  via text NULL CHECK (via IN ('resend', 'smtp')),
+  motivo_falha text NULL,
+  detalhe_falha text NULL,
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  delivered_at timestamptz NULL,
+  bounced_at timestamptz NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT prospecting_email_envios_org_provider_key UNIQUE (organization_id, provider_message_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_prospecting_email_envios_item
+  ON public.prospecting_email_envios (queue_item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prospecting_email_envios_contato
+  ON public.prospecting_email_envios (organization_id, contact_id, created_at DESC);
+
+ALTER TABLE public.prospecting_email_envios ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS tenant_isolation_prospecting_email_envios_all ON public.prospecting_email_envios;
+DROP POLICY IF EXISTS tenant_isolation_prospecting_email_envios_select ON public.prospecting_email_envios;
+DROP POLICY IF EXISTS tenant_isolation_prospecting_email_envios_write ON public.prospecting_email_envios;
+CREATE POLICY tenant_isolation_prospecting_email_envios_select ON public.prospecting_email_envios
+  FOR SELECT USING (organization_id IN (SELECT fn_user_org_ids()));
+CREATE POLICY tenant_isolation_prospecting_email_envios_write ON public.prospecting_email_envios
+  FOR ALL USING (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'))
+  WITH CHECK (organization_id IN (SELECT fn_user_org_ids()) AND fn_role_at_least(organization_id, 'agent'));
+
+REVOKE ALL ON public.prospecting_email_envios FROM anon, public;
+GRANT SELECT, INSERT, UPDATE ON public.prospecting_email_envios TO authenticated, service_role;
+
+ALTER TABLE public.prospecting_queue_events
+  DROP CONSTRAINT IF EXISTS prospecting_queue_events_event_type_check;
+ALTER TABLE public.prospecting_queue_events
+  ADD CONSTRAINT prospecting_queue_events_event_type_check
+    CHECK (event_type IN (
+      'created', 'legal_basis_registered', 'reserved', 'sent', 'failed',
+      'blocked_lgpd', 'optout', 'revoked', 'cancelled', 'replied',
+      'ponte_kanban_enviada', 'ponte_kanban_falhou',
+      'email_enviado', 'email_falhou'
+    ));
+
+-- ⚠️ AS TRÊS TRAVAS DO SUPORTE, DEPOIS DA TABELA. A varredura de
+-- `fn_aplicar_travas_de_suporte()` percorre `pg_class` no momento em que roda;
+-- sem esta linha a tabela fica sem `support_write_insert/update/delete` na
+-- primeira aplicação do baseline (a segunda aplicação as plantaria, porque a
+-- tabela já existiria quando a varredura rodasse — e instalação e atualização
+-- chegariam a conjuntos diferentes).
+do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;

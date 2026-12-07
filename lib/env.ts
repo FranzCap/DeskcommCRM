@@ -488,6 +488,15 @@ const schema = z.object({
   RESEND_FROM_EMAIL: z.string().optional().default(""),
 
   /**
+   * O segredo do webhook de entrega da Resend (`whsec_...`, no painel da
+   * conta da PLATAFORMA, em Webhooks). Sem ele, a rota de entrega recusa
+   * tudo com 503 — webhook sem segredo é porta aberta. O bounce de envio
+   * pela conta Resend da ORGANIZAÇÃO tem segredo próprio e ainda não é
+   * verificado por esta rota (ver `lib/email/webhook-de-entrega.ts`).
+   */
+  RESEND_WEBHOOK_SECRET: z.string().optional().default(""),
+
+  /**
    * SMTP — o SEGUNDO transporte de e-mail, ao lado da Resend, nunca no lugar
    * dela. Quem já roda com Resend não mexe em nada; quem instala numa VPS e não
    * quer criar conta em serviço externo preenche estas sete e o envio sai pelo
