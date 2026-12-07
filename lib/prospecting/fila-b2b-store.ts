@@ -1496,11 +1496,23 @@ export async function processarItemFilaB2BNoTick(
       // (ritmo dos knobs do canal: throttle + jitter)
       const { proximoEnvio } = await avancarCadenciaAposEnvio(client, organizationId, channelSessionId, batchState, agora, knobs);
 
-      // Programa next_send_at no próximo item pendente da fila
+      // Programa next_send_at SÓ no próximo item pendente da fila — o
+      // mesmo critério de ordem da reserva (`priority DESC, created_at
+      // ASC`), um único item. Os demais ficam com next_send_at NULL até a
+      // vez deles: NULL já é elegível na reserva, então nada trava. O
+      // UPDATE sem LIMIT carimbava o MESMO horário em TODOS os pendentes
+      // sem horário (07/dez: 107 itens do tenant 77 com 08:05:14.847) —
+      // se o lote anti-ban falhasse, todos estariam "vencidos" juntos e o
+      // tick mandaria 1/min sem intervalo.
       await pool.query(
         `UPDATE public.prospecting_queue_items
          SET next_send_at = $2, updated_at = now()
-         WHERE organization_id = $1 AND status = 'pending' AND next_send_at IS NULL`,
+         WHERE id = (
+           SELECT id FROM public.prospecting_queue_items
+           WHERE organization_id = $1 AND status = 'pending' AND next_send_at IS NULL
+           ORDER BY priority DESC, created_at ASC
+           LIMIT 1
+         )`,
         [organizationId, proximoEnvio.toISOString()],
       );
 

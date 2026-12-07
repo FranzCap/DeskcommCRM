@@ -25,6 +25,9 @@ import { processarItemFilaB2BNoTick } from "./fila-b2b-store";
  *     com o B2B — a campanha não vale para ele.
  *  9. sem agente publicado na org, o item FALHA visível — não volta para a
  *     fila a cada 15 min (modelo indisponível continua adiando).
+ * 10. o agendamento após o envio carimba SÓ o próximo item da fila
+ *     (regressão 07/dez/2026: o UPDATE sem LIMIT marcava o mesmo
+ *     `next_send_at` em TODOS os pendentes sem horário).
  *
  * Segunda-feira 10h SP: dentro da janela (08–19h seg–sáb).
  */
@@ -64,6 +67,9 @@ const mocks = vi.hoisted(() => ({
   atividades: [] as Array<{ tabela: string; linha: Record<string, unknown> }>,
   /** Sessão do canal na fonte de fila (passo 1 do tick). */
   sessaoDaFonte: "chan-1" as string | null,
+  /** Itens pendentes sem horário da org (fila fictícia do teste de
+   * agendamento): o dublê APLICA o UPDATE do passo 6 neles. */
+  pendentes: [] as Array<{ id: string; priority: number; created_at: string; next_send_at: string | null }>,
   conversation: {
     status: "open",
     last_inbound_at: null as string | null,
@@ -222,6 +228,24 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("count(*)::text AS total")) return { rows: [{ total: String(mocks.sentToday) }] };
   // Enqueue do follow-up (legal bases + dedupe + insert)
   if (s.includes("prospecting_legal_bases")) return { rows: [{ id: "lb-1", revoked_at: null }] };
+  // Agendamento do próximo item (passo 6 do tick): o dublê APLICA o
+  // UPDATE na fila fictícia, com a semântica do SQL que chegou. Sem
+  // LIMIT 1 ele carimba TODOS os pendentes sem horário — o bug de
+  // 07/dez (107 itens do tenant 77 com o mesmo next_send_at). Com
+  // LIMIT 1, só o primeiro na ordem da reserva (`priority DESC,
+  // created_at ASC`) ganha o horário; os demais seguem NULL.
+  // Este ramo fica ANTES do dedupe do follow-up (`SELECT id FROM
+  // public.prospecting_queue_items`): o UPDATE corrigido carrega essa
+  // mesma subquery e cairia no ramo errado.
+  if (s.includes("SET next_send_at = $2")) {
+    const quando = String(values?.[1] ?? "");
+    const ordenados = [...mocks.pendentes].sort(
+      (a, b) => b.priority - a.priority || a.created_at.localeCompare(b.created_at),
+    );
+    const alvos = s.includes("LIMIT 1") ? ordenados.slice(0, 1) : ordenados;
+    for (const alvo of alvos) alvo.next_send_at = quando;
+    return { rows: [] };
+  }
   if (s.includes("SELECT id FROM public.prospecting_queue_items")) return { rows: [] };
   if (s.includes("INSERT INTO public.prospecting_queue_items")) return { rows: [{ id: "q-followup" }] };
   if (s.includes("FROM public.messages")) return { rows: [{ body: "Olá! Primeira mensagem." }] };
@@ -312,6 +336,11 @@ beforeEach(() => {
   mocks.funisDoAgente = ["pipe-1"];
   mocks.atividades = [];
   mocks.sessaoDaFonte = "chan-1";
+  mocks.pendentes = [
+    { id: "q-2", priority: 5, created_at: "2026-12-01T10:00:00Z", next_send_at: null },
+    { id: "q-3", priority: 3, created_at: "2026-12-02T10:00:00Z", next_send_at: null },
+    { id: "q-4", priority: 5, created_at: "2026-12-03T10:00:00Z", next_send_at: null },
+  ];
   mocks.conversation = {
     status: "open",
     last_inbound_at: null,
@@ -520,6 +549,37 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     expect(res).toEqual({ processed: false, reason: "fora_da_janela_sao_paulo" });
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
     expect(vi.mocked(gerarAbordagemDaFila)).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * REGRESSÃO 07/dez/2026 — o agendamento após o envio carimbava o MESMO
+ * `next_send_at` em TODOS os itens pendentes sem horário da org (o
+ * UPDATE não tinha LIMIT nem ORDER BY, apesar do comentário dizer "o
+ * próximo item"). Ao vivo, após o 1º envio do tenant 77, os 107 itens
+ * restantes ficaram todos com 08:05:14.847. O conserto programa SÓ o
+ * próximo item — o mesmo critério de ordem da reserva (`priority DESC,
+ * created_at ASC`) — e os demais ficam NULL até a vez deles (NULL já é
+ * elegível na reserva, então nada trava).
+ */
+describe("processarItemFilaB2BNoTick — agenda só o próximo item", () => {
+  it("após UM envio, só o próximo item ganha next_send_at; os demais continuam NULL", async () => {
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    // O agendamento rodou uma única vez, mirando um único item, na
+    // ordem da reserva.
+    const agendamentos = chamadasCom("SET next_send_at = $2");
+    expect(agendamentos).toHaveLength(1);
+    expect(agendamentos[0]?.sql).toContain("LIMIT 1");
+    expect(agendamentos[0]?.sql).toContain("ORDER BY priority DESC, created_at ASC");
+    // Só o próximo da fila foi carimbado — prioridade maior (5) e, entre
+    // os de prioridade 5, o mais antigo (q-2, não q-4) — com o mesmo
+    // instante que o lote programou. Os demais seguem NULL.
+    const porId = Object.fromEntries(mocks.pendentes.map((p) => [p.id, p]));
+    expect(porId["q-2"]?.next_send_at).toBe(String(agendamentos[0]?.values?.[1]));
+    expect(porId["q-3"]?.next_send_at).toBeNull();
+    expect(porId["q-4"]?.next_send_at).toBeNull();
   });
 });
 
