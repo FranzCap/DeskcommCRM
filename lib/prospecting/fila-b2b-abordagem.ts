@@ -32,6 +32,8 @@ import type { ModelMessage } from "ai";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
+import { valorLegivel } from "@/lib/agent-engine/agent/negocio-do-followup";
+import { camposDoFunil, camposLiberadosParaIa } from "@/lib/leads/campos-do-funil";
 import { loadPublishedAgentConfigById } from "@/lib/agent-engine/agent/agent-config";
 import {
   aplicarConfigDoTenantAoPrompt,
@@ -57,6 +59,15 @@ export interface DadosDoLeadParaAbordagem {
   nomeEmpresa: string | null;
   cidade: string | null;
   estado: string | null;
+  /**
+   * Campos do card do lead que o dono do funil marcou "A IA pode ler"
+   * (`ia_pode_ler: true`), com o rótulo que a organização deu — na ordem em
+   * que o funil os declara. É o MESMO recorte do turno de resposta
+   * (`negocio-do-followup.ts`, regra #4669): campo sem a marca, ou chave que
+   * o funil não declara, não chega ao modelo. Vazio quando o card não tem
+   * nada liberado — o brief segue exatamente como era antes.
+   */
+  camposDoNegocio: { label: string; valor: string }[];
 }
 
 export interface IndicacaoParaBrief {
@@ -87,13 +98,18 @@ export type GerarAbordagemResult =
 
 /**
  * Lê o mínimo do lead para o brief: nome da empresa (contato, senão o título
- * do lead), cidade/estado (contato, quando houver). Sem isso o agente
- * escreveria no escuro — e texto no escuro é texto genérico.
+ * do lead), cidade/estado (contato, quando houver) e os campos do card do
+ * lead que o funil liberou para a IA (`ia_pode_ler: true`).
  *
  * O nome vem do resolvedor central `nomeDoContato` — o nome ESCOLHIDO no CRM
  * (`name`) vence o nome do perfil do WhatsApp (`display_name`), e identificador
  * técnico nunca vira nome (issue #906). A cadeia NÃO é remontada aqui: a cerca
  * de `rotulo-do-contato` reprova qualquer cópia nova do fallback à mão.
+ *
+ * Os campos do card vêm do PRÓPRIO lead (`crm_leads.custom_fields`) com a
+ * declaração do funil dele (`crm_pipelines.settings.fields`) — nunca da config
+ * da campanha: a config é injetada em TODOS os turnos da campanha e dado de
+ * um lead ali vazaria para os outros leads.
  */
 export async function lerDadosDoLeadParaAbordagem(
   pool: pg.Pool,
@@ -101,7 +117,12 @@ export async function lerDadosDoLeadParaAbordagem(
   contactId: string | null,
   leadId: string,
 ): Promise<DadosDoLeadParaAbordagem> {
-  const vazio: DadosDoLeadParaAbordagem = { nomeEmpresa: null, cidade: null, estado: null };
+  const vazio: DadosDoLeadParaAbordagem = {
+    nomeEmpresa: null,
+    cidade: null,
+    estado: null,
+    camposDoNegocio: [],
+  };
   try {
     const [contato, lead] = await Promise.all([
       contactId
@@ -111,18 +132,34 @@ export async function lerDadosDoLeadParaAbordagem(
             [organizationId, contactId],
           )
         : Promise.resolve({ rows: [] }),
-      pool.query<{ title: string | null }>(
-        `SELECT title FROM public.crm_leads
-          WHERE organization_id = $1 AND id = $2 LIMIT 1`,
+      pool.query<{
+        title: string | null;
+        custom_fields: Record<string, unknown> | null;
+        pipeline_settings: Record<string, unknown> | null;
+      }>(
+        `SELECT l.title, l.custom_fields, p.settings AS pipeline_settings
+           FROM public.crm_leads l
+           LEFT JOIN public.crm_pipelines p
+             ON p.id = l.pipeline_id AND p.organization_id = l.organization_id
+          WHERE l.organization_id = $1 AND l.id = $2 LIMIT 1`,
         [organizationId, leadId],
       ),
     ]);
     const c = contato.rows[0];
     const l = lead.rows[0];
+    // O mesmo recorte do bloco do negócio no turno de resposta: só o campo
+    // declarado no funil E marcado `ia_pode_ler: true`, só o preenchido.
+    const custom = l?.custom_fields ?? {};
+    const camposDoNegocio: { label: string; valor: string }[] = [];
+    for (const campo of camposLiberadosParaIa(camposDoFunil(l?.pipeline_settings))) {
+      const valor = valorLegivel(campo, custom[campo.key]);
+      if (valor !== null) camposDoNegocio.push({ label: campo.label, valor });
+    }
     return {
       nomeEmpresa: (nomeDoContato(c) ?? l?.title?.trim()) || null,
       cidade: c?.city?.trim() || null,
       estado: c?.state?.trim() || null,
+      camposDoNegocio,
     };
   } catch (err) {
     // O brief sem nome ainda escreve uma abordagem (o agente usa o roteiro);
@@ -197,6 +234,12 @@ function montarBriefDaAbordagem(
     `Empresa: ${nomeEmpresa ?? "(nome não registrado)"}`,
   ];
   if (dados.cidade) linhas.push(`Cidade: ${dados.cidade}${dados.estado ? `/${dados.estado}` : ""}`);
+  // Dados reais do card DESTE lead (concorrente, avaliação, ...): só os que
+  // o funil liberou para a IA. Sem eles o agente não tem o que citar — e o
+  // roteiro manda não inventar o dado. Vazio = brief como era antes.
+  for (const campo of dados.camposDoNegocio) {
+    linhas.push(`${campo.label}: ${campo.valor}`);
+  }
   if (input.indicacao) {
     linhas.push(
       `Origem: contato_indicado — ${input.indicacao.indicado_por_nome} da ${input.indicacao.empresa} passou o contato de ${input.indicacao.nome_indicado} e disse que é ele quem decide.`,
@@ -222,6 +265,11 @@ function montarBriefDaAbordagem(
     linhas.push(
       "Escreva a próxima mensagem do roteiro, trazendo um elemento novo, sem repetir a primeira.",
     );
+    if (dados.camposDoNegocio.length > 0) {
+      linhas.push(
+        "Use os dados do card acima (concorrente, avaliação) como o elemento novo — são dados reais deste lead; não invente outros.",
+      );
+    }
   } else if (input.siteUrl) {
     linhas.push("Origem: site_gerado — o site desta empresa já está pronto e publicado.");
     linhas.push(`Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM): ${input.siteUrl}`);

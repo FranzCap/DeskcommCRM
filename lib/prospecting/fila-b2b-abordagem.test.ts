@@ -22,6 +22,10 @@ const mocks = vi.hoisted(() => ({
   modelThrows: false as boolean | Error,
   contato: { name: "Energia Solar Ltda", display_name: "Energia Solar", city: "Campina Grande do Sul", state: "PR" },
   leadTitle: "Energia Solar Ltda",
+  /** `custom_fields` do card do lead (null = sem campos). */
+  leadCustomFields: null as Record<string, unknown> | null,
+  /** `settings` do funil do lead (null = sem declaração de campos). */
+  pipelineSettings: null as Record<string, unknown> | null,
   poolThrows: false,
   /** Cópia do tenant devolvida pela query de `fralib_tenant_settings` (null = sem cópia). */
   tenantCopy: null as Record<string, unknown> | null,
@@ -48,7 +52,16 @@ function fakePool(): unknown {
     query: vi.fn(async (sql: string) => {
       if (mocks.poolThrows) throw new Error("banco fora");
       if (String(sql).includes("FROM public.contacts")) return { rows: [mocks.contato] };
-      if (String(sql).includes("FROM public.crm_leads")) return { rows: [{ title: mocks.leadTitle }] };
+      if (String(sql).includes("FROM public.crm_leads"))
+        return {
+          rows: [
+            {
+              title: mocks.leadTitle,
+              custom_fields: mocks.leadCustomFields,
+              pipeline_settings: mocks.pipelineSettings,
+            },
+          ],
+        };
       if (String(sql).includes("fralib_tenant_settings"))
         return { rows: mocks.tenantCopy ? [{ payload: mocks.tenantCopy, ativo: mocks.tenantAtivo }] : [] };
       throw new Error(`SQL não previsto no dublê: ${String(sql).slice(0, 80)}`);
@@ -77,6 +90,8 @@ beforeEach(() => {
     "Olá! Vi que a Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?";
   mocks.modelThrows = false;
   mocks.poolThrows = false;
+  mocks.leadCustomFields = null;
+  mocks.pipelineSettings = null;
   mocks.tenantCopy = null;
   mocks.tenantAtivo = true;
   vi.mocked(runModelCall).mockClear();
@@ -124,7 +139,12 @@ describe("lerDadosDoLeadParaAbordagem", () => {
     // (`display_name`, "Energia Solar") — a ordem é a do resolvedor central
     // (issue #906), não a da cadeia remontada à mão que a cerca proíbe.
     const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
-    expect(dados).toEqual({ nomeEmpresa: "Energia Solar Ltda", cidade: "Campina Grande do Sul", estado: "PR" });
+    expect(dados).toEqual({
+      nomeEmpresa: "Energia Solar Ltda",
+      cidade: "Campina Grande do Sul",
+      estado: "PR",
+      camposDoNegocio: [],
+    });
   });
 
   it("sem contato, usa o título do lead", async () => {
@@ -135,7 +155,55 @@ describe("lerDadosDoLeadParaAbordagem", () => {
   it("banco fora não derruba o envio: brief sem nome", async () => {
     mocks.poolThrows = true;
     const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
-    expect(dados).toEqual({ nomeEmpresa: null, cidade: null, estado: null });
+    expect(dados).toEqual({ nomeEmpresa: null, cidade: null, estado: null, camposDoNegocio: [] });
+  });
+
+  it("lê concorrente e avaliação do custom_fields quando o funil liberou para a IA", async () => {
+    mocks.leadCustomFields = {
+      concorrente: "Igreen Energy – Rio Verde",
+      avaliacao: "Joao Batista 5★",
+    };
+    mocks.pipelineSettings = {
+      fields: [
+        { key: "concorrente", label: "Concorrente", type: "text", ia_pode_ler: true },
+        { key: "avaliacao", label: "Avaliação", type: "text", ia_pode_ler: true },
+      ],
+    };
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados.camposDoNegocio).toEqual([
+      { label: "Concorrente", valor: "Igreen Energy – Rio Verde" },
+      { label: "Avaliação", valor: "Joao Batista 5★" },
+    ]);
+  });
+
+  it("não inclui campo sem ia_pode_ler nem chave que o funil não declara", async () => {
+    mocks.leadCustomFields = {
+      concorrente: "Igreen Energy – Rio Verde",
+      observacao_interna: "não ligar antes das 10h",
+      avaliacao: "Joao Batista 5★",
+    };
+    mocks.pipelineSettings = {
+      fields: [
+        { key: "concorrente", label: "Concorrente", type: "text" },
+        { key: "observacao_interna", label: "Observação interna", type: "text", ia_pode_ler: true },
+      ],
+    };
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    // `concorrente` declarado SEM a marca = desmarcado (#4669); `avaliacao`
+    // nem declarada no funil = sem rótulo, fora. Só a observação interna,
+    // marcada, entra — o valor do lead nunca vaza sem a marca do funil.
+    expect(dados.camposDoNegocio).toEqual([
+      { label: "Observação interna", valor: "não ligar antes das 10h" },
+    ]);
+  });
+
+  it("sem campos no card, o brief segue como era antes", async () => {
+    mocks.leadCustomFields = {};
+    mocks.pipelineSettings = {
+      fields: [{ key: "concorrente", label: "Concorrente", type: "text", ia_pode_ler: true }],
+    };
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados.camposDoNegocio).toEqual([]);
   });
 });
 
@@ -167,6 +235,46 @@ describe("gerarAbordagemDaFila", () => {
     const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
     expect(brief).toContain("SEGUNDA mensagem (follow-up)");
     expect(brief).toContain('Primeira mensagem enviada: "Olá! Seu site ficou pronto."');
+  });
+
+  it("River Green: o follow-up de segunda cita concorrente e review reais do card", async () => {
+    // Card f1987203 + funil 56490001 do tenant 2, como a peça 4 deixou em
+    // produção: os 2 campos no custom_fields e declarados com ia_pode_ler.
+    mocks.leadCustomFields = {
+      concorrente: "Igreen Energy – Rio Verde",
+      avaliacao: "Joao Batista 5★",
+    };
+    mocks.pipelineSettings = {
+      fields: [
+        { key: "concorrente", label: "Concorrente", type: "text", ia_pode_ler: true },
+        { key: "avaliacao", label: "Avaliação", type: "text", ia_pode_ler: true },
+      ],
+    };
+    const res = await gerarAbordagemDaFila(fakePool() as never, {
+      ...entradaBase,
+      finalidade: "followup",
+      diasDesdeAbordagem: 2,
+      primeiraMensagem: "Olá! Seu site ficou pronto.",
+    });
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).toContain("Concorrente: Igreen Energy – Rio Verde");
+    expect(brief).toContain("Avaliação: Joao Batista 5★");
+    expect(brief).toContain("Use os dados do card acima");
+  });
+
+  it("follow-up sem campos liberados: o brief não cita concorrente nem avaliação", async () => {
+    const res = await gerarAbordagemDaFila(fakePool() as never, {
+      ...entradaBase,
+      finalidade: "followup",
+      primeiraMensagem: "Olá! Seu site ficou pronto.",
+    });
+    expect(res.ok).toBe(true);
+    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
+    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
+    expect(brief).not.toContain("Concorrente:");
+    expect(brief).not.toContain("Avaliação:");
   });
 
   it("17. contato_indicado: o brief traz quem indicou, a empresa e o indicado; o link continua proibido", async () => {
