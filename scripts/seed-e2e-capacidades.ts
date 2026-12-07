@@ -129,9 +129,14 @@ async function main(): Promise<void> {
     // estourar por 2 muda o texto da tela e o caso morre, caber no teto faz a
     // recusa sumir e o caso virar verde sem medir nada.
     //
-    // Os 17 são o pacote "Atender" DEPOIS da #528, e foi ela que mudou o número:
-    // a crítica que o pacote contava (o envio de WhatsApp, que o motor descarta
-    // em todo turno) deixou de ser oferecida, e com ela saiu uma vaga da conta.
+    // O pacote "Atender" cresceu desde a #528: hoje são 21 automáticas e
+    // nenhuma crítica (a crítica que ele contava — o envio de WhatsApp, que o
+    // motor descarta em todo turno — deixou de ser oferecida na #528, e com
+    // ela saiu uma vaga da conta). No teto 31 a conta ainda fechava: 11 + 21
+    // = 32 > 31, recusa por 1 vaga. No teto 42 (os três pacotes de capacidade
+    // cabem juntos, ver `TETO_TOOLS_POR_AGENTE`) as onze já não bastam, e as
+    // ONZE ABAIXO repõem a mesma conta: 22 + 21 = 43 > 42, recusa por 1 vaga;
+    // desligar uma deixa 21 + 21 = 42, o teto exato.
     //
     // As escolhidas ficam FORA do pacote "Atender" de propósito — se alguma
     // estivesse dentro, a união seria menor que a soma e a conta acima não valeria.
@@ -146,6 +151,22 @@ async function main(): Promise<void> {
     "crm_list_event_types",
     "crm_list_human_cases",
     "crm_list_knowledge_sources",
+    // ⚠️ AS ONZE ABAIXO NÃO SÃO ENFEITE: o teto subiu 31 → 42 e as onze de cima
+    // somam 11 + 21 = 32, que CABE no teto — a recusa sumiria e o caso viraria
+    // um clique que sempre dá certo. As onze são leitura e escrita simples de
+    // outros pacotes (`vender`, `reter`, `escalar`, `organizar`), todas FORA do
+    // "Atender", e repõem o estouro por exatamente uma vaga (22 + 21 = 43).
+    "crm_propose_contact_field",
+    "crm_update_contact",
+    "crm_count_conversations",
+    "crm_count_leads",
+    "crm_list_lead_attachments",
+    "crm_get_lead_attachment",
+    "crm_get_pipeline_forecast",
+    "crm_list_stages",
+    "crm_list_webhook_sources",
+    "crm_list_team_members",
+    "crm_list_followups",
   ];
 
   // REPÕE TODAS AS VERSÕES DRAFT DESTE AGENTE, não só a de maior número.

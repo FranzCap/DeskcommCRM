@@ -84,9 +84,14 @@ const TOOLS_DO_SEED = [
   // estourar por 2 muda o texto da tela e o caso morre, caber no teto faz a
   // recusa sumir e o caso virar verde sem medir nada.
   //
-  // Os 17 são o pacote "Atender" DEPOIS da #528, e foi ela que mudou o número:
-  // a crítica que o pacote contava (o envio de WhatsApp, que o motor descarta
-  // em todo turno) deixou de ser oferecida, e com ela saiu uma vaga da conta.
+  // O pacote "Atender" cresceu desde a #528: hoje são 21 automáticas e
+  // nenhuma crítica (a crítica que ele contava — o envio de WhatsApp, que o
+  // motor descarta em todo turno — deixou de ser oferecida na #528, e com
+  // ela saiu uma vaga da conta). No teto 31 a conta ainda fechava: 11 + 21
+  // = 32 > 31, recusa por 1 vaga. No teto 42 (os três pacotes de capacidade
+  // cabem juntos, ver `TETO_TOOLS_POR_AGENTE`) as onze já não bastam, e as
+  // ONZE ABAIXO repõem a mesma conta: 22 + 21 = 43 > 42, recusa por 1 vaga;
+  // desligar uma deixa 21 + 21 = 42, o teto exato.
   //
   // As escolhidas ficam FORA do pacote "Atender" de propósito — se alguma
   // estivesse dentro, a união seria menor que a soma e a conta acima não valeria.
@@ -101,6 +106,22 @@ const TOOLS_DO_SEED = [
   "crm_list_event_types",
   "crm_list_human_cases",
   "crm_list_knowledge_sources",
+  // ⚠️ AS ONZE ABAIXO NÃO SÃO ENFEITE: o teto subiu 31 → 42 e as onze de cima
+  // somam 11 + 21 = 32, que CABE no teto — a recusa sumiria e o caso viraria
+  // um clique que sempre dá certo. As onze são leitura e escrita simples de
+  // outros pacotes (`vender`, `reter`, `escalar`, `organizar`), todas FORA do
+  // "Atender", e repõem o estouro por exatamente uma vaga (22 + 21 = 43).
+  "crm_propose_contact_field",
+  "crm_update_contact",
+  "crm_count_conversations",
+  "crm_count_leads",
+  "crm_list_lead_attachments",
+  "crm_get_lead_attachment",
+  "crm_get_pipeline_forecast",
+  "crm_list_stages",
+  "crm_list_webhook_sources",
+  "crm_list_team_members",
+  "crm_list_followups",
 ];
 
 /**
@@ -230,21 +251,23 @@ test.describe("Configurar o que o agente pode fazer", () => {
 
     // O TETO ENTRA NA JORNADA (issue #162), e entra antes do clique.
     //
-    // "Atender" exige 17 vagas: 17 automáticas e nenhuma crítica — a única que
+    // "Atender" exige 21 vagas: 21 automáticas e nenhuma crítica — a única que
     // ele tinha (o envio de WhatsApp) deixou de ser oferecida na #528, e com ela
-    // saiu uma vaga da conta. Com os 11 do seed (3 + 8) dá 28, acima do teto de 27.
+    // saiu uma vaga da conta. Com os 22 do seed (3 + 8 + 11) dá 43, acima do
+    // teto de 42.
     //
-    // ⚠️ AS 8 EXTRAS SÃO O QUE MANTÉM ESTE CASO VIVO. Eram 3, e 3 + 18 = 21
-    // estourava o teto de 20. A cada subida do teto (20 → 25 → 27, a última
-    // quando a proposta comercial entrou no `vender`) e a cada queda do pacote
-    // "Atender" (18 → 17, na #528), a mesma soma ameaçava caber de novo — e cada
-    // vez que isso acontece a recusa deixa de existir e o caso vira um clique que
-    // sempre dá certo, verde sem medir nada, o pior desfecho para um teste de
-    // recusa. As 8 (4 de agenda + 4 de leitura pura) estão FORA de "Atender", senão
-    // a união seria menor que a soma.
+    // ⚠️ AS 8 + 11 EXTRAS SÃO O QUE MANTÉM ESTE CASO VIVO. Eram 3, e 3 + 18 = 21
+    // estourava o teto de 20. A cada subida do teto (20 → 25 → 27 → 31 → 42, a
+    // última quando os três pacotes de capacidade passaram a caber juntos) e a
+    // cada crescimento do pacote "Atender" (18 → 17 na #528, 17 → 21 depois),
+    // a mesma soma ameaçava caber de novo — e cada vez que isso acontece a
+    // recusa deixa de existir e o caso vira um clique que sempre dá certo,
+    // verde sem medir nada, o pior desfecho para um teste de recusa. As 19
+    // (4 de agenda + 4 de leitura pura + 11 de outros pacotes) estão FORA de
+    // "Atender", senão a união seria menor que a soma.
     //
-    // Aritmética atual: 11 + 17 = 28 > 27, recusa por 1 vaga; desligar uma das
-    // oito deixa 10 + 17 = 27, o teto exato.
+    // Aritmética atual: 22 + 21 = 43 > 42, recusa por 1 vaga; desligar uma das
+    // extras deixa 21 + 21 = 42, o teto exato.
     //
     // Antes da correção a tela aceitava o pacote, chegava a 20 exatas e deixava
     // o checkbox da crítica DESABILITADO — prometia uma escolha que o produto
