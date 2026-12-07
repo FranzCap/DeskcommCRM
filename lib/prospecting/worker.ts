@@ -67,6 +67,7 @@ import {
 } from "./midia-da-abordagem";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { processarItemFilaB2BNoTick, varrerFollowUpsVencidosFilaB2B } from "./fila-b2b-store";
+import { avaliarEscadaDaOrganizacao } from "./escada-avaliacao";
 import {
   withProspectingLock,
   synchronizeSearch,
@@ -1225,6 +1226,20 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
           logger.warn("[prospecting] processamento da fila b2b no tick encontrou erro não-bloqueante", {
             organization_id: org,
             error: filaErr instanceof Error ? filaErr.message : String(filaErr),
+          });
+        }
+        // ─── Escada de limites de envio (peça 8) ───────────
+        // A avaliação roda no mesmo tick e no mesmo bloqueio da org, mas nunca
+        // derruba o envio: falha de leitura vira warn e a fila segue. A subida é
+        // automática com registro; a descida é imediata quando a saúde do dia
+        // dispara um gatilho; o clamp (teto da campanha acima do teto do passo)
+        // vale a cada tick. Sem linha em `prospecting_escada` a org não muda nada.
+        try {
+          await avaliarEscadaDaOrganizacao(pool, org, agoraDaJanela, requestId ?? randomUUID());
+        } catch (escadaErr) {
+          logger.warn("[prospecting] avaliação da escada falhou (não-bloqueante)", {
+            organization_id: org,
+            error: escadaErr instanceof Error ? escadaErr.message : String(escadaErr),
           });
         }
         // ─── Varredura de follow-ups vencidos da Fila B2B ────────────────────

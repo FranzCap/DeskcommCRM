@@ -59,7 +59,11 @@ export function tetoDiarioDaEsteiraFria(knobs: PacingKnobs, ageDays: number): nu
   // Piso de 1: um teto que arredonda para zero PARARIA a esteira em vez de
   // desacelerá-la, e uma campanha que nunca envia é um defeito diferente —
   // silencioso, e que o operador descobre olhando uma tela que não muda.
-  return Math.max(1, Math.floor(capDaCasa / FATOR_DA_ESTEIRA_FRIA));
+  // O arredondamento é `round`, não `floor`: 50 / 4 = 12,5 vale 13, que é a
+  // regra como foi passada (decisão do dono, 06/dez/2026 — divergência 12×13
+  // da peça 7 da escada). Com `floor`, o degrau de 50 valia 12 e a escada
+  // (5/13/25/50) divergia do código sem ninguém ver.
+  return Math.max(1, Math.round(capDaCasa / FATOR_DA_ESTEIRA_FRIA));
 }
 
 /**

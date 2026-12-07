@@ -43,7 +43,7 @@ describe("o teto diário da esteira fria", () => {
     for (const dias of [0, 4, 8, 15]) {
       const daCasa = warmupCapFor(dias, PACING_DEFAULTS.warmupDailyCaps)!;
       expect(tetoDiarioDaEsteiraFria(PACING_DEFAULTS, dias)).toBe(
-        Math.floor(daCasa / FATOR_DA_ESTEIRA_FRIA),
+        Math.round(daCasa / FATOR_DA_ESTEIRA_FRIA),
       );
     }
   });
@@ -52,6 +52,11 @@ describe("o teto diário da esteira fria", () => {
     // Este é o caso do defeito, com o número na frente para quem for ler depois.
     expect(warmupCapFor(0, PACING_DEFAULTS.warmupDailyCaps)).toBe(20);
     expect(tetoDiarioDaEsteiraFria(PACING_DEFAULTS, 0)).toBe(5);
+  });
+
+  it("o degrau de 50 da casa vale 13, não 12 (a regra como foi passada)", () => {
+    expect(warmupCapFor(4, PACING_DEFAULTS.warmupDailyCaps)).toBe(50);
+    expect(tetoDiarioDaEsteiraFria(PACING_DEFAULTS, 4)).toBe(13);
   });
 
   it("acompanha os knobs da instalação em vez de ter tabela própria", () => {

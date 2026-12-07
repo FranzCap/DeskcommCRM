@@ -93535,3 +93535,115 @@ GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, serv
 -- tabela já existiria quando a varredura rodasse — e instalação e atualização
 -- chegariam a conjuntos diferentes).
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
+-- APÊNDICE DO BASELINE — Escada de limites de envio da Fila B2B (peça 8).
+-- Espelho idempotente da migration 20261207120000_9530_escada_limites_envio.sql.
+-- Acrescentar ao fim de `supabase/baseline.sql` (depois do último apêndice).
+-- Em instalação fresca o backfill não faz nada (não há `webhook_sources` com
+-- fila); em instalação existente ele é o mesmo da migration (ON CONFLICT DO
+-- NOTHING / IS DISTINCT FROM).
+
+create table if not exists public.prospecting_escada (
+  organization_id uuid not null,
+  tenant_id integer not null,
+  passo smallint not null default 0 check (passo between 0 and 4),
+  teto_aplicado integer not null default 5 check (teto_aplicado >= 1),
+  teto_direito_adquirido integer null check (teto_direito_adquirido is null or teto_direito_adquirido >= 1),
+  dias_saudaveis integer not null default 0 check (dias_saudaveis >= 0),
+  dias_medidos integer not null default 0 check (dias_medidos >= 0),
+  dias_no_teto integer not null default 0 check (dias_no_teto >= 0),
+  respostas_no_passo integer not null default 0 check (respostas_no_passo >= 0),
+  enviados_no_passo integer not null default 0 check (enviados_no_passo >= 0),
+  taxa_resposta_passo_anterior numeric null check (taxa_resposta_passo_anterior is null or (taxa_resposta_passo_anterior >= 0 and taxa_resposta_passo_anterior <= 1)),
+  entrou_no_passo_em date not null default current_date,
+  trava_subida_ate date null,
+  fixado_manualmente boolean not null default false,
+  ultima_avaliacao_em date null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (organization_id, tenant_id)
+);
+
+create table if not exists public.prospecting_escada_eventos (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null,
+  tenant_id integer not null,
+  tipo text not null check (tipo in ('subida', 'descida', 'clamp', 'fixacao_manual')),
+  de_passo smallint null,
+  para_passo smallint null,
+  de_teto integer null,
+  para_teto integer null,
+  motivo text not null,
+  checagens jsonb not null default '{}'::jsonb,
+  request_id text null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_prospecting_queue_items_escada
+  on public.prospecting_queue_items (organization_id, tenant_id, status, sent_at);
+create index if not exists idx_prospecting_queue_events_escada
+  on public.prospecting_queue_events (organization_id, created_at);
+create index if not exists idx_contacts_escada_stops
+  on public.contacts (organization_id, blocked_at)
+  where blocked_reason = 'stop_keyword';
+create index if not exists idx_conversations_escada_respostas
+  on public.conversations (organization_id, last_inbound_at);
+
+alter table public.prospecting_escada enable row level security;
+alter table public.prospecting_escada_eventos enable row level security;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'prospecting_escada' and policyname = 'tenant_isolation_prospecting_escada_all'
+  ) then
+    create policy tenant_isolation_prospecting_escada_all on public.prospecting_escada
+      using (organization_id in (select fn_user_org_ids()))
+      with check (organization_id in (select fn_user_org_ids()));
+  end if;
+
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'prospecting_escada_eventos' and policyname = 'tenant_isolation_prospecting_escada_eventos_all'
+  ) then
+    create policy tenant_isolation_prospecting_escada_eventos_all on public.prospecting_escada_eventos
+      using (organization_id in (select fn_user_org_ids()))
+      with check (organization_id in (select fn_user_org_ids()));
+  end if;
+end $$;
+
+revoke all on public.prospecting_escada from anon, public;
+revoke all on public.prospecting_escada_eventos from anon, public;
+
+grant select, insert, update on public.prospecting_escada to authenticated, service_role;
+grant select, insert on public.prospecting_escada_eventos to authenticated, service_role;
+
+insert into public.prospecting_escada
+  (organization_id, tenant_id, passo, teto_aplicado, teto_direito_adquirido)
+select distinct on (w.organization_id, w.fila_b2b_tenant_id)
+       w.organization_id, w.fila_b2b_tenant_id,
+       case when w.fila_b2b_tenant_id = 2 then 2 else 0 end,
+       case when w.fila_b2b_tenant_id = 2 then 30
+            when w.fila_b2b_tenant_id in (77, 82) then 10
+            else 5 end,
+       case when w.fila_b2b_tenant_id = 2 then 30
+            when w.fila_b2b_tenant_id in (77, 82) then 10
+            else null end
+  from public.webhook_sources w
+ where w.fila_b2b_tenant_id is not null
+ order by w.organization_id, w.fila_b2b_tenant_id, w.created_at asc
+on conflict (organization_id, tenant_id) do nothing;
+
+update public.prospecting_campaigns c
+   set config = coalesce(c.config, '{}'::jsonb) || jsonb_build_object('daily_limit',
+         case when w.fila_b2b_tenant_id = 2 then 30
+              when w.fila_b2b_tenant_id in (77, 82) then 10
+              else 5 end),
+       updated_at = now()
+  from public.webhook_sources w
+ where w.fila_b2b_campaign_id = c.id
+   and w.fila_b2b_tenant_id is not null
+   and (c.config->>'daily_limit') is distinct from
+       (case when w.fila_b2b_tenant_id = 2 then '30'
+             when w.fila_b2b_tenant_id in (77, 82) then '10'
+             else '5' end);
