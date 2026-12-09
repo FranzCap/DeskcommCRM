@@ -334,15 +334,6 @@ import {
 } from '@/lib/escalacao/briefing-da-passagem';
 import { diffCheckpoint } from '@/lib/leads/checkpoint-diff';
 import { CORRECAO_DO_TURNO_MUDO, PASSOS_DA_CORRECAO, turnoMudoPedeCorrecao } from './turno-mudo';
-// #4590 — o teto de respostas por CONVERSA e os seus defaults (N/W). Fica em
-// `agent/` porque a conta é do atendimento; a cadeia só sabe aplicá-la.
-import {
-  CODIGO_DO_TETO_DE_RESPOSTAS,
-  avisarEquipeDoTetoDeRespostas,
-  lerTetoDoAntiBan,
-  resolverTetoDeRespostasDaOrganizacao,
-  silenciarConversaPeloTeto,
-} from './teto-de-respostas';
 import {
   avisarEquipeDaFalhaPermanenteDeEnvio,
   desfechoDosEnvios,
@@ -5827,23 +5818,9 @@ async function executarTurnoDoAgente(
               });
             })();
           };
-          // #4590 — este turno RESPONDE a alguém que escreveu? É o que decide a
-          // janela (`resposta*`) e é o que arma o teto de respostas por conversa:
-          // follow-up é retomada e não entra nessa conta.
+          // Este turno RESPONDE a alguém que escreveu? É o que decide a
+          // janela (`resposta*`): follow-up é retomada e não entra nessa conta.
           const eResposta = eTurnoDeResposta(liveJob());
-          // #4590 — os números do teto valem por ORGANIZAÇÃO desde esta fatia:
-          // `settings.anti_ban.teto_de_respostas` manda; o env da instalação é o
-          // padrão de quem nunca configurou. Uma leitura por chave primária, só no
-          // caminho de resposta em produção (`preview` não arma e não paga a
-          // consulta). `null` = não é turno de resposta: nada a resolver.
-          const tetoDoTurno =
-            eResposta && !preview
-              ? await resolverTetoDeRespostasDaOrganizacao(pool, {
-                  organizationId: tenantId,
-                  base: deps.knobs.tetoDeRespostas,
-                  log: runLog,
-                })
-              : null;
           // Args reusados EXATAMENTE (mesmo objeto) no re-run do fail-safe abaixo — só
           // hasOpenCase/openedCaseThisTurn mudam depois do auto-abre-caso.
           const beforeSendArgs = {
@@ -5860,20 +5837,6 @@ async function executarTurnoDoAgente(
             // janela de RESPOSTA (0495). `followup_turn` retoma conversa parada e
             // continua na janela de DISPARO.
             resposta: eResposta,
-            // #4590 — TETO DE RESPOSTAS POR CONVERSA (N em W minutos). Arma só onde
-            // o defeito nasceu: resposta automática a mensagem recebida, em produção.
-            // Prévia não arma (o Testar não entrega nada ao cliente; um teto ali
-            // esconderia justamente a resposta que o dono está testando) e follow-up
-            // também não — ali não houve mensagem recebida agora.
-            ...(tetoDoTurno !== null
-              ? {
-                  tetoDeRespostas: {
-                    conversationId: input.conversationId,
-                    porConversa: tetoDoTurno.porConversa,
-                    janelaMinutos: tetoDoTurno.janelaMinutos,
-                  },
-                }
-              : {}),
             // ponytail: channel_sessions.daily_message_limit do CRM ainda não é lido
             // no runtime — null cai nos degraus de warm-up (conservadores). Injetar
             // aqui quando o drain expuser o limite da sessão.
@@ -6283,31 +6246,6 @@ async function executarTurnoDoAgente(
               chain.nextAllowedAt !== undefined
             ) {
               pacingCapVeto = { code: chain.code, nextAllowedAt: chain.nextAllowedAt };
-            }
-            // #4590 — o teto calou a conversa: a equipe é avisada na Central, um
-            // aviso aberto por conversa (dedupe no repositório), e a conversa é
-            // PAUSADA pelo caminho do atendente (`bot_silenced_until`, horizonte
-            // limitado e reversível). Os números são os da ORGANIZAÇÃO que armou o
-            // gate — não o env da instalação, que pode ser outro. Nunca lança.
-            if (chain.code === CODIGO_DO_TETO_DE_RESPOSTAS && !preview) {
-              const tetoQueVale =
-                tetoDoTurno ??
-                lerTetoDoAntiBan(null, deps.knobs.tetoDeRespostas);
-              await avisarEquipeDoTetoDeRespostas(pool, {
-                organizationId: tenantId,
-                conversationId: input.conversationId,
-                porConversa: tetoQueVale.porConversa,
-                janelaMinutos: tetoQueVale.janelaMinutos,
-                log: runLog,
-              });
-              if (tetoQueVale.silenciarMinutos > 0) {
-                await silenciarConversaPeloTeto(pool, {
-                  organizationId: tenantId,
-                  conversationId: input.conversationId,
-                  minutos: tetoQueVale.silenciarMinutos,
-                  log: runLog,
-                });
-              }
             }
             if (VETOS_IRREVOGAVEIS.has(chain.code)) vetoIrrevogavel = true;
             // Erro de ENSINO pt-br (mesmo shape de get_lead_context/breaker): o

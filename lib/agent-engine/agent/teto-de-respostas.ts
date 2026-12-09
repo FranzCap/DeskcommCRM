@@ -1,6 +1,14 @@
 /**
  * TETO DE RESPOSTAS AUTOMÁTICAS POR CONVERSA NUMA JANELA (#4590).
  *
+ * REMOVIDO (v15, decisão do dono 09/dez/2026 — SEM TETO DE RESPOSTA): o gate
+ * `tetoDeRespostasGate` saiu da cadeia `BEFORE_SEND_GATES` e deste arquivo.
+ * O que fica aqui são só os leitores do teto por organização
+ * (`lerTetoDoAntiBan`, `knobsDoTetoDeRespostas` e as chaves do `anti_ban`),
+ * ainda usados pela rota de pacing (`app/api/v1/ai/pacing/teto-de-respostas`),
+ * e o override por org continua gravado no banco. O resto do arquivo é código
+ * morto que compila — não reative o gate sem decisão do dono.
+ *
  * ## O defeito que este arquivo mede
  *
  * Numa instalação self-host, o contato do outro lado era o atendimento
@@ -66,7 +74,6 @@ import { instanteDoBanco } from '@/lib/tempo/agora';
 
 import { insertInboxItem } from '../db/repository';
 import type { Logger } from '../obs/logger';
-import type { Gate, GateContext, GateVerdict } from '../guardrails/before-send';
 
 type Queryable = Pick<pg.Pool, 'query'>;
 
@@ -112,7 +119,7 @@ export interface TetoDeRespostasArmado extends TetoDeRespostasKnobs {
   conversationId: string;
 }
 
-/** O que os gates enxergam — ver `GateContext.tetoDeRespostas`. */
+/** A contagem que o gate lia — gate removido (v15, SEM TETO DE RESPOSTA); o tipo segue usado por `carregarRespostasDaConversa`. */
 export interface RespostasDaConversa extends TetoDeRespostasKnobs {
   /**
    * Quantas respostas a IA já mandou nesta conversa dentro da janela.
@@ -228,52 +235,6 @@ export async function carregarRespostasDaConversa(
   }
   return { porConversa, janelaMinutos, ...contagem };
 }
-
-/**
- * O GATE. Puro/síncrono como os irmãos da cadeia: a contagem chega pronta no
- * contexto (lida sob o lock do número por `carregarRespostasDaConversa`).
- *
- * Três estados, e a diferença entre eles é o que a auditoria lê:
- *  - `ctx.tetoDeRespostas` AUSENTE   → não armado nesta tentativa (no-op, `pass`);
- *  - `naJanela === null`             → armado, leitura falhou (`pass` + `nao_conferido`);
- *  - `naJanela >= porConversa`       → VETO `teto_de_respostas`.
- */
-export const tetoDeRespostasGate: Gate = {
-  name: 'teto_de_respostas',
-  evaluate(ctx: GateContext): GateVerdict {
-    const estado = ctx.tetoDeRespostas;
-    if (estado === undefined) return { pass: true };
-    if (estado.naJanela === null) return { pass: true, skipped: 'nao_conferido' };
-    if (estado.naJanela < estado.porConversa) return { pass: true };
-
-    // O carimbo da mais antiga + a janela é quando a conta volta a caber. Sem ele
-    // (min() nulo só aconteceria com contagem 0, impossível aqui) o veto sai sem
-    // horário, e o chamador decide — melhor que inventar um instante.
-    const nextAllowedAt =
-      estado.maisAntigaEm === null
-        ? undefined
-        : new Date(estado.maisAntigaEm.getTime() + estado.janelaMinutos * MS_POR_MINUTO);
-
-    return {
-      pass: false,
-      code: CODIGO_DO_TETO_DE_RESPOSTAS,
-      // Texto de GENTE e do MODELO: diz o número, a janela e o que fazer. Um veto
-      // que só nega faz o modelo reescrever a mesma frase — e o veredito não muda,
-      // porque o problema é a contagem, não o texto.
-      reason:
-        `esta conversa já recebeu ${estado.naJanela} resposta(s) automática(s) em ` +
-        `${estado.janelaMinutos} min (teto: ${estado.porConversa}). ` +
-        'Não reescreva a mensagem — o limite é de quantidade, não de conteúdo. ' +
-        'Encerre o turno e deixe a conversa para uma pessoa.',
-      detail: {
-        na_janela: estado.naJanela,
-        teto: estado.porConversa,
-        janela_minutos: estado.janelaMinutos,
-      },
-      ...(nextAllowedAt !== undefined ? { nextAllowedAt } : {}),
-    };
-  },
-};
 
 /** Título FIXO: é parte da chave do dedupe (`kind_ref_e_titulo`) — mudar o texto reabre avisos. */
 export const TITULO_DO_AVISO_DO_TETO_DE_RESPOSTAS =
