@@ -12,6 +12,7 @@ import {
   previewGateContext,
   type TurnPreview,
 } from './preview';
+import { carregarBlocoDoLeadResposta } from './contexto-do-lead-resposta';
 import { etiquetarProdutoAposEnvio } from './etiqueta-apos-envio';
 import { textosDoClienteNoHistorico } from './pedido-de-audio';
 import { claimOfJob } from '../queue/claim';
@@ -1655,6 +1656,8 @@ export interface BlocosDoSistemaDoTurno {
   previewKind: TurnPreview['kind'] | null;
   idioma: Idioma;
   blocoDaVoz: string | null;
+  /** O dado do lead (negócio + site + cidade) — vazio quando não há dado. */
+  blocoDoLead?: string | null;
 }
 
 /**
@@ -1692,6 +1695,7 @@ export function blocosDoSistemaDoTurno(input: BlocosDoSistemaDoTurno): string[] 
   blocos.push(input.promptDoAgente);
   if (input.previewKind !== null) blocos.push(blocoDoModoDePrevia(input.previewKind));
   if (input.blocoDaVoz !== null) blocos.push(input.blocoDaVoz);
+  if (input.blocoDoLead) blocos.push(input.blocoDoLead);
   blocos.push(diretivaDeIdioma(input.idioma));
   return blocos;
 }
@@ -3802,7 +3806,7 @@ async function executarTurnoDoAgente(
   // abertura anuncia ao modelo que o cliente mandou `[audio]`.
   await esperarMidiaDoTurno();
 
-  const [playbook, [skills, inboundDoJob], orgMemory, [previous, leadState]] =
+  const [playbook, [skills, inboundDoJob], orgMemory, [previous, leadState], blocoDoLead] =
     await Promise.all([
       (async () => {
         const prospectingContext =
@@ -3839,6 +3843,10 @@ async function executarTurnoDoAgente(
           preview ? (preview.previous ?? null) : await latestCheckpoint(pool, tenantId, leadId),
           preview?.kind === 'sandbox' ? null : await getLeadState(pool, tenantId, leadId),
         ] as const)(),
+      // O dado do lead (negócio + site + cidade) para o turno de RESPOSTA: o
+      // modelo recebia só contato + histórico e omitia ou inventava o resto.
+      // Acréscimo puro — falha de leitura vira string vazia e o turno segue.
+      carregarBlocoDoLeadResposta(pool, tenantId, leadId, input.conversationId, runLog),
     ]);
   // A mensagem canônica do job: o TEXTO que este turno responde e, num grupo,
   // QUEM a escreveu (#2729). As duas saem da mesma linha, numa leitura só.
@@ -3927,6 +3935,7 @@ async function executarTurnoDoAgente(
     previewKind: preview?.kind ?? null,
     idioma: idiomaDaOrg,
     blocoDaVoz,
+    blocoDoLead,
   });
   // #4260, item 1: a passada de idioma vem DEPOIS da montagem — uma passada só,
   // por dicionário (chave = o texto em português), nunca um `idioma` por `push`.

@@ -150,6 +150,17 @@ export interface LeadContext {
      * sempre preenche; quem constrói contexto à mão num teste não precisa.
      */
     is_personal?: boolean;
+    /**
+     * Cidade e estado do contato (`contacts.city`/`state`) — o turno de resposta
+     * citava a cidade do lead sem tê-la: o dado existe no contato, mas o
+     * `select` não o trazia.
+     *
+     * OPCIONAIS no tipo pelo mesmo motivo de `is_personal`: exigir obrigaria a
+     * editar fixtures em `tests/invariants/**`. A produção sempre preenche; quem
+     * constrói contexto à mão num teste não precisa.
+     */
+    city?: string | null;
+    state?: string | null;
   };
   conversation_id: string | null;
   previous_service?: { label: string; outcomes: string[] };
@@ -201,6 +212,8 @@ interface ContactRow {
   source: string | null;
   consent: Record<string, unknown> | null;
   is_anonymized: boolean;
+  city: string | null;
+  state: string | null;
 }
 
 interface DecisionRow {
@@ -403,7 +416,7 @@ export async function getLeadContext(
   knobs: LeadContextKnobs,
 ): Promise<LeadContextResult> {
   const { rows: contactRows } = await db.query<ContactRow>(
-    `select name, display_name, email, phone_number, tags, is_blocked, is_personal, source, consent, is_anonymized
+    `select name, display_name, email, phone_number, tags, is_blocked, is_personal, source, consent, is_anonymized, city, state
      from contacts where organization_id = $1 and id = $2`,
     [input.tenantId, input.leadId],
   );
@@ -569,6 +582,8 @@ export async function getLeadContext(
         tags: contact.tags ?? [],
         is_blocked: contact.is_blocked,
         is_personal: contact.is_personal,
+        city: contact.city ?? null,
+        state: contact.state ?? null,
       },
       conversation_id: conversationId,
       last_human_decision: lastHumanDecision,

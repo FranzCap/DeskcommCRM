@@ -16,6 +16,8 @@ interface MundoOpts {
   propostas?: Array<Record<string, unknown>>;
   /** Linhas que a query do histórico devolve (#2729). */
   historico?: Array<Record<string, unknown>>;
+  /** Cidade/estado do contato. `undefined` = contato sem cidade registrada. */
+  cidade?: { city: string | null; state: string | null };
 }
 
 function montarDb(opts: MundoOpts = {}) {
@@ -29,6 +31,7 @@ function montarDb(opts: MundoOpts = {}) {
           rows: [{
             name: "Cliente", display_name: null, email: null, phone_number: "5511",
             tags: [], is_blocked: false, source: "whatsapp", consent: null, is_anonymized: false,
+            city: opts.cidade?.city ?? null, state: opts.cidade?.state ?? null,
           }],
         };
       }
@@ -159,5 +162,29 @@ describe("getLeadContext — remetente do grupo (#2729)", () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.context.messages[0]).not.toHaveProperty("sender");
+  });
+});
+
+// ─── cidade do contato no turno de resposta ───────────────────────────────────
+//
+// O turno citava a cidade do lead sem tê-la: `contacts.city` existe, mas o
+// `select` não a trazia. A régua é o MAPEAMENTO (coluna → `contact.city`).
+describe("getLeadContext — cidade do contato", () => {
+  it("contato com cidade → context.contact.city e state preenchidos", async () => {
+    const { db } = montarDb({ propostas: [], cidade: { city: "Curitiba", state: "PR" } });
+    const r = await getLeadContext(db as never, {} as never, INPUT, KNOBS);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.context.contact.city).toBe("Curitiba");
+    expect(r.context.contact.state).toBe("PR");
+  });
+
+  it("contato sem cidade → city e state null, sem quebrar", async () => {
+    const { db } = montarDb({ propostas: [] });
+    const r = await getLeadContext(db as never, {} as never, INPUT, KNOBS);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.context.contact.city).toBeNull();
+    expect(r.context.contact.state).toBeNull();
   });
 });
