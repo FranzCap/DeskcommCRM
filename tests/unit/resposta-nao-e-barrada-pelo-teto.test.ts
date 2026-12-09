@@ -49,11 +49,16 @@ describe('resposta não é barrada pelo teto do dia', () => {
     expect(d.allow).toBe(true);
   });
 
-  it('resposta continua respeitando o espaçamento entre mensagens', () => {
+  it('resposta NÃO espera o espaçamento entre mensagens', () => {
+    // Antes, a resposta esperava o throttle (12–14 min no número 92): o
+    // visibility timeout de 10 min ceifava o turno e a resposta era
+    // descartada sem enviar — medido em produção em 09/dez/2026. Por ordem
+    // do dono (09/dez 14:24), a resposta sai instantânea; o envio novo
+    // (disparo, prospecção, follow-up, campanha) continua esperando o gap.
     const d = decidePacing(
       input({ sentToday: 20, resposta: true, lastSentAt: new Date(COMERCIAL.getTime() - 200) }),
     );
-    expect(d).toEqual({ allow: true, waitMs: PACING_DEFAULTS.throttleMs - 200 });
+    expect(d).toEqual({ allow: true, waitMs: 0 });
   });
 
   it('prospecção prevalece: abordagem fria nunca abre o teto, mesmo declarando resposta', () => {

@@ -173,16 +173,25 @@ export function decidePacing(input: PacingInput): PacingDecision {
   // SEMPRE — desarmar as duas juntas acordaria cliente às 3h (invariante 3).
   if (!banRisk) return { allow: true, waitMs: 0 };
 
-  // RESPOSTA não passa pelo teto do dia. O teto (warm-up e limite do CRM) mede
-  // quantas pessoas o número ABORDA — 1ª mensagem e follow-up —, e é isso que
-  // leva a banimento. Quem escreveu está esperando: segurar a resposta até
-  // amanhã porque a prospecção do dia acabou perde o lead e não protege o
-  // número. Por isso a resposta também não entra na conta (`recordSend` grava
-  // `resposta`, `loadPacingState` só conta disparo). O espaçamento continua.
+  // RESPOSTA não passa pelo teto do dia NEM espera o espaçamento. O teto
+  // (warm-up e limite do CRM) mede quantas pessoas o número ABORDA — 1ª
+  // mensagem e follow-up —, e é isso que leva a banimento. Quem escreveu está
+  // esperando: segurar a resposta até amanhã porque a prospecção do dia acabou
+  // perde o lead e não protege o número. E o espaçamento também não protege:
+  // o número 92 dormia até 14 min 20 s antes de responder, o visibility
+  // timeout de 10 min ceifava o turno e a resposta era descartada
+  // (`service_boundary_stale`) — medido em produção em 09/dez/2026
+  // (INVESTIGACAO-2). Por ordem do dono (09/dez 14:24), resposta em conversa
+  // que já existe é instantânea, sem limite; o envio novo (disparo,
+  // prospecção, follow-up, campanha) continua esperando o gap cheio.
+  // Por isso a resposta também não entra na conta (`recordSend` grava
+  // `resposta`, `loadPacingState` só conta disparo) — mas o `recordSend`
+  // continua avançando o `lastSentAt`, então o próximo envio novo depois de
+  // uma resposta espera o gap cheio desde ela.
   //
   // `prospeccao` prevalece: abordagem fria nunca é resposta (ver o contrato do
   // campo), então um chamador que declare as duas coisas não abre o teto.
-  if (!prospeccao && resposta) return { allow: true, waitMs: throttleWaitMs(now, state, knobs, rng) };
+  if (!prospeccao && resposta) return { allow: true, waitMs: 0 };
 
   // OPÇÃO POR CANAL — `tetoSoAbordagem` (issue #3851): o teto conta só a
   // ABORDAGEM. Quem já foi abordado e recebe um follow-up não gasta nem espera

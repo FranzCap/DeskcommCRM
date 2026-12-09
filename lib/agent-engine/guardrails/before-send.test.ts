@@ -206,6 +206,24 @@ describe('conserto do before_send — o throttle dorme fora da transação', () 
     );
   });
 
+  it('resposta: sai na hora, sem dormir o throttle — mesmo com envio há 1 min', async () => {
+    // Ordem do dono (09/dez/2026 14:24): resposta em conversa que já existe
+    // é instantânea, sem limite. Último envio há 1 min: o disparo dormiria
+    // 720000 + 140001 (jitter máximo) − 60000 = 800001 ms; a resposta não
+    // dorme nada — nem o pré-sono fora da transação nem o resíduo dentro
+    // dela (o gate calcula `waitMs: 0`, então não há `throttle_residual`).
+    const mundo = montarMundo({
+      ultimosEnvios: [new Date(AGORA.getTime() - 1 * UM_MINUTO)],
+    });
+
+    const r = await runBeforeSend(argsDoTurno(mundo, { resposta: true }));
+
+    expect(r.status).toBe('sent');
+    const sonos = mundo.eventos.filter((e) => e.startsWith('sono:'));
+    expect(sonos, 'a resposta dormiu o throttle').toEqual([]);
+    expect(mundo.eventos, 'a resposta não chegou ao envio').toContain('connect');
+  });
+
   it('lock disputado: adiado rápido, sem chamar o envio, com trace marcador', async () => {
     const mundo = montarMundo({ lockAdquirido: false });
     const enviou = vi.fn(async () => ({ kind: 'sent' as const, idempotencyKey: 'k', messageId: 'm' }));
