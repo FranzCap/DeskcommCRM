@@ -3806,7 +3806,7 @@ async function executarTurnoDoAgente(
   // abertura anuncia ao modelo que o cliente mandou `[audio]`.
   await esperarMidiaDoTurno();
 
-  const [playbook, [skills, inboundDoJob], orgMemory, [previous, leadState], blocoDoLead] =
+  const [playbook, [skills, inboundDoJob], orgMemory, [previous, leadState]] =
     await Promise.all([
       (async () => {
         const prospectingContext =
@@ -3843,11 +3843,16 @@ async function executarTurnoDoAgente(
           preview ? (preview.previous ?? null) : await latestCheckpoint(pool, tenantId, leadId),
           preview?.kind === 'sandbox' ? null : await getLeadState(pool, tenantId, leadId),
         ] as const)(),
-      // O dado do lead (negócio + site + cidade) para o turno de RESPOSTA: o
-      // modelo recebia só contato + histórico e omitia ou inventava o resto.
-      // Acréscimo puro — falha de leitura vira string vazia e o turno segue.
-      carregarBlocoDoLeadResposta(pool, tenantId, leadId, input.conversationId, runLog),
     ]);
+  // O dado do lead (negócio + site + cidade) para o turno de RESPOSTA: o
+  // modelo recebia só contato + histórico e omitia ou inventava o resto.
+  // Acréscimo puro — falha de leitura vira string vazia e o turno segue.
+  //
+  // FORA do Promise.all da abertura de propósito: as três leituras do
+  // carregador correm juntas (3 em voo) e os quatro trilhos já ocupam o
+  // teto de 4 consultas em voo por turno — somar os dois dava 7. Aqui,
+  // depois da abertura e antes do contexto, o pico é só o dele (3).
+  const blocoDoLead = await carregarBlocoDoLeadResposta(pool, tenantId, leadId, input.conversationId, runLog);
   // A mensagem canônica do job: o TEXTO que este turno responde e, num grupo,
   // QUEM a escreveu (#2729). As duas saem da mesma linha, numa leitura só.
   const currentInboundText = inboundDoJob === null ? null : inboundDoJob.body;
