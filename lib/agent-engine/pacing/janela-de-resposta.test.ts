@@ -133,10 +133,14 @@ describe('janela de resposta separada da janela de disparo (0495)', () => {
     }
   });
 
-  it('RESPOSTA não é barrada pelo teto do dia; o espaçamento continua (9061)', () => {
+  it('RESPOSTA não é barrada pelo teto do dia nem espera o espaçamento', () => {
     // O teto mede quantas pessoas o número ABORDA. Segurar a resposta a quem
     // escreveu até amanhã perde o lead e não protege o número — medido em
-    // produção. O throttle (espaçamento entre mensagens) não abre junto.
+    // produção. O espaçamento também não vale para a resposta: o número 92
+    // dormia até 14 min 20 s antes de responder, o visibility timeout de
+    // 10 min ceifava o turno e a resposta era descartada — medido em
+    // produção em 09/dez/2026. Por ordem do dono (09/dez 14:24), a resposta
+    // sai instantânea (`waitMs: 0`); o envio novo continua esperando o gap.
     const k = knobs({ respostaStartHour: 0, respostaEndHour: 24 });
     const d = decidePacing({
       now: AS_3H,
@@ -146,7 +150,7 @@ describe('janela de resposta separada da janela de disparo (0495)', () => {
       resposta: true,
       rng: () => 0,
     });
-    expect(d).toEqual({ allow: true, waitMs: k.throttleMs - 100 });
+    expect(d).toEqual({ allow: true, waitMs: 0 });
   });
 
   it('domingo desligado cala a resposta também (knob único, sem par)', () => {
