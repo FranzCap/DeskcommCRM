@@ -124,16 +124,6 @@ export const CONFERENCIAS_DE_SAIDA: readonly ConferenciaDeSaida[] = [
      camada: null,
   },
   {
-    nome: "teto_de_respostas",
-    rotulo: "Parar a conversa que virou pingue-pongue",
-    oQueProtege:
-      "Se a mesma conversa já recebeu muitas respostas automáticas numa janela (padrão: 20 em 1 h), a próxima é barrada, a conversa é pausada e a equipe é avisada na Central. É o que impede dois robôs de conversarem sozinhos — caso real de 216 respostas em uma hora para o mesmo contato.",
-    escolha: null,
-    porQueNaoSeDesliga:
-      "Não é escolha de estilo: conversa entre robôs queima cota do modelo e é risco de bloqueio do seu número. O número de respostas, a janela e o tempo de pausa da conversa valem para a empresa inteira e se ajustam pela API do anti-ban (ainda sem tela) — não no desligamento.",
-     camada: null,
-  },
-  {
     nome: "spinning",
     rotulo: "Variar o texto das mensagens iguais",
     oQueProtege:
@@ -321,7 +311,6 @@ export const NUNCA_FAZ: Readonly<Record<string, string>> = {
   lgpd: "Escrever para contato apagado ou sem base legal",
   pacing: "Disparar mensagens sem espaçar o envio",
   messaging_window: "Furar a janela de 24 horas do WhatsApp",
-  teto_de_respostas: "Responder sem parar a conversa que virou pingue-pongue",
   spinning: "Repetir o texto idêntico para todo mundo",
   promise: "Prometer preço ou prazo por conta própria",
   concessao_sem_lastro: "Confirmar condição que só o cliente citou",
