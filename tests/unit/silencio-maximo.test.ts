@@ -11,7 +11,8 @@
  * - o contrato aceita `max_silence_minutes` (5 a 43200 — 30 dias, decisão do
  *   dono 10/dez/2026; antes era 5 a 10080);
  * - o teto PADRÃO de todo gatilho de silêncio novo é 43200 min (30 dias);
- * - a varredura passa o limite de baixo (`desdeIso`) só quando há teto MAIOR que o mínimo;
+ * - a varredura passa o limite de baixo (`desdeIso`) quando o teto efetivo
+ *   (explícito ou o padrão de 30 dias da PR 2) é MAIOR que o mínimo;
  * - a consulta de PRODUÇÃO descarta quem falou antes do limite, e mantém quem está na faixa.
  *
  * O que NÃO prova: o efeito no PostgREST (o espelho em SQL puro está no invariante
@@ -74,10 +75,12 @@ describe("varredura de silêncio com teto", () => {
     );
   });
 
-  it("controle: sem teto, a leitura é a de sempre", async () => {
+  it("sem teto explícito, vale o padrão de 30 dias (PR 2: o default da varredura)", async () => {
     const { db, loadSilentContactIds } = sweepDb();
     await runSilenceSweep({ db, gateDb, clock: () => AGORA });
-    expect(loadSilentContactIds.mock.calls[0]?.[3]).toBeUndefined();
+    expect(loadSilentContactIds.mock.calls[0]?.[3]).toBe(
+      new Date(AGORA.getTime() - 30 * 24 * 60 * MIN).toISOString(),
+    );
   });
 });
 
