@@ -170,6 +170,8 @@ export async function avisarLeadDaEscalacao(
       leadId: ids.leadId,
       jobId: ids.jobId,
       channelSessionId: ids.channelSessionId,
+      // #82 — a conversa junto, para o aviso-resposta travar SÓ ela.
+      conversationId: ids.conversationId,
       body,
       optedOutThisTurn: opts.optedOutThisTurn,
       // O TIPO do envio decide qual janela o gate avalia (#2112): `resposta_*`

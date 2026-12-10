@@ -153,8 +153,10 @@ export async function prepararFotosDoProduto(
  * Manda o texto com as fotos. O texto vira a LEGENDA da primeira foto — uma
  * mensagem só, que é como uma pessoa apresenta um produto no WhatsApp. Texto
  * acima do teto de legenda sai primeiro, como texto, e as fotos depois sem
- * legenda. Entre uma e outra, o mesmo jitter anti-ban das bolhas; para no
- * primeiro desfecho que não seja de sucesso, como `sendInBubbles`.
+ * legenda. Entre uma e outra, o mesmo intervalo humano das bolhas
+ * (`pausaEntreBolhas`, 1,2–3 s — fotos de uma resposta são um envio só, como
+ * as bolhas; #82); para no primeiro desfecho que não seja de sucesso, como
+ * `sendInBubbles`.
  *
  * `restantes` é quantas mensagens físicas o turno ainda pode mandar
  * (`max_sends_per_turn`), consultado ANTES de cada foto. Consultar uma vez só,

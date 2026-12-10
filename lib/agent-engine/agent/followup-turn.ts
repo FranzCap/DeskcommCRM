@@ -43,6 +43,7 @@ import {
 import { WahaChannelAdapter } from '../edge/channel/waha-adapter';
 import { applySendOutcome } from '../edge/crm/send-message';
 import { runBeforeSend } from '../guardrails/before-send';
+import { conversaTemHistoricoNoBanco } from './conversa-com-historico';
 import { definicaoNaConexao } from '@/lib/channels/linha-do-espelho';
 import { aJanelaRegulatoriaSeAplica, estadoDaJanela } from '@/lib/channels/janela';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
@@ -1809,6 +1810,21 @@ async function sendFixedOutbound(
     }
   }
 
+  // #82 — o lead já escreveu alguma vez nesta conversa? É o divisor entre
+  // "primeiro contato" (freio anti-ban intacto) e "conversa com histórico"
+  // (resposta imediata, sem throttle nem lock do número). Falha da leitura =
+  // sem histórico (fail-closed: o freio fica, como antes).
+  const leadJaRespondeu = await conversaTemHistoricoNoBanco(pool, {
+    tenantId,
+    leadId,
+    channelSessionId,
+  }).catch((err) => {
+    runLog.warn('não consegui medir o histórico da conversa — follow-up segue como disparo', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  });
+
   const chain = await runBeforeSend({
     pool,
     log: runLog,
@@ -1816,6 +1832,11 @@ async function sendFixedOutbound(
     leadId,
     jobId: job.id,
     channelSessionId,
+    // #82 — PRIMEIRO CONTATO vs CONVERSA COM HISTÓRICO: o lead que já escreveu
+    // recebe o follow-up como RESPOSTA — sem throttle, sem lock do número. Sem
+    // histórico, o freio fica (disparo). A conversa junto trava SÓ ela.
+    resposta: leadJaRespondeu,
+    conversationId,
     body: corpo,
     optedOutThisTurn,
     crmDailyLimit: null,

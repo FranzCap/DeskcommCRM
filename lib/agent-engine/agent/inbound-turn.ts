@@ -312,7 +312,8 @@ import { isStatusSendable } from '../../channels/meta/template-binding';
 import { capabilitiesOf } from '@/lib/channels/capabilities';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { esperarComoHumano, manterDigitando } from './atraso-humano';
-import { instrucaoDeBolhas, OK_KINDS, sendInBubbles, splitForSend } from './split-message';
+import { instrucaoDeBolhas, OK_KINDS, pausaEntreBolhas, sendInBubbles, splitForSend } from './split-message';
+import { conversaTemHistorico } from './conversa-com-historico';
 import { semConteudoVisivel } from './conteudo-visivel';
 import { formatarParaWhatsApp } from './formato-whatsapp';
 import type { DisclosureMode } from '../guardrails/disclosure/template';
@@ -4805,9 +4806,12 @@ async function executarTurnoDoAgente(
   // "rápido demais" viraria o defeito simétrico, mais caro que o original.
   let jaEsperouComoHumano = false;
   // Knobs de atraso humano por conexão (0499) — lidos UMA vez por turno para a
-  // pausa antes da 1ª bolha (`esperarComoHumano`) e para o jitter entre bolhas
-  // (`throttle_ms + jitter_max_ms`). Sem linha em channel_knobs caem nos defaults
-  // de defaults.ts — que espelham os valores históricos (regressão zero).
+  // pausa antes da 1ª bolha (`esperarComoHumano`). A pausa ENTRE bolhas NÃO vem
+  // mais daqui (#82): bolhas de uma resposta são um envio só, e o jitter
+  // anti-ban (`throttle_ms + jitter_max_ms`) entre elas segurava o lock do
+  // número por minutos — agora é `pausaEntreBolhas` (1,2–3 s, split-message.ts).
+  // Sem linha em channel_knobs caem nos defaults de defaults.ts — que espelham
+  // os valores históricos (regressão zero).
   const pacingDoTurno = !preview
     ? await loadChannelKnobs(pool, tenantId, input.channelSessionId, runLog)
     : null;
@@ -5262,7 +5266,10 @@ async function executarTurnoDoAgente(
           isTemplate: true,
           optedOutThisTurn,
           // Resposta do turno, mesmo sendo template: lê a janela de resposta (0495).
-          resposta: eTurnoDeResposta(liveJob()),
+          // #82 — o divisor é HISTÓRICO, não só o tipo do job: no turno de
+          // retomada, o lead que já escreveu também recebe como resposta.
+          resposta: eTurnoDeResposta(liveJob()) || conversaTemHistorico(effectiveContext.messages),
+          conversationId: input.conversationId,
           crmDailyLimit: null,
           now: clock(),
           sleep: deps.sleep,
@@ -5830,7 +5837,11 @@ async function executarTurnoDoAgente(
           // #4590 — este turno RESPONDE a alguém que escreveu? É o que decide a
           // janela (`resposta*`) e é o que arma o teto de respostas por conversa:
           // follow-up é retomada e não entra nessa conta.
-          const eResposta = eTurnoDeResposta(liveJob());
+          // #82 (10/dez/2026) — o divisor é HISTÓRICO, não só o tipo do job: no
+          // turno de retomada, o lead que já escreveu (tem inbound na conversa)
+          // também recebe como RESPOSTA — sem throttle, sem lock do número.
+          // Sem histórico, o follow-up segue como disparo, com o freio intacto.
+          const eResposta = eTurnoDeResposta(liveJob()) || conversaTemHistorico(effectiveContext.messages);
           // #4590 — os números do teto valem por ORGANIZAÇÃO desde esta fatia:
           // `settings.anti_ban.teto_de_respostas` manda; o env da instalação é o
           // padrão de quem nunca configurou. Uma leitura por chave primária, só no
@@ -5854,11 +5865,15 @@ async function executarTurnoDoAgente(
             leadId,
             jobId: liveJob().id,
             channelSessionId: input.channelSessionId,
+            // #82 — a conversa junto, para a resposta travar SÓ ela (lock de
+            // escopo da conversa, nunca do número — ver before-send.ts).
+            conversationId: input.conversationId,
             body,
             optedOutThisTurn,
             // `inbound_turn`/`case_reply_turn` respondem a quem escreveu e leem a
             // janela de RESPOSTA (0495). `followup_turn` retoma conversa parada e
-            // continua na janela de DISPARO.
+            // continua na janela de DISPARO — salvo quando o lead já escreveu
+            // (#82): aí a retomada é RESPOSTA, com histórico, e lê `resposta*`.
             resposta: eResposta,
             // #4590 — TETO DE RESPOSTAS POR CONVERSA (N em W minutos). Arma só onde
             // o defeito nasceu: resposta automática a mensagem recebida, em produção.
@@ -6005,12 +6020,15 @@ async function executarTurnoDoAgente(
               const sleep =
                 deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
               const jitter = () =>
-                // Piso no throttle anti-ban do número (1.2s default) — bolhas são
-                // mensagens físicas. Lê os knobs da CONEXÃO (throttle_ms + jitter_max_ms,
-                // 0499) e não o literal: desde a 0010 os dois já são configuração por
-                // número, e o call site estava cravando `1200 + rand*800` ignorando-a.
-                (pacingDoTurno?.knobs.throttleMs ?? 1200) +
-                Math.floor(Math.random() * (pacingDoTurno?.knobs.jitterMaxMs ?? 800));
+                // Bolhas de UMA resposta são UM envio só (#82, 10/dez/2026): a
+                // pausa entre elas é humana (1,2–3 s, `pausaEntreBolhas`), nunca
+                // o throttle anti-ban do número (`throttle_ms + jitter_max_ms`,
+                // 3–7 min por bolha). O throttle continua valendo ENTRE envios
+                // distintos (abordagem, follow-up, campanhas) — é para isso que
+                // ele existe, e ele vive no pacing, não aqui. Medido na Unit:
+                // bolhas com +193 s e +196 s seguraram o lock do número por
+                // 7 min e travaram outro lead (`lock_ocupado` em cascata).
+                pausaEntreBolhas(agentConfig?.replyMinIntervalMs ?? null);
               // A FRONTEIRA do envio (#4370, migration 9407): o `seq` da 1ª bolha
               // que este `send_message` vai emitir. `seq` ainda não avançou (quem
               // avança é o `enviar` abaixo, uma vez por mensagem física), então
@@ -6081,8 +6099,8 @@ async function executarTurnoDoAgente(
                           jitter,
                           // A pausa humana do turno NÃO mora mais aqui: ela subiu para
                           // `esperaForaDoLock` (paga antes de o guardrail tomar o lock do
-                          // número) — issue #654. Neste ponto fica só o jitter anti-ban
-                          // entre bolhas.
+                          // número) — issue #654. Neste ponto fica só a pausa humana
+                          // entre bolhas (#82, 1,2–3 s) — nunca o throttle anti-ban.
                           send: (bubble) => enviar(bubble),
                         }),
                     },
@@ -7656,7 +7674,9 @@ async function executarTurnoDoAgente(
               channelSessionId: input.channelSessionId,
               body: texto,
               optedOutThisTurn,
-              resposta: eTurnoDeResposta(liveJob()),
+              // #82 — o divisor é HISTÓRICO (ver o `send_message` do turno).
+              resposta: eTurnoDeResposta(liveJob()) || conversaTemHistorico(effectiveContext.messages),
+              conversationId: input.conversationId,
               crmDailyLimit: null,
               now: clock(),
               ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
@@ -8342,7 +8362,9 @@ async function executarTurnoDoAgente(
               optedOutThisTurn,
               // Sai no MESMO turno da resposta: sem isto, às 3h com a janela de
               // resposta aberta, o agente responde e a pergunta do roteiro é vetada.
-              resposta: eTurnoDeResposta(liveJob()),
+              // #82 — o divisor é HISTÓRICO (ver o `send_message` do turno).
+              resposta: eTurnoDeResposta(liveJob()) || conversaTemHistorico(effectiveContext.messages),
+              conversationId: input.conversationId,
               crmDailyLimit: null,
               // A pergunta repete por design (foi feita e não respondida); o
               // anti-blast vetaria justamente o que esta trava garante. Mesmo

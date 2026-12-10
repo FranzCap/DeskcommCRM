@@ -43,9 +43,10 @@
  * ─── Onde ele NÃO entra ─────────────────────────────────────────────────────
  *
  * Este atraso é do TURNO, antes da PRIMEIRA bolha. O intervalo ENTRE bolhas
- * continua sendo o jitter anti-ban (1.2s + ≤800ms) que já existia — são coisas
- * diferentes com donos diferentes, e somá-las numa só apagaria o throttle que
- * protege o número de banimento.
+ * continua sendo a pausa humana (`pausaEntreBolhas`, 1,2–3 s, split-message.ts)
+ * — são coisas diferentes com donos diferentes, e somá-las numa só apagaria o
+ * ritmo que protege a conversa de ler como rajada. O throttle anti-ban do
+ * número NÃO mora entre bolhas (#82): ele vale entre envios distintos, no pacing.
  */
 import type { Logger } from '../obs/logger';
 
