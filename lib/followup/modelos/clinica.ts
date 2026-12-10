@@ -31,6 +31,7 @@
  */
 import type { ModeloDeFollowup } from "./tipos";
 import { montarEscada } from "./escada";
+import { DEFAULT_MAX_SILENCIO_MINUTOS } from "../teto-de-silencio";
 
 const MIN_MS = 60_000;
 const DIA_MS = 86_400_000;
@@ -53,7 +54,10 @@ export const MODELOS_DE_CLINICA: readonly ModeloDeFollowup[] = [
     handoffPolicy: "pause",
     gatilho: () => ({
       kind: "silence",
-      params: { threshold_minutes: 24 * 60 },
+      // O teto é PADRÃO (decisão do dono 10/dez/2026): o modelo instala um
+      // fluxo NOVO, e fluxo novo de silêncio já nasce com 30 dias — sem ele,
+      // a primeira varredura alcançaria quem sumiu há meses.
+      params: { threshold_minutes: 24 * 60, max_silence_minutes: DEFAULT_MAX_SILENCIO_MINUTOS },
       cancel_on_reply: true,
     }),
     grafo: montarEscada({

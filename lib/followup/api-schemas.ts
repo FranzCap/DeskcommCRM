@@ -97,6 +97,7 @@ export const triggerConfigSchema = z.discriminatedUnion("kind", [
       // RECENTE (entre `threshold_minutes` e este valor). Sem ele, a varredura
       // pega todo contato calado há mais que o mínimo — horas ou dias — e um
       // fluxo de "10 minutos depois" disparava de uma vez para todos ao ser ligado.
+      // Máximo 30 dias (`teto-de-silencio.ts`): decisão do dono 10/dez/2026.
       max_silence_minutes: z.number().int().min(5).max(MAX_SILENCIO_MINUTOS).optional(),
       // De onde a pausa conta (`pausa-de-reentrada.ts`). Ausente = `ultima_mensagem`.
       reentry_pause_basis: z.enum(BASES_DA_PAUSA).optional(),

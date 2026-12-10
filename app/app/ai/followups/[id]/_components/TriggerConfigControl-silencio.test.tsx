@@ -18,7 +18,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getMock = vi.fn();
 const patchMock = vi.fn();
@@ -32,6 +32,16 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: v
 vi.mock("@/hooks/i18n/useT", () => ({ useT: () => (s: string) => s }));
 
 import { TriggerConfigControl } from "./TriggerConfigControl";
+
+beforeAll(() => {
+  Element.prototype.hasPointerCapture ??= () => false;
+  Element.prototype.setPointerCapture ??= () => {};
+  Element.prototype.releasePointerCapture ??= () => {};
+  Element.prototype.scrollIntoView ??= () => {};
+});
+
+/** `delay: null` — sem isso o Radix Select estoura o teto do vitest sob carga. */
+const usuario = () => userEvent.setup({ delay: null });
 
 /** Sem retry e sem cache entre casos: cada caso monta a tela do zero. */
 function cliente() {
@@ -239,5 +249,57 @@ describe("gatilho de silêncio · o que a tela GRAVA", () => {
 
     expect(screen.getByTestId("trigger-config-save")).toBeDisabled();
     expect(patchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("gatilho de silêncio · o teto PADRÃO de 30 dias (decisão do dono 10/dez/2026)", () => {
+  /** Troca o tipo de gatilho no seletor, como quem cria o gatilho de silêncio. */
+  async function escolherSilencio(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Silêncio" }));
+  }
+
+  it("escolher Silêncio num fluxo novo já preenche o teto com 43200 (30 dias)", async () => {
+    const user = usuario();
+    montar({ kind: "manual" });
+    await abrirPainel(user);
+
+    await escolherSilencio(user);
+
+    expect(screen.getByTestId("trigger-max-silence")).toHaveValue(43200);
+  });
+
+  it("salvar grava max_silence_minutes: 43200 no gatilho", async () => {
+    const user = usuario();
+    montar({ kind: "manual" });
+    await abrirPainel(user);
+
+    await escolherSilencio(user);
+    await user.click(screen.getByTestId("trigger-config-save"));
+
+    await waitFor(() => expect(patchMock).toHaveBeenCalled());
+    expect(params().max_silence_minutes).toBe(43200);
+  });
+
+  it("fluxo de silêncio existente sem teto NÃO ganha teto só por reabrir o painel", async () => {
+    const user = userEvent.setup();
+    montar();
+    await abrirPainel(user);
+
+    expect(screen.getByTestId("trigger-max-silence")).toHaveValue(0);
+    expect(screen.getByTestId("trigger-config-save")).toBeDisabled();
+    expect(patchMock).not.toHaveBeenCalled();
+  });
+
+  it("fluxo com teto próprio mantém o teto dele ao trocar o tipo e voltar", async () => {
+    const user = usuario();
+    montar({ kind: "silence", params: { threshold_minutes: 180, max_silence_minutes: 60 } });
+    await abrirPainel(user);
+
+    await user.click(screen.getByRole("combobox"));
+    await user.click(await screen.findByRole("option", { name: "Manual" }));
+    await escolherSilencio(user);
+
+    expect(screen.getByTestId("trigger-max-silence")).toHaveValue(60);
   });
 });
