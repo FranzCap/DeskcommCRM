@@ -32,6 +32,7 @@ import {
   type UnidadeDeLimiar,
 } from "@/lib/followup/gap-de-retorno";
 import { MAX_PAUSA_DE_REENTRADA_MINUTES } from "@/lib/followup/pausa-de-reentrada";
+import { MAX_SILENCIO_MINUTOS } from "@/lib/followup/teto-de-silencio";
 import { normalizarTag } from "@/lib/contacts/tag-normalizada";
 
 /**
@@ -108,8 +109,6 @@ interface TriggerFormState {
 const DEFAULT_THRESHOLD_MINUTES = 60;
 const MIN_THRESHOLD_MINUTES = 5;
 const MAX_PAUSA_HORAS = MAX_PAUSA_DE_REENTRADA_MINUTES / 60;
-/** O mesmo teto do mínimo no contrato (7 dias). */
-const MAX_SILENCIO_MINUTOS = 10_080;
 
 /**
  * O "não mover" do seletor de etapa do #3974.
@@ -720,11 +719,11 @@ export function TriggerConfigControl({ flowId, triggerConfig }: Props) {
                   data-testid="trigger-max-silence"
                 />
                 {tetoInvalid && (
-                  <p className="text-xs text-error-fg">{t("Precisa ser maior que o mínimo e no máximo 10080 (7 dias).")}</p>
+                  <p className="text-xs text-error-fg">{t("Precisa ser maior que o mínimo e no máximo 43200 (30 dias).")}</p>
                 )}
                 <p className="text-xs text-muted-foreground">
                   {t(
-                    "Com um máximo, o fluxo só começa enquanto o silêncio for recente — por exemplo, entre 10 e 60 minutos depois da última mensagem do cliente. Quem está calado há mais tempo fica de fora. 0 = sem máximo.",
+                    "Com um máximo, o fluxo só começa enquanto o silêncio for recente — por exemplo, entre 10 e 60 minutos depois da última mensagem do cliente. Quem está calado há mais tempo fica de fora. 0 = sem máximo explícito (vale o padrão de 30 dias).",
                   )}
                 </p>
               </div>
