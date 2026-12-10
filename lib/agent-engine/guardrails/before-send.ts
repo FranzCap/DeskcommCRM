@@ -33,11 +33,19 @@ import { assertMeetingDeliveryPg, type MeetingDeliveryContext } from '@/lib/agen
  * pelo logger de obs/ E linha durável em `before_send_traces` (exportável por run — o
  * comando `pnpm audit:run`, acceptance 3).
  *
- * SERIALIZAÇÃO por número (INBOX-008): o read-then-act (ler estado de pacing/copies
- * → decidir → enviar → registrar) roda sob `pg_advisory_xact_lock(hashtext(
- * channel_session_id))` numa transação dedicada. Dois workers no MESMO número não
- * leem cap-1 ambos e estouram o cap em 1 (nem enviam copy duplicada): o segundo
- * espera o lock, relê o estado JÁ com o envio do primeiro contabilizado e veta.
+ * SERIALIZAÇÃO por número (INBOX-008) — e por conversa, na resposta (#82):
+ * o read-then-act (ler estado de pacing/copies → decidir → enviar → registrar)
+ * roda sob `pg_advisory_xact_lock(hashtext(chave))` numa transação dedicada.
+ * No DISPARO a chave é o número (`channel_session_id`): dois workers no MESMO
+ * número não leem cap-1 ambos e estouram o cap em 1 (nem enviam copy duplicada):
+ * o segundo espera o lock, relê o estado JÁ com o envio do primeiro contabilizado
+ * e veta. Na RESPOSTA a chave é a conversa (`conversa:<id>`): a resposta não
+ * paga throttle nem entra no teto (decidePacing, PR #47), então travar o número
+ * por ela só trava os outros leads dele — medido na Unit (10/dez/2026), o turno
+ * segurou o lock do número por 7 min (sono entre bolhas) e outro lead teve 5
+ * turnos falhados com `lock_ocupado`. A serialização POR CONVERSA continua: dois
+ * turnos da mesma conversa não se atravessam (ordem das bolhas, contagem do teto
+ * de respostas).
  * O `channel.send` (POST ao CRM) roda na sua PRÓPRIA conexão/tx — o advisory lock
  * do nosso client serializa os concorrentes enquanto ele acontece.
  * ponytail: o lock fica retido durante o POST ao CRM (bounded por CRM_MCP_TIMEOUT_MS)
@@ -1524,8 +1532,16 @@ export interface RunBeforeSendArgs {
    * emitido ao logger); usado por testes que exercitam a cadeia sem um job real.
    */
   jobId?: string;
-  /** número (channel_sessions.id do CRM) — chave da serialização e do estado anti-ban. */
+  /** número (channel_sessions.id do CRM) — chave da serialização do DISPARO e do estado anti-ban. */
   channelSessionId: string;
+  /**
+   * Conversa do envio (`conversations.id`) — chave da serialização da RESPOSTA
+   * (#82, 10/dez/2026). Resposta em conversa com histórico trava SÓ a conversa:
+   * o lock do número segurava o turno inteiro e todo outro lead do mesmo número
+   * falhava com `lock_ocupado`. Ausente = lock do número, como antes (o default
+   * que preserva todo chamador que ainda não declara a conversa).
+   */
+  conversationId?: string;
   body: string;
   /** `contacts.is_blocked` lido no get_lead_context deste turno; OR com a leitura direta da fonte no gate stop. */
   optedOutThisTurn: boolean;
@@ -1555,10 +1571,13 @@ export interface RunBeforeSendArgs {
    *
    * AUSENTE (default) = no-op. Só o `send_message` do turno de entrada passa
    * isto (`inbound-turn.ts`; ver `GateContext.tetoDeRespostas`). Disparo de
-   * prospecção não atravessa esta cadeia, e follow-up é retomada — não resposta.
+   * prospecção não atravessa esta cadeia, e follow-up sem histórico é retomada —
+   * não resposta (#82: com histórico ele passa `resposta: true`, mas segue sem
+   * armar o teto aqui — o teto só é armado no `send_message` do turno de entrada).
    *
-   * A contagem é lida SOB o lock do número (como o estado de pacing/spinning):
-   * é o que faz a tentativa enxergar a resposta que o job anterior efetivou.
+   * A contagem é lida SOB o lock do envio (da conversa, na resposta — #82; do
+   * número, no disparo): é o que faz a tentativa enxergar a resposta que o job
+   * anterior efetivou.
    */
   tetoDeRespostas?: TetoDeRespostasArmado;
   now: Date;
@@ -1861,28 +1880,30 @@ async function dormirThrottleForaDaTransacao(
 }
 
 /**
- * O lock do número COM orçamento — `pg_try_advisory_xact_lock` com poll.
+ * O lock do envio COM orçamento — `pg_try_advisory_xact_lock` com poll.
  *
- * O `pg_advisory_xact_lock` antigo esperava SEM teto: com o throttle dormindo
- * dentro da transação, a espera passava dos 60 s do pool e o rollback
- * também. Aqui cada tentativa é não-bloqueante; sem o lock em ~15 s, o
- * chamador faz rollback limpo e ADIA o envio (`lock_ocupado`) em vez de
- * morrer na fila. `false` = sem lock; `true` = lock na mão (xact — solto no
- * commit/rollback, sem vazamento).
+ * A chave é o ESCOPO da serialização (#82, 10/dez/2026): o número
+ * (`channel_session_id`) no disparo, a conversa (`conversa:<id>`) na resposta
+ * com conversa declarada. O `pg_advisory_xact_lock` antigo esperava SEM teto:
+ * com o throttle dormindo dentro da transação, a espera passava dos 60 s do
+ * pool e o rollback também. Aqui cada tentativa é não-bloqueante; sem o lock
+ * em ~15 s, o chamador faz rollback limpo e ADIA o envio (`lock_ocupado`) em
+ * vez de morrer na fila. `false` = sem lock; `true` = lock na mão (xact —
+ * solto no commit/rollback, sem vazamento).
  *
  * Linha SEM `pg_try_advisory_xact_lock` em `rows[0]` (fake de teste que não
  * modela a função) NÃO conta como adquirido: fail-closed — o teste que
  * exercita o caminho feliz modela a linha, como o pg real devolve.
  */
-async function adquirirLockDoNumero(
+async function adquirirLockDeEnvio(
   client: pg.PoolClient,
-  channelSessionId: string,
+  chaveDoLock: string,
   sleep: (ms: number) => Promise<void>,
 ): Promise<boolean> {
   for (let tentativa = 1; tentativa <= TENTATIVAS_MAXIMAS_DO_LOCK; tentativa += 1) {
     const { rows } = await client.query<{ pg_try_advisory_xact_lock: boolean }>(
       'select pg_try_advisory_xact_lock(hashtext($1))',
-      [channelSessionId],
+      [chaveDoLock],
     );
     if (rows[0]?.pg_try_advisory_xact_lock === true) return true;
     if (tentativa < TENTATIVAS_MAXIMAS_DO_LOCK) await sleep(INTERVALO_DA_TENTATIVA_DO_LOCK_MS);
@@ -2051,23 +2072,31 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
   let traceDaAuditoria: GateTraceEntry[] | undefined;
   try {
     await client.query('begin');
-    // Serialização por número: dois workers no MESMO channel_session esperam a vez.
+    // Serialização por número no disparo, por conversa na resposta (#82):
+    // a resposta não paga throttle nem entra no teto, então o lock do número
+    // por ela só trava os outros leads dele. Dois turnos da MESMA conversa
+    // continuam serializados (ordem das bolhas, teto de respostas).
     // (2) O lock tem ORÇAMENTO (~15 s): `pg_try_advisory_xact_lock` com poll.
     // O `pg_advisory_xact_lock` antigo esperava sem teto — com o throttle
     // dormindo dentro, a espera passava dos 60 s do pool e o rollback também.
     // Sem o lock no orçamento, rollback limpo + trace marcador + 'adiado':
     // o chamador reagenda o trabalho, nunca morre na fila do lock.
-    const lockAdquirido = await adquirirLockDoNumero(
+    const chaveDoLock =
+      args.resposta === true && args.conversationId !== undefined
+        ? `conversa:${args.conversationId}`
+        : args.channelSessionId;
+    const lockAdquirido = await adquirirLockDeEnvio(
       client,
-      args.channelSessionId,
+      chaveDoLock,
       args.sleep ?? realSleep,
     );
     if (!lockAdquirido) {
       await client.query('rollback');
       transacaoFechada = true;
       await persistTraceDeReserva(args, 'lock_ocupado');
-      args.log.warn('lock do número ocupado após o orçamento — envio adiado, sem espera na fila', {
+      args.log.warn('lock de envio ocupado após o orçamento — envio adiado, sem espera na fila', {
         channel_session_id: args.channelSessionId,
+        chave_do_lock: chaveDoLock,
       });
       return {
         status: 'adiado',
@@ -2256,8 +2285,9 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
     // pool, sobrevivem ao rollback por natureza — gravá-las DEPOIS do commit/rollback as tira
     // da janela sem mudar o desfecho.
     //
-    // O envio (`args.send`) continua DENTRO da tx, sob o advisory lock do número: tirá-lo
-    // derrubaria a serialização anti-ban (a vez por número e a gravação do pacing no mesmo
+    // O envio (`args.send`) continua DENTRO da tx, sob o advisory lock do envio
+    // (do número no disparo, da conversa na resposta — #82): tirá-lo derrubaria
+    // a serialização anti-ban (a vez por número e a gravação do pacing no mesmo
     // commit). Fechar essa outra aresta (o `send_ledger` e a `messages`, gravados noutra
     // conexão/Supabase dentro do handler) exige o advisory lock de SESSÃO proposto no #2426 —
     // redesign que precisa de prova com 2 conexões (job `invariants`), fora desta fatia.

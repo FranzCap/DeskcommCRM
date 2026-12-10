@@ -97,6 +97,8 @@ export function createApprovedReplyHandler(
           agentId: policy.agent_id,
           approvedReply: context,
           channelSessionId: policy.channel_session_id,
+          // #82 — a conversa junto, para a resposta aprovada travar SÓ ela.
+          conversationId: policy.conversation_id,
           body: policy.body,
           optedOutThisTurn: false,
           crmDailyLimit: rows[0].daily_message_limit,

@@ -193,7 +193,7 @@ export interface SendInBubblesOpts<T extends BubbleOutcome = BubbleOutcome> {
    * todo faria uma resposta longa e picotada ficar parada no teto antes da
    * primeira palavra aparecer.
    *
-   * UMA vez, e não por bolha, porque entre bolhas já existe o jitter anti-ban:
+   * UMA vez, e não por bolha, porque entre bolhas já existe a pausa humana:
    * chamá-lo a cada uma somaria duas esperas na mesma pausa.
    *
    * OPCIONAL — sem ele o comportamento é exatamente o de antes, que é o que
@@ -284,6 +284,35 @@ export function splitForSend(
   ];
 }
 
+/**
+ * Pausa humana entre bolhas de UMA resposta (issue #82, 10/dez/2026).
+ *
+ * Bolhas de uma resposta são UM envio só: a pausa entre elas é de humano
+ * (1,2–3 s), nunca o throttle anti-ban do número (12–14 min). Medido em
+ * produção: bolhas com +193 s e +196 s seguraram o lock do número por 7 min
+ * e travaram os outros leads dele (`lock_ocupado` em cascata).
+ *
+ * `replyMinIntervalMs` é a pausa ENTRE RESPOSTAS da versão do agente ("Pausa
+ * entre as respostas"); entre bolhas vale como base humana, travada em
+ * 1,2–2,2 s (+ ≤800 ms de variação) para nenhuma config recriar o gap de
+ * minutos. NULL (o comum — a v8 do Franz SDR não preenche) = 1,2 s. 0 ou
+ * negativo também cai no piso: bolha sem pausa nenhuma leria como rajada
+ * de robô. O throttle continua valendo ENTRE envios distintos (abordagem,
+ * follow-up, campanhas) — é para isso que ele existe, e ele vive no pacing,
+ * não aqui.
+ */
+export function pausaEntreBolhas(
+  replyMinIntervalMs: number | null | undefined,
+  rand: () => number = Math.random,
+): number {
+  const configurado = replyMinIntervalMs ?? null;
+  const base =
+    configurado === null || Number.isNaN(configurado)
+      ? 1200
+      : Math.min(Math.max(configurado, 1200), 2200);
+  return base + Math.floor(rand() * 800);
+}
+
 export async function sendInBubbles<T extends BubbleOutcome>(
   body: string,
   opts: SendInBubblesOpts<T>,
@@ -292,8 +321,9 @@ export async function sendInBubbles<T extends BubbleOutcome>(
   if (bubbles.length === 0) return opts.send(body); // corpo vazio: deixa o canal decidir
   let last: T | undefined;
   for (let i = 0; i < bubbles.length; i++) {
-    // Antes da 1ª: o atraso humano do turno. Entre as demais: o jitter anti-ban
-    // que já existia. Nunca os dois na mesma pausa.
+    // Antes da 1ª: o atraso humano do turno. Entre as demais: a pausa humana
+    // entre bolhas (`pausaEntreBolhas`, 1,2–3 s) — bolhas de uma resposta são
+    // um envio só, não envios distintos. Nunca os dois na mesma pausa.
     if (i === 0) await opts.antesDaPrimeira?.(bubbles[0]!);
     else await opts.sleep(opts.jitter());
     last = await opts.send(bubbles[i]!);

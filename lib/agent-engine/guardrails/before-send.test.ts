@@ -74,6 +74,8 @@ interface MundoFake {
   pool: pg.Pool;
   cliente: pg.PoolClient;
   eventos: string[];
+  /** Chaves do `pg_try_advisory_xact_lock`, na ordem — o escopo do lock (#82). */
+  chavesDoLock: string[];
   log: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
   /** O `sleep` injetado: registra e AVANÇA o relógio fake. */
   dormir: (ms: number) => Promise<void>;
@@ -93,13 +95,18 @@ function montarMundo(opcoes: {
   preLeituraLanca?: boolean;
 }): MundoFake {
   const eventos: string[] = [];
+  const chavesDoLock: string[] = [];
   const ultimosEnvios = [...(opcoes.ultimosEnvios ?? [null])];
   const lockAdquirido = opcoes.lockAdquirido ?? true;
   const estadoTx = { aberta: false };
 
-  const responderLeitura = (sql: string): { rows: unknown[]; rowCount: number } => {
+  const responderLeitura = (
+    sql: string,
+    params?: unknown[],
+  ): { rows: unknown[]; rowCount: number } => {
     const s = sql.toLowerCase();
     if (s.includes('pg_try_advisory_xact_lock')) {
+      if (typeof params?.[0] === 'string') chavesDoLock.push(params[0]);
       return { rows: [{ pg_try_advisory_xact_lock: lockAdquirido }], rowCount: 1 };
     }
     if (s.includes('from organizations o') && s.includes('channel_knobs')) {
@@ -122,14 +129,14 @@ function montarMundo(opcoes: {
   };
 
   const cliente = {
-    query: vi.fn(async (sql: string) => {
+    query: vi.fn(async (sql: string, params?: unknown[]) => {
       const s = String(sql).toLowerCase().trim();
       if (s === 'begin') estadoTx.aberta = true;
       if (s === 'commit' || s === 'rollback') {
         if (s === 'rollback' && opcoes.rollbackLanca) throw opcoes.rollbackLanca;
         estadoTx.aberta = false;
       }
-      return responderLeitura(String(sql));
+      return responderLeitura(String(sql), params);
     }),
     release: vi.fn(),
   } as unknown as pg.PoolClient;
@@ -155,6 +162,7 @@ function montarMundo(opcoes: {
     pool,
     cliente,
     eventos,
+    chavesDoLock,
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     dormir,
   };
@@ -222,6 +230,46 @@ describe('conserto do before_send — o throttle dorme fora da transação', () 
     const sonos = mundo.eventos.filter((e) => e.startsWith('sono:'));
     expect(sonos, 'a resposta dormiu o throttle').toEqual([]);
     expect(mundo.eventos, 'a resposta não chegou ao envio').toContain('connect');
+  });
+
+  it('resposta com conversa declarada: o lock é DA CONVERSA, não do número', async () => {
+    // #82 (10/dez/2026): o turno da Unit segurou o lock do número por 7 min
+    // (sono entre bolhas) e outro lead do mesmo número teve 5 turnos falhados
+    // com `lock_ocupado`. A resposta trava SÓ a conversa — os outros leads do
+    // número não esperam por ela, nem são travados por ela.
+    const mundo = montarMundo({});
+
+    const r = await runBeforeSend(
+      argsDoTurno(mundo, {
+        resposta: true,
+        conversationId: '00000000-0000-4000-8000-000000000005',
+      }),
+    );
+
+    expect(r.status).toBe('sent');
+    expect(mundo.chavesDoLock).toEqual(['conversa:00000000-0000-4000-8000-000000000005']);
+  });
+
+  it('disparo: o lock continua sendo DO NÚMERO — o freio do primeiro envio fica intacto', async () => {
+    const mundo = montarMundo({});
+
+    const r = await runBeforeSend(
+      argsDoTurno(mundo, {
+        conversationId: '00000000-0000-4000-8000-000000000005',
+      }),
+    );
+
+    expect(r.status).toBe('sent');
+    expect(mundo.chavesDoLock).toEqual(['00000000-0000-4000-8000-000000000004']);
+  });
+
+  it('resposta sem conversa declarada: cai no lock do número (fallback seguro)', async () => {
+    const mundo = montarMundo({});
+
+    const r = await runBeforeSend(argsDoTurno(mundo, { resposta: true }));
+
+    expect(r.status).toBe('sent');
+    expect(mundo.chavesDoLock).toEqual(['00000000-0000-4000-8000-000000000004']);
   });
 
   it('lock disputado: adiado rápido, sem chamar o envio, com trace marcador', async () => {
