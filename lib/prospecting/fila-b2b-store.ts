@@ -29,6 +29,7 @@ import {
   type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+import { recordSend } from "@/lib/agent-engine/pacing/store";
 import {
   carregarKnobsDaFila,
   lerAgenteDaCampanha,
@@ -1422,6 +1423,28 @@ export async function processarItemFilaB2BNoTick(
 
       const externalId = msg.external_id ?? msg.id ?? `sent-${randomUUID()}`;
       await registrarEnvioAceitoFilaB2B(pool, organizationId, item.id, externalId, requestId);
+
+      // PACING_LEDGER (fila única, item 2): o envio da fila passa a contar
+      // no livro do número — sem isto os tetos do agente/fluxo seguiam cegos
+      // à fila (30 envios/dia geravam 1 linha no ledger). `abordagem: false`
+      // no follow-up para não gastar o teto de abordagem (`tetoSoAbordagem`
+      // / `followupDailyCap` contam o disparo certo). Best-effort: o envio
+      // já foi aceito; falhar aqui não pode derrubar o tick nem a cadência.
+      // Sem `channel_session_id` no item não há linha a escrever (o `recordSend`
+      // exige o uuid da sessão) — o envio segue sem contabilizar.
+      if (item.channel_session_id) {
+        try {
+          await recordSend(pool, organizationId, item.channel_session_id, agora, {
+            abordagem: item.finalidade !== "followup",
+          });
+        } catch (err) {
+          logger.warn("[fila-b2b] envio não contabilizado no pacing_ledger", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
 
       // A CONVERSA NASCE GRUDADA NO AGENTE (rewire): grava o agente da
       // origem como ativo desde o envio — é o que faz a resposta voltar para
