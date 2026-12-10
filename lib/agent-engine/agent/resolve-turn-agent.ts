@@ -69,12 +69,14 @@ import { CLASSIFIER_CONTEXT_MESSAGES, MAX_CLASSIFIER_CONTEXT_MESSAGES, contextoD
 
 import { consultarJevNoRoteador } from '@/lib/ai/decisao/roteador';
 import type { DependenciasDoPonto } from '@/lib/ai/decisao/ponto';
+import { lerAgenteDaCampanha } from '@/lib/prospecting/tenant-config-fralib';
 
 import type { Logger } from '../obs/logger';
 import type { LlmEdgeConfig } from '../edge/llm/run-model-call';
 import { temIaDeSempre } from '../edge/llm/credentials';
 import { agenteDaCampanhaDaConversa, agenteDaCampanhaDeEntrada } from './agente-da-campanha';
 import { agenteDaFilaDaConversa } from './agente-da-fila';
+import { membroDaOrigem, origemDoLeadDaConversa } from './agente-por-origem';
 import { agentePorRemetente } from './sender-routing';
 import { registrarDecisaoDoRoteador } from './router-decision-log';
 import { loadActiveRouter, type LoadedRouter, type RouterMember } from './router-config';
@@ -120,7 +122,9 @@ export interface TurnAgentResolution {
     /** A conversa nasceu de uma campanha que declarou agente (migration 0267). */
     | 'campanha'
     /** A conversa nasceu de uma abordagem da Fila B2B (rewire, 03/dez/2026). */
-    | 'fila_b2b';
+    | 'fila_b2b'
+    /** A conversa é de um lead de origem conhecida — hunter ou site gerado (item #31). */
+    | 'origem';
   /**
    * Fluxo de atendimento que o membro casado aponta (migration 0394; 0237 na branch do autor). O turno
    * começa o fluxo para o contato; `null` = nenhum. Só rótulos casados o trazem
@@ -200,6 +204,19 @@ export interface ResolveTurnAgentDeps {
    * pelo mesmo motivo dos degraus de campanha.
    */
   agenteDaFila?: typeof agenteDaFilaDaConversa;
+  /**
+   * O degrau da ORIGEM DO LEAD (item #31): a origem do contato — item da
+   * fila mais recente ou etiqueta de site gerado. Injetável pelo mesmo
+   * motivo dos degraus de campanha e da fila.
+   */
+  origemDoLead?: typeof origemDoLeadDaConversa;
+  /**
+   * O agente da campanha do item da fila (`config.agent_id`) — o SDR do
+   * próprio tenant, a mesma fonte que a fila usa desde o conserto
+   * multi-tenant (05/dez/2026). Injetável para o teste não precisar de
+   * banco; falha aberta (`null`) como o leitor real.
+   */
+  lerAgenteDaCampanha?: typeof lerAgenteDaCampanha;
   loadActiveRouter?: typeof loadActiveRouter;
   loadPublishedAgentConfigById?: typeof loadPublishedAgentConfigById;
   loadPublishedAgentConfig?: typeof loadPublishedAgentConfig;
@@ -545,6 +562,84 @@ export async function resolveTurnAgent(
         'agente da fila sem versão publicada; seguindo pela régua do número',
         { tenantId: input.tenantId, conversationId: input.conversationId },
       );
+    }
+
+    // ─── Degrau 0d: a ORIGEM DO LEAD (item #31) ───
+    //
+    // Mesmo lugar e mesmo porquê dos degraus de campanha e da fila, para a
+    // conversa que NÃO nasceu de nenhum dos dois: o lead escreveu primeiro
+    // (a abordagem ainda não saiu, ou o item foi cancelado), ou o lead nem
+    // tem item de fila — e a origem dele já é conhecida (o item mais recente
+    // do contato, ou a etiqueta de site gerado na ficha). Sem este degrau, a
+    // resposta cai no roteador, que classifica a INTENÇÃO da mensagem — não
+    // a origem — e um lead hunter perguntando preço vira SaaS, ou um lead de
+    // site cai no SDR pelo desempate do agente publicado da sessão.
+    //
+    // O agente sai de fonte POR ORG, nunca de id fixo:
+    // - site_gerado / contato_indicado: o agente da CAMPANHA do item
+    //   (`config.agent_id`) — o SDR do próprio tenant, a mesma fonte que a
+    //   fila usa desde o conserto multi-tenant (05/dez/2026);
+    // - hunter_b2b — e site sem agente na campanha: o MEMBRO do roteador
+    //   cuja intenção é a da origem (`membroDaOrigem`, em
+    //   `agente-por-origem.ts`). Sem membro, sem agente publicado, ou com a
+    //   origem desconhecida, o turno segue pela régua do número (falha
+    //   aberta, como os degraus 0/0b/0c).
+    //
+    // Vale em TODO turno da conversa do lead. Conversa NOVA do mesmo contato
+    // volta à régua do número quando o lead não tem origem. A troca
+    // explícita de agente no meio da conversa tem a MESMA ressalva do degrau
+    // 0c: este degrau não consulta `active_ai_agent_id` — quem foi passado
+    // de propósito volta para o agente da origem no turno seguinte, como já
+    // acontece com o agente da fila.
+    const _origemDoLead = deps.origemDoLead ?? origemDoLeadDaConversa;
+    const origem = await _origemDoLead(db, input.tenantId, input.leadId);
+    if (origem !== null) {
+      const _lerAgenteDaCampanha = deps.lerAgenteDaCampanha ?? lerAgenteDaCampanha;
+      let agentId: string | null = null;
+      let membro: RouterMember | null = null;
+      if (
+        (origem.origin === 'site_gerado' || origem.origin === 'contato_indicado') &&
+        origem.campaignId !== null
+      ) {
+        agentId = await _lerAgenteDaCampanha(db, input.tenantId, origem.campaignId);
+      }
+      if (agentId === null && roteadorDoNumero !== null) {
+        membro = membroDaOrigem(roteadorDoNumero, origem.origin);
+        agentId = membro?.agentId ?? null;
+      }
+      if (agentId !== null) {
+        const config = await _loadAgentById(db, input.tenantId, agentId);
+        if (config !== null) {
+          deps.log.info('turno pelo agente da origem do lead', {
+            tenantId: input.tenantId,
+            conversationId: input.conversationId,
+            origem: origem.origin,
+            agentId: config.agentId,
+            agentVersionId: config.versionId,
+          });
+          return {
+            config,
+            routerId: membro !== null ? (roteadorDoNumero?.id ?? null) : null,
+            intentName: membro?.intentName ?? null,
+            confidence: null,
+            outcome: 'origem',
+            // O membro casado AGORA decide o roteiro e o destino, como o
+            // classificado (`loadMatchedOrFallback`); pela campanha, nada
+            // muda — o mesmo silêncio do degrau 0.
+            ...(membro !== null
+              ? {
+                  flowPointerId: membro.flowPointerId ?? null,
+                  destinationPipelineId: membro.destinationPipelineId ?? null,
+                  destinationStageId: membro.destinationStageId ?? null,
+                }
+              : {}),
+          };
+        }
+        deps.log.warn(
+          'agente da origem sem versão publicada; seguindo pela régua do número',
+          { tenantId: input.tenantId, conversationId: input.conversationId },
+        );
+      }
     }
 
     if (roteadorDoNumero === null) {
