@@ -29,7 +29,9 @@
  * Retomada: MANUAL (humano resolve o inbox_item → o próximo tick libera) ou
  * AUTOMÁTICA (cool-down decorrido E métricas recuperadas → libera e auto-resolve o
  * item). Número novo (born-held) só libera manualmente — a liberação inicial é ato
- * explícito de go-live (o gate F4-10 usa exatamente este mecanismo).
+ * explícito de go-live (o gate F4-10 usa exatamente este mecanismo) — SALVO se o
+ * número já operou de verdade (saída real em messages): aí o tick libera sozinho,
+ * porque a linha de saúde pode ter nascido tarde e o número não é novo.
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -241,6 +243,36 @@ export async function redeDaSessaoDoGoLive(
 }
 
 /**
+ * A sessão já operou de verdade? Um número que já enviou mensagem real
+ * (sent/delivered/read) não é número novo — mesmo que a linha de saúde tenha
+ * nascido depois e ainda não tenha `health_released_at`.
+ *
+ * É a MESMA régua da migration 0793 (b) — saída real — sem o limite de 31
+ * dias: lá a pergunta era "o número está FORMADO?" (para soltar na
+ * atualização); aqui é "o número já OPERA?" (para o tick não travar um
+ * número que já vende). Entrada e saída que falhou não contam.
+ *
+ * @internal — exportado para o teste unitário; o tick usa pelo `client`.
+ */
+export async function sessaoJaOperou(
+  db: Pick<pg.PoolClient, 'query'>,
+  organizationId: string,
+  channelSessionId: string,
+): Promise<boolean> {
+  const { rows } = await db.query<{ operou: boolean }>(
+    `select exists (
+       select 1 from messages
+        where organization_id = $1
+          and channel_session_id = $2
+          and direction = 'outbound'
+          and status in ('sent', 'delivered', 'read')
+     ) as operou`,
+    [organizationId, channelSessionId],
+  );
+  return rows[0]?.operou ?? false;
+}
+
+/**
  * Texto do diagnóstico do inbox_item de saúde degradada, no idioma da
  * organização (a Central mostra o texto como foi gravado; `pt-BR` é o de
  * antes). SÓ taxas/contagens — PII jamais.
@@ -402,8 +434,29 @@ async function evaluateSession(
 
     if (row.health_released_at === null) {
       // Número novo (fail-safe): nasce em hold com razão go_live; libera SÓ por ato
-      // explícito (humano resolve o item = liberação inicial de go-live).
-      if (!row.health_hold_active) {
+      // explícito (humano resolve o item = liberação inicial de go-live) — SALVO se
+      // o número já operou de verdade. A linha de saúde pode nascer tarde (a sessão
+      // caiu e voltou, ou o tick a criou na observação do FAILED) e o tick a trataria
+      // como recém-nascida, travando para sempre um número que já vende. A régua é a
+      // saída real, a mesma da migration 0793 (b), sem o limite de 31 dias.
+      const operou = await sessaoJaOperou(client, tenantId, channelSessionId);
+      if (operou) {
+        // Libera sozinho e fecha o item da Central: não há o que um humano liberar
+        // num número que já está operando. Vale nos dois sub-casos: a trava ainda
+        // nem engatou, ou já engatou com o item aberto.
+        await client.query(
+          `update channel_session_health
+           set health_released_at = now(), health_hold_active = false, health_hold_reason = null, updated_at = now()
+           where organization_id = $1 and channel_session_id = $2`,
+          [tenantId, channelSessionId],
+        );
+        await client.query(
+          `update agent_inbox_items set status = 'resolved', resolved_at = now()
+           where organization_id = $1 and kind = 'other' and ref_kind = $2 and ref_id = $3 and status = 'open'`,
+          [tenantId, HEALTH_HOLD_REF_KIND, channelSessionId],
+        );
+        delta.released = 1;
+      } else if (!row.health_hold_active) {
         await engageHold('go_live');
       } else if (!row.has_open_item) {
         await client.query(
