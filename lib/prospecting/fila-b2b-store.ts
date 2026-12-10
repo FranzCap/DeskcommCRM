@@ -11,6 +11,7 @@ import { ProspectingError } from "./provider";
 import { ehOperante, OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import {
+  BONUS_PRIORIDADE_FOLLOWUP,
   PRIORIDADE_POR_ORIGEM,
   resolverAgenteDaFila,
   gerarIdempotencyKey,
@@ -243,7 +244,12 @@ export async function enfileirarItemFilaB2B(
       input.leadId,
       finalidade,
     );
-  const priority = PRIORIDADE_POR_ORIGEM[input.origin];
+  // Follow-up passa primeiro (fila única, item 3): o bônus vale para todo
+  // follow-up — o da fila e o do fluxo — quando disputa o mesmo dia e o
+  // mesmo teto com uma abordagem. Itens já enfileirados não ganham o bônus
+  // retroativamente, só os novos.
+  const priority =
+    PRIORIDADE_POR_ORIGEM[input.origin] + (finalidade === "followup" ? BONUS_PRIORIDADE_FOLLOWUP : 0);
 
   // O AGENTE VEM DA CAMPANHA (conserto multi-tenant): o SDR é o do próprio
   // tenant (`config.agent_id` da campanha do item); sem agente na campanha,
@@ -680,6 +686,29 @@ export async function agendarFollowUpFilaB2B(
   requestId: string,
   agora: Date = new Date(),
 ): Promise<EnqueueFilaB2BResult> {
+  // DEDUP ESTENDIDO (fila única, item 3): o fluxo já está acompanhando este
+  // contato — um follow-up da fila seria o SEGUNDO follow-up sobre ele, com
+  // texto e ritmo diferentes. Não lança: o chamador já trata `created:false`
+  // como `ignorados` (varredura) ou warn (passo 7 do tick).
+  if (item.contact_id) {
+    const emAndamento = await pool.query<{ um: number }>(
+      `SELECT 1 AS um FROM public.followup_enrollments
+        WHERE organization_id = $1 AND contact_id = $2
+          AND status IN ('active', 'waiting_reply', 'paused_handoff')
+        LIMIT 1`,
+      [item.organization_id, item.contact_id],
+    );
+    if (emAndamento.rows.length > 0) {
+      logger.warn("[fila-b2b] follow-up não agendado: contato com enrollment vivo no fluxo", {
+        organization_id: item.organization_id,
+        queue_item_id: item.id,
+        lead_id: item.lead_id,
+        contact_id: item.contact_id,
+        request_id: requestId,
+      });
+      return { created: false, queueItemId: null, legalBasisId: null, reason: "followup_em_andamento_no_fluxo" };
+    }
+  }
   const [dias, knobs] = await Promise.all([
     lerFollowUpDiasDaCampanha(pool, item.organization_id, item.campaign_id),
     carregarKnobsDaFilaParaTick(pool, item.organization_id, item.channel_session_id),
@@ -869,6 +898,21 @@ export async function reservarProximoItemFilaB2B(
            AND (q.next_send_at IS NULL OR q.next_send_at <= now())
            AND (c.id IS NULL OR c.status = 'running')
            AND (s.id IS NULL OR s.status = 'WORKING')
+           -- NUNCA OS DOIS NO MESMO DIA (fila única, item 3): se o contato
+           -- já recebeu o OUTRO tipo hoje (abordagem ou follow-up), o item
+           -- fica para amanhã — sem reservar à toa (não queima attempts).
+           -- O corte de dia é o mesmo de tetoDiarioAtingido
+           -- (America/Sao_Paulo). Contato NULL nunca casa (= com NULL).
+           AND NOT EXISTS (
+             SELECT 1 FROM public.prospecting_queue_items outro
+              WHERE outro.organization_id = q.organization_id
+                AND outro.contact_id = q.contact_id
+                AND outro.id <> q.id
+                AND outro.status = 'sent'
+                AND outro.finalidade <> q.finalidade
+                AND outro.sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                                     AT TIME ZONE 'America/Sao_Paulo'
+           )
          ORDER BY q.priority DESC, q.created_at ASC
          FOR UPDATE OF q SKIP LOCKED
          LIMIT 1

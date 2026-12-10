@@ -31,6 +31,8 @@ const h = vi.hoisted(() => ({
   linhasDaVarredura: [] as Array<Record<string, unknown>>,
   /** Leads cujo enqueue ativo já existe (dedupe por lead+campaign). */
   ativoExistentePara: new Set<string>(),
+  /** Contatos com enrollment VIVO no fluxo (dedup estendido, fila única item 3). */
+  enrollmentVivoPara: new Set<string>(),
   /** Leads cujo INSERT na fila explode (para medir a tolerância a falha). */
   falharInsertPara: new Set<string>(),
   insertsNaFila: 0,
@@ -77,6 +79,12 @@ function fakePool(): unknown {
     if (s.includes("prospecting_legal_bases")) {
       return { rows: [{ id: "lb-1", revoked_at: null }] };
     }
+    // Dedup estendido (fila única, item 3): enrollment vivo no fluxo barra
+    // o follow-up da fila. O contato é o 2º parâmetro da checagem.
+    if (s.includes("FROM public.followup_enrollments")) {
+      const contactId = String(values?.[1] ?? "");
+      return { rows: h.enrollmentVivoPara.has(contactId) ? [{ um: 1 }] : [] };
+    }
     // O agente da campanha (conserto multi-tenant): lido na ingestão do
     // follow-up — sem agente configurado, cai para o mapa fixo.
     if (s.includes("prospecting_campaigns")) {
@@ -107,6 +115,7 @@ function fakePool(): unknown {
 beforeEach(() => {
   h.linhasDaVarredura = [];
   h.ativoExistentePara = new Set();
+  h.enrollmentVivoPara = new Set();
   h.falharInsertPara = new Set();
   h.insertsNaFila = 0;
   h.ultimoInsertFila = null;
@@ -145,6 +154,30 @@ describe("varrerFollowUpsVencidosFilaB2B", () => {
 
     expect(res).toMatchObject({ verificados: 1, agendados: 0, ignorados: 1, erros: 0 });
     expect(h.insertsNaFila).toBe(0);
+  });
+
+  it("não agenda o follow-up da fila quando o contato já tem enrollment vivo no fluxo (dedup estendido)", async () => {
+    h.linhasDaVarredura = [abordagem()];
+    h.enrollmentVivoPara.add("contact-1");
+
+    const res = await varrerFollowUpsVencidosFilaB2B(fakePool() as never, "org-1", "req-1");
+
+    expect(res).toMatchObject({ verificados: 1, agendados: 0, ignorados: 1, erros: 0 });
+    expect(h.insertsNaFila).toBe(0);
+  });
+
+  it("o lead com enrollment vivo não para a varredura dos outros", async () => {
+    h.linhasDaVarredura = [
+      abordagem({ id: "q-a", lead_id: "lead-a", contact_id: "contact-a" }),
+      abordagem({ id: "q-b", lead_id: "lead-b", contact_id: "contact-b" }),
+    ];
+    h.enrollmentVivoPara.add("contact-a");
+
+    const res = await varrerFollowUpsVencidosFilaB2B(fakePool() as never, "org-1", "req-1");
+
+    expect(res).toMatchObject({ verificados: 2, agendados: 1, ignorados: 1, erros: 0 });
+    expect(h.insertsNaFila).toBe(1);
+    expect(h.ultimoInsertFila?.[2]).toBe("lead-b");
   });
 
   it("um lead com falha não para a varredura dos outros", async () => {

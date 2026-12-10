@@ -18,6 +18,15 @@ export const PRIORIDADE_POR_ORIGEM: Record<OrigemFilaB2B, number> = {
 };
 
 /**
+ * Bônus de prioridade do follow-up (fila única, item 3): o follow-up passa
+ * primeiro quando disputa o mesmo dia e o mesmo teto com uma abordagem.
+ * Maior que qualquer origem (10), então vale para TODO follow-up — o da fila
+ * e o do fluxo. Bônus no enqueue, não `ORDER BY` novo: mantém o índice de
+ * despacho `idx_prospecting_queue_items_dispatch` e a semântica do tick.
+ */
+export const BONUS_PRIORIDADE_FOLLOWUP = 100;
+
+/**
  * O AGENTE QUE ESCREVE A ABORDAGEM DE CADA ORIGEM (rewire, 03/dez/2026).
  *
  * A fila é dona de tempo/ordem/ritmo; o agente é dono do texto e da resposta.
