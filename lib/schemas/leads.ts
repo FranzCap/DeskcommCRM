@@ -12,6 +12,26 @@ import { z } from "zod";
 import { normalizarTags } from "@/lib/contacts/tag-normalizada";
 
 /**
+ * UUID NO FORMATO QUE O POSTGRES ACEITA — e não só no RFC 4122 estrito.
+ *
+ * O Zod 4 apertou `z.string().uuid()`: exige versão no 3º grupo ([1-8]) e
+ * variante no 4º ([89ab]). O Postgres aceita qualquer hexadecimal 8-4-4-4-12
+ * como `uuid`, e os funis semeados têm id versão 0, ex.
+ * `56490001-0000-0000-0000-000000000001` (funil "Prospecção SDR &
+ * Demonstração"). Com o `uuid()` estrito o diálogo de criação de negócio
+ * recusa o `pipeline_id` antes de qualquer chamada de rede ("Invalid UUID").
+ *
+ * Mesmo precedente de `uuidPostgresSchema` em `lib/prospecting/schema.ts` e
+ * de `UUID_POSTGRES` em `lib/ai/agents/validation.ts`: cópia local em vez de
+ * import, porque este schema é compartilhado com o browser. Escopo mínimo de
+ * propósito: só `pipeline_id` usa este validador. Os demais UUIDs mantêm o
+ * `uuid()` estrito — um valor fora do formato continua sendo recusado ali.
+ */
+const uuidPostgres = z
+  .string()
+  .regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/);
+
+/**
  * Accept either ISO 8601 (e.g. "2026-04-29T03:15:54.000Z") or Postgres-style
  * timestamptz (e.g. "2026-04-29 03:15:54.123456+00") since Supabase returns
  * the latter and the client passes it through. Both parse to the same Date.
@@ -77,7 +97,7 @@ export type MoveLeadInput = z.infer<typeof moveLeadSchema>;
  * funil (o trigger do banco é a fonte de verdade, como em `loseLeadSchema`).
  */
 export const cloneLeadSchema = z.object({
-  pipeline_id: z.string().uuid(),
+  pipeline_id: uuidPostgres,
   stage_id: z.string().uuid().optional(),
   lost_reason: z.string().min(1).max(500).optional(),
 });
@@ -215,7 +235,7 @@ export type LoseLeadInput = z.infer<typeof loseLeadSchema>;
  * Status, source_metadata, position_in_stage are server-managed.
  */
 export const createLeadSchema = z.object({
-  pipeline_id: z.string().uuid(),
+  pipeline_id: uuidPostgres,
   stage_id: z.string().uuid(),
   title: z.string().min(2).max(200),
   description: z.string().max(2000).nullable().optional(),
