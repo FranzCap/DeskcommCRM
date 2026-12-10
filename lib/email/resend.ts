@@ -39,6 +39,7 @@ interface SendArgs {
   html: string;
   text?: string;
   replyTo?: string;
+  bcc?: string | string[];
   tags?: { name: string; value: string }[];
   headers?: Record<string, string>;
   /**
@@ -152,6 +153,7 @@ export async function sendEmail(args: SendArgs): Promise<SendResult> {
       html: args.html,
       text: args.text,
       replyTo: args.replyTo,
+      bcc: args.bcc,
       tags: args.tags,
       headers: args.headers,
     });

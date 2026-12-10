@@ -72,6 +72,12 @@ interface SendArgs {
   text?: string;
   replyTo?: string;
   fromName?: string;
+  /**
+   * Cópia oculta — quem recebe não aparece para o destinatário. Um endereço
+   * ou vários; o transporte que atender (SMTP ou Resend) recebe o mesmo
+   * valor, sem segundo envio. Ausente = nenhum BCC, como antes.
+   */
+  bcc?: string | string[];
   tags?: { name: string; value: string }[];
   headers?: Record<string, string>;
 }
