@@ -112,6 +112,12 @@ export const configuracaoDaCadenciaSchema = z.object({
     try { new Intl.DateTimeFormat(undefined, { timeZone: v }); return true; } catch { return false; }
   }, "Fuso inválido."),
   limiteDiarioPorCaixa: z.number().int().min(1).max(10_000),
+  /**
+   * BCC fixo da cadência: um endereço por cadência, validado como e-mail.
+   * Opcional para não quebrar as cadências já salvas (sem o campo, nenhum
+   * BCC é enviado). Vazio não vale — para tirar a cópia, omita o campo.
+   */
+  bcc: z.string().trim().email().max(254).optional(),
   paradas: z.object({
     respondeu: z.boolean(),
     bounce: z.boolean(),

@@ -195,6 +195,9 @@ async function executarPassoEmail(
     text: `${corpoRenderizado}\n\n---\nNão quer mais receber estes e-mails? ${urlDescadastro}`,
     fromName: nomeDoVendedor ?? undefined,
     replyTo: emailDoVendedor ?? undefined,
+    // BCC fixo da cadência (configuração): o roteador único entrega a cópia
+    // no mesmo envio, pelo SMTP ou pela Resend — sem segundo envio.
+    bcc: cadencia.configuracao.bcc ?? undefined,
     // RFC 8058: o provedor de e-mail faz POST nesta URL, sem cookie; o GET só mostra a confirmação.
     headers: { "List-Unsubscribe": `<${urlDescadastro}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
     tags: [

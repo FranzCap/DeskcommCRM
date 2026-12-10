@@ -73,6 +73,14 @@ export interface ConfiguracaoDaCadencia {
   fuso: string;
   /** Teto de tentativas desta cadência por janela fixa de24h. Nome preservado do PR. */
   limiteDiarioPorCaixa: number;
+  /**
+   * Cópia oculta em TODOS os e-mails desta cadência — um endereço por
+   * cadência, genérico (qualquer endereço válido). O worker repassa ao
+   * roteador único da instalação, que entrega pelo SMTP ou pela Resend sem
+   * segundo envio; quem recebe a cópia não aparece para o destinatário.
+   * Ausente = nenhum BCC, como antes; cadências antigas continuam válidas.
+   */
+  bcc?: string;
   paradas: {
     respondeu: boolean;
     bounce: boolean;

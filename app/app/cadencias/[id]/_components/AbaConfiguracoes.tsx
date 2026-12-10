@@ -34,6 +34,9 @@ export function AbaConfiguracoes({ configuracao: c, somenteLeitura, onMudar }: P
           <Label htmlFor="limite">{t("Limite desta cadência a cada 24 horas")}</Label>
           <Input id="limite" type="number" min={1} max={10000} value={c.limiteDiarioPorCaixa} className="w-32" onChange={(e) => onMudar({ ...c, limiteDiarioPorCaixa: Number(e.target.value) })} />
           <p className="text-xs text-text-muted">{t("O teto da instalação também se aplica. Tentativas contam para o limite; ao atingi-lo, a fila aguarda e confere novamente.")}</p>
+          <Label htmlFor="bcc">{t("Cópia oculta (BCC) em todos os e-mails (opcional)")}</Label>
+          <Input id="bcc" type="email" value={c.bcc ?? ""} maxLength={254} onChange={(e) => onMudar({ ...c, bcc: e.target.value.trim() ? e.target.value.trim() : undefined })} />
+          <p className="text-xs text-text-muted">{t("Quem recebe a cópia não aparece para o destinatário. Deixe em branco para não enviar cópia.")}</p>
         </Secao>
 
         <Secao icone={<Clock size={16} aria-hidden />} titulo={t("Janela de envio")}>

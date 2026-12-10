@@ -43,6 +43,23 @@ describe("configuracaoDaCadenciaSchema", () => {
     const invalida = { ...configuracaoPadrao(), janela: { ...configuracaoPadrao().janela, inicio: "8h" } };
     expect(configuracaoDaCadenciaSchema.safeParse(invalida).success).toBe(false);
   });
+
+  it("aceita BCC válido e o mantém na configuração", () => {
+    const parsed = configuracaoDaCadenciaSchema.safeParse({ ...configuracaoPadrao(), bcc: "copia@synthetic.test" });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.bcc).toBe("copia@synthetic.test");
+  });
+
+  it("aceita configuração antiga, sem BCC (nada muda para quem já salvou)", () => {
+    const parsed = configuracaoDaCadenciaSchema.safeParse(configuracaoPadrao());
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.bcc).toBeUndefined();
+  });
+
+  it("recusa BCC que não é e-mail e recusa BCC vazio", () => {
+    expect(configuracaoDaCadenciaSchema.safeParse({ ...configuracaoPadrao(), bcc: "não-é-email" }).success).toBe(false);
+    expect(configuracaoDaCadenciaSchema.safeParse({ ...configuracaoPadrao(), bcc: "" }).success).toBe(false);
+  });
 });
 
 describe("criarCadenciaSchema", () => {
