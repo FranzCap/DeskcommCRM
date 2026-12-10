@@ -24,6 +24,14 @@ import { sendInBubbles } from "@/lib/agent-engine/agent/split-message";
  * O código de hoje escolhe certo — `i === 0` paga o atraso humano, `else` paga o
  * jitter, mutuamente exclusivos por índice —, e é isso que estes testes prendem.
  *
+ * #82 (10/dez/2026, regra do dono): bolhas de UMA resposta são UM envio só —
+ * a pausa entre elas deixou de ser o throttle do número (`throttleMs +
+ * jitterMaxMs`, que chegava a minutos por bolha) e passou a ser a pausa humana
+ * (`pausaEntreBolhas`, 1,2–3 s). Isso NÃO afrouxa o anti-ban: o piso de 1,2 s +
+ * jitter ≤800 ms é o da própria doutrina, e o throttle entre envios DISTINTOS
+ * continua no pacing (`decidePacing` devolve `throttleWaitMs` para todo envio
+ * que não é resposta). O caso de fiação abaixo prende a fiação nova.
+ *
  * ─── Por que este arquivo existe, se o PR já trouxe testes ──────────────────
  *
  * Os testes do PR são bons e cobrem a fórmula, a ordem (sinalizar antes de
@@ -177,7 +185,7 @@ describe("fiação — a espera humana é paga UMA vez por turno", () => {
     expect(FONTE_INBOUND).toMatch(/^ {2}let jaEsperouComoHumano = false;$/m);
   });
 
-  it("o call site mantém o jitter anti-ban entre bolhas, sem a pausa humana dentro do lock", () => {
+  it("o call site usa a pausa humana entre bolhas, sem o throttle e sem a pausa humana dentro do lock", () => {
     // O `send` que a cadeia chama. Desde as fotos do catálogo (0390) ele manda
     // bolhas E fotos, e o MESMO jitter vale entre as duas — por isso a âncora é o
     // callback, não mais a chamada de `sendInBubbles`.
@@ -192,14 +200,18 @@ describe("fiação — a espera humana é paga UMA vez por turno", () => {
     expect(fim).toBeGreaterThan(i);
     const janela = FONTE_INBOUND.slice(i, fim);
     expect(janela).not.toContain(": tool({");
-    // Os dois convivem: o jitter é throttle anti-ban entre mensagens físicas, o
-    // atraso humano é a pausa do turno. Perder o primeiro é afrouxar o anti-ban.
-    // Desde a 0499 o jitter LÊ os knobs da conexão (throttleMs + jitterMaxMs,
-    // defaults 1200/800) em vez do literal `1200 + rand*800` — mesma proteção,
-    // agora configurável por número.
+    // #82 (10/dez/2026, regra do dono): bolhas de UMA resposta são UM envio
+    // só — a pausa entre elas é humana (1,2–3 s, `pausaEntreBolhas`), nunca o
+    // throttle anti-ban do número. O jitter antigo (`throttleMs + jitterMaxMs`,
+    // 3–7 min por bolha) segurava o lock do número por minutos e travava os
+    // outros leads dele (`lock_ocupado` em cascata) — era o defeito, não a
+    // proteção. O throttle continua valendo ENTRE envios distintos (abordagem,
+    // follow-up, campanhas): ele vive no pacing (`decidePacing` devolve
+    // `throttleWaitMs` para todo envio que não é resposta), não aqui.
     expect(janela).toMatch(/const jitter = \(\) =>/);
-    expect(janela).toMatch(/pacingDoTurno\?\.knobs\.throttleMs \?\? 1200/);
-    expect(janela).toMatch(/Math\.floor\(Math\.random\(\) \* \(pacingDoTurno\?\.knobs\.jitterMaxMs \?\? 800\)\)/);
+    expect(janela).toMatch(/pausaEntreBolhas\(agentConfig\?\.replyMinIntervalMs \?\? null\)/);
+    expect(janela).not.toMatch(/pacingDoTurno\?\.knobs\.throttleMs \?\? 1200/);
+    expect(janela).not.toMatch(/pacingDoTurno\?\.knobs\.jitterMaxMs \?\? 800/);
     expect(janela).toContain("sendInBubbles(texto, {");
     // Issue #654: a pausa humana saiu daqui. Ela era paga no `antesDaPrimeira`, que
     // rodava dentro do callback `send` — isto é, com o `pg_advisory_xact_lock` do
