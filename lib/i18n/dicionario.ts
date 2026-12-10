@@ -4368,8 +4368,8 @@ export const DICIONARIO: Traducoes = {
     es: "Contar la pausa desde el último envío de este flujo (y no desde el último mensaje del cliente)",
   },
   "no máximo 1× a cada": { es: "como máximo 1× cada" },
-  "Precisa ser maior que o mínimo e no máximo 10080 (7 dias).": {
-    es: "Tiene que ser mayor que el mínimo y como máximo 10080 (7 días).",
+  "Precisa ser maior que o mínimo e no máximo 43200 (30 dias).": {
+    es: "Tiene que ser mayor que el mínimo y como máximo 43200 (30 días).",
   },
   "Com um máximo, o fluxo só começa enquanto o silêncio for recente — por exemplo, entre 10 e 60 minutos depois da última mensagem do cliente. Quem está calado há mais tempo fica de fora. 0 = sem máximo.": {
     es: "Con un máximo, el flujo solo empieza mientras el silencio sea reciente — por ejemplo, entre 10 y 60 minutos después del último mensaje del cliente. Quien lleva más tiempo callado queda afuera. 0 = sin máximo.",

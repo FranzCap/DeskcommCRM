@@ -7836,7 +7836,7 @@
   "Precisa conter o campo do código — é onde o código curto entra antes de abrir o WhatsApp.": "Kod alanını içermelidir — kısa kod, WhatsApp açılmadan önce buraya girer.",
   "Precisa da permissão ads_read.": "ads_read yetkisi gerekir.",
   "Precisa de uma pessoa": "Bir kişiye ihtiyacı var",
-  "Precisa ser maior que o mínimo e no máximo 10080 (7 dias).": "Asgari değerden büyük ve en fazla 10080 (7 gün) olmalıdır.",
+  "Precisa ser maior que o mínimo e no máximo 43200 (30 dias).": "Asgari değerden büyük ve en fazla 43200 (30 gün) olmalıdır.",
   "Precisa usar o mesmo modelo com que o material foi indexado. Se divergir, a busca continua funcionando e devolve resultados errados — falha silenciosa, e por isso a troca é feita junto com a reindexação, não aqui.": "Materyalin dizinlendiği modelin aynısını kullanmalıdır. Uyuşmazsa arama çalışmaya devam eder ama yanlış sonuçlar döndürür — sessiz bir hatadır, bu yüzden değişiklik burada değil, yeniden dizinlemeyle birlikte yapılır.",
   "Preciso de info do cliente": "Müşteriden bilgi gerekiyor",
   "Preencha a descrição do item {n}.": "{n}. öğenin açıklamasını doldurun.",
