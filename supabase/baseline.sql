@@ -93548,3 +93548,21 @@ do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
 CREATE INDEX IF NOT EXISTS idx_prospecting_queue_items_followup_ativo
   ON public.prospecting_queue_items (organization_id, contact_id, status)
   WHERE finalidade = 'followup' AND status IN ('pending', 'reserved');
+
+-- 9529: Texto fixo e vínculo do fluxo no item da fila B2B (fila única, PR 4)
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9529.
+--
+-- O toque de texto fixo do fluxo nasce em prospecting_queue_items
+-- (finalidade='followup'): texto_fixo é o corpo autoral do nó (NULL = texto
+-- gerado pelo agente); followup_enrollment_id/followup_node_id são o vínculo
+-- para o tick devolver o desfecho à inscrição.
+ALTER TABLE public.prospecting_queue_items
+  ADD COLUMN IF NOT EXISTS texto_fixo text NULL,
+  ADD COLUMN IF NOT EXISTS followup_enrollment_id uuid NULL
+    REFERENCES public.followup_enrollments(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS followup_node_id text NULL;
+
+CREATE INDEX IF NOT EXISTS idx_prospecting_queue_items_followup_enrollment
+  ON public.prospecting_queue_items (followup_enrollment_id, status)
+  WHERE followup_enrollment_id IS NOT NULL AND status IN ('pending', 'reserved');

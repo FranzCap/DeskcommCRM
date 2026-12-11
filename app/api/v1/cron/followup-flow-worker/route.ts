@@ -35,27 +35,19 @@ import { audit } from "@/lib/audit";
 import { invalidarRetrato, recursoTemTrabalho } from "@/lib/cron/piso-ocioso";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createSupabaseAdminClient, runFollowupTick, type FollowupJobRequest, type TickSummary } from "@/lib/followup/engine";
+import {
+  createSupabaseAdminClient,
+  runFollowupTick,
+  type TickSummary,
+} from "@/lib/followup/engine";
 import { createSupabaseFollowupGateDb } from "@/lib/followup/agent-followup-gate";
 import { enviarTextoFixoPendente } from "@/lib/followup/enviar-texto-fixo";
+import { criarEnqueueJobFollowup } from "@/lib/followup/enfileirar-na-fila-b2b";
 import { encerrarRoteirosVencidos } from "@/lib/followup/atendimento";
 import { createSupabaseSilenceSweepDb, runSilenceSweep } from "@/lib/followup/silence-sweep";
 import { autorizaCron } from "@/lib/auth/cron-auth";
 
 export const dynamic = "force-dynamic";
-
-/** Insere o job followup_turn na fila existente (migration 0050) — consumido
- *  pelo handler já pronto em lib/agent-engine/agent/followup-turn.ts. */
-async function enqueueJob(job: FollowupJobRequest): Promise<void> {
-  const admin = createAdminClient();
-  const { error } = await admin.from("job_queue").insert({
-    organization_id: job.organization_id,
-    contact_id: job.contact_id,
-    kind: "followup_turn",
-    payload: job.payload,
-  });
-  if (error) throw new Error(error.message);
-}
 
 async function handle(req: NextRequest): Promise<Response> {
   const requestId = randomUUID();
@@ -68,7 +60,9 @@ async function handle(req: NextRequest): Promise<Response> {
   const deps = {
     db: createSupabaseAdminClient(admin),
     clock: () => new Date(),
-    enqueueJob,
+    // Fila única (PR 4): toque de texto fixo do fluxo nasce na fila B2B
+    // (mesma fila/teto/ritmo/registro); o resto segue para job_queue.
+    enqueueJob: criarEnqueueJobFollowup({ admin }),
   };
 
   // ─── O QUE TEM TRABALHO NESTA INSTALAÇÃO (#3694, crédito: @webtecnica) ────
@@ -108,7 +102,10 @@ async function handle(req: NextRequest): Promise<Response> {
       summary = await runFollowupTick(deps);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      logger.error("[followup-flow-worker.cron] runFollowupTick threw", { error: detail, requestId });
+      logger.error("[followup-flow-worker.cron] runFollowupTick threw", {
+        error: detail,
+        requestId,
+      });
       return fail("internal_error", detail, 500, { requestId });
     }
   }
@@ -178,7 +175,11 @@ async function handle(req: NextRequest): Promise<Response> {
       // para evitar (ver "Audit log" no CLAUDE.md, o histórico do
       // routing-worker/attendant-heartbeat).
       if (sweepSummary.enrolled) houveMovimento = true;
-      if (sweepSummary.enrolled || sweepSummary.pointers_gated_out || sweepSummary.skipped_existing) {
+      if (
+        sweepSummary.enrolled ||
+        sweepSummary.pointers_gated_out ||
+        sweepSummary.skipped_existing
+      ) {
         void audit({
           action: "followup.silence_sweep_run",
           organizationId: null,
@@ -191,7 +192,10 @@ async function handle(req: NextRequest): Promise<Response> {
       // Sweep falhando NUNCA aborta o tick — a resposta abaixo já reflete o
       // resultado de runFollowupTick, que rodou (e foi auditado) antes disto.
       const detail = err instanceof Error ? err.message : String(err);
-      logger.error("[followup-flow-worker.cron] runSilenceSweep threw", { error: detail, requestId });
+      logger.error("[followup-flow-worker.cron] runSilenceSweep threw", {
+        error: detail,
+        requestId,
+      });
     }
   }
 
@@ -210,7 +214,10 @@ async function handle(req: NextRequest): Promise<Response> {
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    logger.error("[followup-flow-worker.cron] encerrarRoteirosVencidos threw", { error: detail, requestId });
+    logger.error("[followup-flow-worker.cron] encerrarRoteirosVencidos threw", {
+      error: detail,
+      requestId,
+    });
   }
 
   // ponytail: instalação sem `agent-worker` (relógio HTTP, cron puro) não tem
@@ -222,7 +229,10 @@ async function handle(req: NextRequest): Promise<Response> {
       await enviarTextoFixoPendente(admin);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      logger.error("[followup-flow-worker.cron] enviarTextoFixoPendente threw", { error: detail, requestId });
+      logger.error("[followup-flow-worker.cron] enviarTextoFixoPendente threw", {
+        error: detail,
+        requestId,
+      });
     }
   }
 
@@ -237,7 +247,11 @@ async function handle(req: NextRequest): Promise<Response> {
       confirmation_sweep: confirmationSweep,
       // Diz, sem ambiguidade, se a rodada rodou: tick de minuto com três `false`
       // aqui é "nada ligado nesta instalação", não "o motor falhou calado".
-      recursos: { followup: followupLigado, followup_silencio: silencioLigado, fila_followup: filaLigada },
+      recursos: {
+        followup: followupLigado,
+        followup_silencio: silencioLigado,
+        fila_followup: filaLigada,
+      },
     },
     { requestId },
   );

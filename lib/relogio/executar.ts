@@ -8,11 +8,11 @@ import {
   aplicarRespostaInbound,
   createSupabaseAdminClient,
   runFollowupTick,
-  type FollowupJobRequest,
   type TickDeps,
 } from "@/lib/followup/engine";
 import { encerrarRoteirosVencidos } from "@/lib/followup/atendimento";
 import { enviarTextoFixoPendente } from "@/lib/followup/enviar-texto-fixo";
+import { criarEnqueueJobFollowup } from "@/lib/followup/enfileirar-na-fila-b2b";
 import type { EnrollmentRow } from "@/lib/followup/node-handlers";
 import { createSupabaseSilenceSweepDb, runSilenceSweep } from "@/lib/followup/silence-sweep";
 import { logger } from "@/lib/logger";
@@ -27,24 +27,16 @@ export type ResultadoDeTarefa = {
   detalhe?: string;
 };
 
-async function enfileirarFollowup(job: FollowupJobRequest): Promise<void> {
-  const admin = createAdminClient();
-  const { error } = await admin.from("job_queue").insert({
-    organization_id: job.organization_id,
-    contact_id: job.contact_id,
-    kind: "followup_turn",
-    payload: job.payload,
-  });
-  if (error) throw new Error(error.message);
-}
-
 /**
  * O claim do worker só pega `next_eval_at <= agora`. `match_reply` estaciona
  * com 15 min de graça — o SIM do lead chega ANTES disso e o relógio passava
  * batido. Aqui lemos a última inbound (gêmeos de telefone inclusive) e
  * avançamos quem já respondeu.
  */
-export async function aplicarRespostasQueChegaram(admin: SupabaseClient, deps: TickDeps): Promise<number> {
+export async function aplicarRespostasQueChegaram(
+  admin: SupabaseClient,
+  deps: TickDeps,
+): Promise<number> {
   // Org parada não avança fluxo (migration 0501 — o claim do motor também a pula).
   // O corte é no banco, ANTES do `limit`: o embed `!inner` + o filtro de
   // status. Filtrar só em memória deixaria as linhas da org parada (suspender não
@@ -62,8 +54,11 @@ export async function aplicarRespostasQueChegaram(admin: SupabaseClient, deps: T
   const linhas = (data ?? []).filter((row) =>
     ehOperante(
       statusDaOrgEmbutida(
-        (row as { organizations?: { status?: string | null } | Array<{ status?: string | null }> | null })
-          .organizations,
+        (
+          row as {
+            organizations?: { status?: string | null } | Array<{ status?: string | null }> | null;
+          }
+        ).organizations,
       ),
     ),
   );
@@ -116,7 +111,11 @@ export async function executarTickDoRelogio(): Promise<{
   const uma = async (id: string, fn: () => Promise<unknown>): Promise<void> => {
     try {
       const r = await fn();
-      tarefas.push({ id, ok: true, detalhe: r === undefined ? undefined : JSON.stringify(r).slice(0, 400) });
+      tarefas.push({
+        id,
+        ok: true,
+        detalhe: r === undefined ? undefined : JSON.stringify(r).slice(0, 400),
+      });
     } catch (err) {
       const detalhe = err instanceof Error ? err.message : String(err);
       logger.warn("[relogio] tarefa falhou", { id, error: detalhe });
@@ -135,7 +134,8 @@ export async function executarTickDoRelogio(): Promise<{
     const deps: TickDeps = {
       db: createSupabaseAdminClient(admin),
       clock: () => new Date(),
-      enqueueJob: enfileirarFollowup,
+      // Fila única (PR 4): mesma ponte do cron/inbound.
+      enqueueJob: criarEnqueueJobFollowup({ admin }),
     };
     const acordados = await aplicarRespostasQueChegaram(admin, deps);
     if (acordados > 0) {
