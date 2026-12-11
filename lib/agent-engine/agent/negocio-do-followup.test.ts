@@ -91,6 +91,88 @@ describe('blocoDoNegocio: o card do negócio chega ao turno de IA do fluxo', () 
     expect(bloco).toContain('INSS da obra');
   });
 
+  it('leva o dado real do lead com rótulo fixo, sem definição no funil', () => {
+    const bloco = blocoDoNegocio({
+      title: 'Padaria Central',
+      description: null,
+      stage_name: null,
+      custom_fields: {
+        cidade: 'Curitiba',
+        segmento: 'padaria',
+        site_url: 'https://exemplo.site/padaria',
+        tem_site: 'nao',
+        site_atual_url: '',
+        avaliacao: '4,8',
+        qtd_avaliacoes: 132,
+        comentarios_resumo: 'pão sempre fresquinho',
+        endereco: 'Rua das Flores, 100',
+        concorrente: 'Padaria do Bairro',
+        logo_real: 'nao',
+        dados_reais: 'nota, avaliações, endereço',
+        dados_genericos: 'logo, fotos',
+        fonte_dados: 'caio',
+        coletado_em: '2026-12-11',
+      },
+      pipeline_settings: { fields: [] },
+    });
+    expect(bloco).toContain('Cidade: Curitiba');
+    expect(bloco).toContain('Segmento: padaria');
+    expect(bloco).toContain('Link do site gerado: https://exemplo.site/padaria');
+    expect(bloco).toContain('Já tem site: nao');
+    expect(bloco).toContain('Avaliação: 4,8');
+    expect(bloco).toContain('Quantidade de avaliações: 132');
+    expect(bloco).toContain('Comentários de clientes (resumo): pão sempre fresquinho');
+    expect(bloco).toContain('Endereço: Rua das Flores, 100');
+    expect(bloco).toContain('Concorrente: Padaria do Bairro');
+    expect(bloco).toContain('Logo real: nao');
+    expect(bloco).toContain('Dados reais: nota, avaliações, endereço');
+    expect(bloco).toContain('Dados genéricos: logo, fotos');
+    expect(bloco).toContain('Fonte dos dados: caio');
+    expect(bloco).toContain('Coletado em: 2026-12-11');
+    // vazia não entra, nem o rótulo dela
+    expect(bloco).not.toContain('Site atual');
+    // a instrução curta acompanha o dado real
+    expect(bloco).toContain('nunca invente dado');
+    expect(bloco).toContain('Logo ou foto genérica nunca é a real');
+    expect(bloco).toContain('O link do site quem manda é você');
+  });
+
+  it('dado real vazio, objeto e array ficam fora; chave fora da lista também', () => {
+    const bloco = blocoDoNegocio({
+      ...CARD_DA_OBRA,
+      custom_fields: {
+        cidade: '   ',
+        avaliacao: { nota: 4.8 },
+        comentarios_resumo: ['bom', 'ótimo'],
+        concorrente: null,
+        chave_solta: 'não entra',
+      },
+      pipeline_settings: { fields: [] },
+    });
+    expect(bloco).not.toContain('Cidade:');
+    expect(bloco).not.toContain('Avaliação:');
+    expect(bloco).not.toContain('Comentários de clientes');
+    expect(bloco).not.toContain('Concorrente:');
+    expect(bloco).not.toContain('não entra');
+    // sem dado real, a instrução dele não custa token
+    expect(bloco).not.toContain('Dado real do lead acima');
+  });
+
+  it('não duplica chave que o funil já declarou com ia_pode_ler', () => {
+    const bloco = blocoDoNegocio({
+      ...CARD_DA_OBRA,
+      custom_fields: { cidade: 'Curitiba', avaliacao: '4,8' },
+      pipeline_settings: {
+        fields: [{ key: 'cidade', label: 'Cidade do negócio', type: 'text', ia_pode_ler: true }],
+      },
+    });
+    expect(bloco).toContain('Cidade do negócio: Curitiba');
+    expect(bloco).not.toContain('\nCidade: Curitiba');
+    expect(bloco.match(/Curitiba/g)).toHaveLength(1);
+    // a outra chave da lista continua entrando pelo rótulo fixo
+    expect(bloco).toContain('Avaliação: 4,8');
+  });
+
   it('não acrescenta nada quando não há negócio, ou o card só tem título', () => {
     expect(blocoDoNegocio(null)).toBe('');
     expect(

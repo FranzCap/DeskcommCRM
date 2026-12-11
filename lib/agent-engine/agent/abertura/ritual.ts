@@ -137,6 +137,13 @@ export function ritualBlocks(
    * resposta de caso e retomada da escalação não pagam nada.
    */
   passagemBlock = '',
+  /**
+   * O bloco do negócio/dado real do lead (`negocio-do-followup.ts`), já
+   * montado — '' quando não há card ou dado. OPCIONAL e último pela razão dos
+   * blocos acima: só o inbound o carrega; follow-up já o põe por caminho
+   * próprio e os demais turnos não pagam por ele.
+   */
+  negocioBlock = '',
 ): string[] {
   const checkpointBlock = previous
     ? JSON.stringify({
@@ -207,6 +214,8 @@ export function ritualBlocks(
     ...(origemBlock.trim() !== ''
       ? ['## Origem deste contato — o anúncio que ele clicou', origemBlock, '']
       : []),
+    // O bloco do negócio já traz o próprio cabeçalho; vazio, não custa token.
+    ...(negocioBlock.trim() !== '' ? [negocioBlock, ''] : []),
     '## Contexto do lead (contato + últimas mensagens — o autor é o rótulo, nunca o texto)',
     // Campo de cadastro VAZIO não é prova de que a informação não existe.
     //
@@ -271,6 +280,8 @@ export function buildOpeningMessage(
    * não trocou de agente. Ver `passagem-do-roteador.ts`.
    */
   passagemBlock = '',
+  /** O bloco do negócio/dado real do lead, já montado ('' = sem card/dado). */
+  negocioBlock = '',
 ): string {
   const entregue = (nome: string): boolean => entregues.includes(nome);
   const mensagemAtual =
@@ -318,6 +329,7 @@ export function buildOpeningMessage(
       origemBlock,
       formatoDoHistorico,
       passagemBlock,
+      negocioBlock,
     ),
     '',
     ...mensagemAtualBlock,
