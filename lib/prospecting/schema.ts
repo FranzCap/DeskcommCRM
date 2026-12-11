@@ -179,6 +179,15 @@ export const campaignConfigSchema = z
     // `instruction`, e ela não vira ângulo de venda de site.
     usar_ficha_digital: z.boolean().optional(),
     daily_limit: LIMITE_DIARIO.default(10),
+    // FOLLOW-UP EM DIAS — quantos dias depois do envio a fila agenda o
+    // follow-up da abordagem (knob da campanha; o leitor em
+    // `tenant-config-fralib.ts` usa 2 quando ausente). Opcional de propósito,
+    // espelhando o lado FraLib (`tenant-config-fralib.ts:77`): ausente = 2, e
+    // configuração gravada antes desta chave existir segue byte a byte igual.
+    // Sem ela aqui, o `.strict()` recusava o config inteiro quando o sync do
+    // FraLib gravava a chave — e a campanha pausava sozinha com «Falha
+    // inesperada no envio» (10/dez, tenant 6).
+    followup_days: z.number().int().min(1).max(30).optional(),
     interval_minutes: INTERVALO_MINUTOS.default(15),
     /**
      * A JANELA DA CAMPANHA (#4830, saída 1) — dias e horas em que ESTA campanha
