@@ -177,6 +177,7 @@ import {
   planejarConhecimentoDoTurno,
 } from './modo-de-conhecimento';
 import { buildOrigemBlock } from './abertura/origem-do-contato';
+import { carregarBlocoDoNegocio } from './negocio-do-followup';
 import { agendaNoFechamento } from './abertura/agenda-no-fechamento';
 import { applyScheduleFollowup, type FollowupWindowKnobs } from './schedule-followup';
 import { iniciarAbordagemIndicado } from './iniciar-abordagem-indicado';
@@ -2284,6 +2285,12 @@ export interface AgentTurnInput {
      * monta um ritual à mão (testes, follow-up, resposta de caso) não o calcula.
      */
     passagemBlock?: string;
+    /**
+     * O bloco do negócio/dado real do lead (`negocio-do-followup.ts`), já
+     * montado — '' na prévia/sandbox e quando não há card ou dado. Opcional
+     * pela razão de `passagemBlock`: quem monta um ritual à mão não o carrega.
+     */
+    negocioBlock?: string;
     /** Texto exato da mensagem que acordou este turno inbound. */
     currentInboundText?: string;
     /**
@@ -4533,13 +4540,24 @@ async function executarTurnoDoAgente(
     knowledgeSourceIds: agentConfig?.knowledgeSourceIds ?? [],
     activeKbVersionId: agentConfig?.activeKbVersionId ?? null,
   });
-  const [notesIndexBlock, compromissosBlock, origemBlock, noteIdRows, indiceDeConhecimentoBlock] =
+  const [notesIndexBlock, compromissosBlock, [origemBlock, negocioBlock], noteIdRows, indiceDeConhecimentoBlock] =
     await Promise.all([
       notasDaPrevia
         ? notasDaPrevia.bloco
         : buildNotesIndexBlock(pool, tenantId, leadId, deps.knobs.notesIndexMaxTokens),
       preview?.kind === 'sandbox' ? '' : buildCompromissosBlock(pool, tenantId, leadId, new Date()),
-      preview ? '' : buildOrigemBlock(pool, tenantId, leadId, new Date()),
+      // Origem e dado real do lead (cidade, avaliação, link do site gerado…)
+      // do card do negócio, em SÉRIE no mesmo trilho: sem o bloco do negócio o
+      // turno inbound falava genérico, porque o contexto do lead não lê
+      // `custom_fields` — mas trilho novo estouraria o teto de 4 consultas em
+      // voo do turno (tests/unit/turno-le-em-paralelo.test.ts). `leadId` é o
+      // contactId por valor (ver o aviso acima). Prévia/sandbox: blocos
+      // vazios. Falha de leitura vira bloco vazio dentro do próprio carregador.
+      preview
+        ? (['', ''] as const)
+        : buildOrigemBlock(pool, tenantId, leadId, new Date()).then(
+            async (origem) => [origem, await carregarBlocoDoNegocio(pool, tenantId, leadId, runLog)] as const,
+          ),
       preview
         ? null
         : pool
@@ -7727,6 +7745,7 @@ async function executarTurnoDoAgente(
       origemBlock,
       passagemBlock,
       formatoDoHistorico: deps.knobs.historyFormat ?? 'json',
+      negocioBlock,
       ...(currentInboundText !== null ? { currentInboundText } : {}),
       // #2729 — o autor da mensagem canônica, quando ela é de grupo. Vai junto
       // do texto: sem ele o modelo ouve a voz e não sabe de quem é.
@@ -8957,6 +8976,9 @@ export async function runAgentPreview(
             undefined,
             '',
             formatoDoHistorico,
+            '',
+            // Prévia/sandbox: sem bloco do negócio/dado real.
+            '',
           ),
       },
       preview,
@@ -9211,6 +9233,7 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
         currentInboundSender,
         formatoDoHistorico,
         passagemBlock,
+        negocioBlock,
       }) =>
         buildOpeningMessage(
           previous,
@@ -9225,6 +9248,7 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
           origemBlock,
           formatoDoHistorico,
           passagemBlock,
+          negocioBlock,
         ),
     });
   };

@@ -24,6 +24,13 @@
  * não declara fica de fora — sem rótulo não há como o modelo saber o que o
  * valor significa. Arquivo fica de fora: é URL de storage, não contexto.
  *
+ * EXCEÇÃO — DADO REAL DO LEAD: as chaves de `DADOS_REAIS_DO_LEAD` são dado
+ * comercial da plataforma (cidade, avaliação, link do site gerado…), gravadas
+ * pelo webhook de captação com significado fixo, e entram com rótulo fixo sem
+ * depender de definição no funil — sem elas o turno inbound falava genérico,
+ * porque `custom_fields` nunca chegava ao contexto. Se o funil já declarou a
+ * mesma chave com `ia_pode_ler`, vale a declaração (sem duplicar a linha).
+ *
  * NUNCA DERRUBA O TURNO: o bloco é ACRÉSCIMO. Falhou a leitura, o turno segue
  * exatamente como era antes deste arquivo existir (ver `carregarBlocoDoNegocio`).
  */
@@ -47,6 +54,40 @@ function textoLimpo(v: unknown): string | null {
   if (typeof v !== 'string') return null;
   const t = v.trim();
   return t === '' ? null : t;
+}
+
+/**
+ * Dado real do lead: chave de `custom_fields` → rótulo fixo no prompt.
+ *
+ * Conjunto fechado de propósito: é o que o emissor (coleta/pesquisa) grava via
+ * webhook, sempre escalar. Chave nova de dado real entra AQUI, com rótulo —
+ * nunca por varredura de `custom_fields` inteiro, que levaria ao modelo campo
+ * sem consentimento do funil.
+ */
+export const DADOS_REAIS_DO_LEAD: ReadonlyArray<readonly [string, string]> = [
+  ['cidade', 'Cidade'],
+  ['segmento', 'Segmento'],
+  ['site_url', 'Link do site gerado'],
+  ['tem_site', 'Já tem site'],
+  ['site_atual_url', 'Site atual'],
+  ['avaliacao', 'Avaliação'],
+  ['qtd_avaliacoes', 'Quantidade de avaliações'],
+  ['comentarios_resumo', 'Comentários de clientes (resumo)'],
+  ['endereco', 'Endereço'],
+  ['concorrente', 'Concorrente'],
+  ['logo_real', 'Logo real'],
+  ['dados_reais', 'Dados reais'],
+  ['dados_genericos', 'Dados genéricos'],
+  ['fonte_dados', 'Fonte dos dados'],
+  ['coletado_em', 'Coletado em'],
+];
+
+/** Escalar legível do dado real; objeto/array e vazio ficam fora (`null`). */
+function valorDoDadoReal(valor: unknown): string | null {
+  if (typeof valor === 'boolean') return valor ? 'Sim' : 'Não';
+  if (typeof valor === 'number') return Number.isFinite(valor) ? String(valor) : null;
+  if (typeof valor === 'string') return textoLimpo(valor);
+  return null;
 }
 
 function rotuloDaOpcao(campo: CustomFieldDef, valor: unknown): string {
@@ -86,10 +127,27 @@ export function blocoDoNegocio(negocio: NegocioDoFollowup | null): string {
   // Só os campos que o dono do funil marcou "A IA pode ler" (#4669): a marca é
   // consentimento, e campo sem a marca fica no card — documento, dado de saúde,
   // observação interna não vão ao modelo por este caminho.
-  const campos = camposLiberadosParaIa(camposDoFunil(negocio.pipeline_settings), 'negocio');
+  const declarados = camposDoFunil(negocio.pipeline_settings);
+  const campos = camposLiberadosParaIa(declarados, 'negocio');
   for (const campo of campos) {
     const v = valorLegivel(campo, custom[campo.key]);
     if (v !== null) linhas.push(`${campo.label}: ${v}`);
+  }
+
+  // Dado real do lead (ver `DADOS_REAIS_DO_LEAD`): entra com rótulo fixo mesmo
+  // sem definição no funil. Chave que o funil já declarou com `ia_pode_ler`
+  // não duplica — a linha dela já saiu (ou ficou vazia) pelo caminho acima.
+  const jaDeclaradas = new Set(
+    declarados.filter((campo) => campo.ia_pode_ler === true).map((campo) => campo.key),
+  );
+  let temDadoReal = false;
+  for (const [chave, rotulo] of DADOS_REAIS_DO_LEAD) {
+    if (jaDeclaradas.has(chave)) continue;
+    const v = valorDoDadoReal(custom[chave]);
+    if (v !== null) {
+      linhas.push(`${rotulo}: ${v}`);
+      temDadoReal = true;
+    }
   }
 
   const descricaoInteira = textoLimpo(negocio.description);
@@ -109,6 +167,13 @@ export function blocoDoNegocio(negocio: NegocioDoFollowup | null): string {
     '## Negócio deste contato (card do CRM)',
     'O que a equipe registrou no card. É contexto INTERNO: use-o para personalizar a mensagem,',
     'sem copiar as anotações nem expor detalhe que o cliente não deveria ler. Não invente o que não está aqui.',
+    ...(temDadoReal
+      ? [
+          'Dado real do lead acima: cite um fato real quando falar do negócio dele e nunca invente dado. ' +
+            'Logo ou foto genérica nunca é a real — não afirme que é; peça o material do cliente para trocar. ' +
+            'O link do site quem manda é você.',
+        ]
+      : []),
     ...linhas,
   ].join('\n');
 }
@@ -136,7 +201,7 @@ export async function carregarBlocoDoNegocio(
     );
     return blocoDoNegocio(rows?.[0] ?? null);
   } catch (err) {
-    log?.warn('bloco do negócio fora do turno de follow-up — leitura falhou', {
+    log?.warn('bloco do negócio fora do turno — leitura falhou', {
       error: err instanceof Error ? err.message : String(err),
     });
     return '';
