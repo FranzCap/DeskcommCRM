@@ -12,6 +12,7 @@ import {
   previewGateContext,
   type TurnPreview,
 } from './preview';
+import { carregarBlocoDoLeadResposta } from './contexto-do-lead-resposta';
 import { etiquetarProdutoAposEnvio } from './etiqueta-apos-envio';
 import { textosDoClienteNoHistorico } from './pedido-de-audio';
 import { claimOfJob } from '../queue/claim';
@@ -1655,6 +1656,8 @@ export interface BlocosDoSistemaDoTurno {
   previewKind: TurnPreview['kind'] | null;
   idioma: Idioma;
   blocoDaVoz: string | null;
+  /** O dado do lead (negócio + site + cidade) — vazio quando não há dado. */
+  blocoDoLead?: string | null;
 }
 
 /**
@@ -1692,6 +1695,7 @@ export function blocosDoSistemaDoTurno(input: BlocosDoSistemaDoTurno): string[] 
   blocos.push(input.promptDoAgente);
   if (input.previewKind !== null) blocos.push(blocoDoModoDePrevia(input.previewKind));
   if (input.blocoDaVoz !== null) blocos.push(input.blocoDaVoz);
+  if (input.blocoDoLead) blocos.push(input.blocoDoLead);
   blocos.push(diretivaDeIdioma(input.idioma));
   return blocos;
 }
@@ -3840,6 +3844,15 @@ async function executarTurnoDoAgente(
           preview?.kind === 'sandbox' ? null : await getLeadState(pool, tenantId, leadId),
         ] as const)(),
     ]);
+  // O dado do lead (negócio + site + cidade) para o turno de RESPOSTA: o
+  // modelo recebia só contato + histórico e omitia ou inventava o resto.
+  // Acréscimo puro — falha de leitura vira string vazia e o turno segue.
+  //
+  // FORA do Promise.all da abertura de propósito: as três leituras do
+  // carregador correm juntas (3 em voo) e os quatro trilhos já ocupam o
+  // teto de 4 consultas em voo por turno — somar os dois dava 7. Aqui,
+  // depois da abertura e antes do contexto, o pico é só o dele (3).
+  const blocoDoLead = await carregarBlocoDoLeadResposta(pool, tenantId, leadId, input.conversationId, runLog);
   // A mensagem canônica do job: o TEXTO que este turno responde e, num grupo,
   // QUEM a escreveu (#2729). As duas saem da mesma linha, numa leitura só.
   const currentInboundText = inboundDoJob === null ? null : inboundDoJob.body;
@@ -3927,6 +3940,7 @@ async function executarTurnoDoAgente(
     previewKind: preview?.kind ?? null,
     idioma: idiomaDaOrg,
     blocoDaVoz,
+    blocoDoLead,
   });
   // #4260, item 1: a passada de idioma vem DEPOIS da montagem — uma passada só,
   // por dicionário (chave = o texto em português), nunca um `idioma` por `push`.

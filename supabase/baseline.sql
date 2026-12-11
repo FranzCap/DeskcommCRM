@@ -93535,3 +93535,22 @@ GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, serv
 -- tabela já existiria quando a varredura rodasse — e instalação e atualização
 -- chegariam a conjuntos diferentes).
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
+
+-- 9528: concorrente e avaliacao legíveis pela IA nos funis SDR
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9528.
+--
+-- Declara os campos `concorrente` e `avaliacao` (com `ia_pode_ler: true`) nos
+-- funis "Prospeccao SDR & Demonstracao" de todos os tenants, para que o turno
+-- de resposta receba os dados reais do card do negócio. Só acrescenta a chave
+-- que ainda não existe; funil que já tem não é tocado, e reaplicar não duplica.
+-- Não cria tabela, então não precisa da varredura das travas do suporte.
+update public.crm_pipelines p
+   set settings = jsonb_set(
+         coalesce(p.settings, '{}'::jsonb),
+         '{fields}',
+         coalesce(p.settings->'fields', '[]'::jsonb)
+         || (case when coalesce(p.settings->'fields', '[]'::jsonb) @> '[{"key":"concorrente"}]'::jsonb then '[]'::jsonb else '[{"key":"concorrente","type":"text","label":"Concorrente","ia_pode_ler":true}]'::jsonb end)
+         || (case when coalesce(p.settings->'fields', '[]'::jsonb) @> '[{"key":"avaliacao"}]'::jsonb then '[]'::jsonb else '[{"key":"avaliacao","type":"text","label":"Avaliação","ia_pode_ler":true}]'::jsonb end)
+       )
+ where p.name = 'Prospeccao SDR & Demonstracao';
