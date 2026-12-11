@@ -311,6 +311,21 @@ export interface SilenceSweepDb {
    * continua tratado no insert: ele cobre a corrida, não o caso comum.
    */
   loadContatosComInscricaoViva(orgId: string, contactIds: string[]): Promise<Set<string>>;
+  /**
+   * Dos `contactIds`, os que JÁ têm um follow-up ATIVO na fila (`pending` ou
+   * `reserved`, `finalidade='followup'`) — o outro lado do dedup estendido
+   * (fila única, item 3): inscrever no fluxo quem já vai receber o follow-up
+   * da fila seria o SEGUNDO follow-up sobre o mesmo contato, com texto e
+   * ritmo diferentes.
+   *
+   * OPCIONAL e fail-open (ausente = conjunto vazio = comportamento de antes):
+   * os falsos de teste implementam só o que medem, e a ausência aqui não é
+   * guarda de segurança — o pior caso é inscrever quem já tem follow-up na
+   * fila, que o dedup do enqueue (`followup_em_andamento_no_fluxo`, no outro
+   * sentido) ainda barra quando a fila tentar agendar o dela. O índice
+   * `idx_prospecting_queue_items_followup_ativo` serve esta leitura.
+   */
+  loadContatosComFollowupNaFila?(orgId: string, contactIds: string[]): Promise<Set<string>>;
   /** Insere o enrollment nascendo no nó trigger; `inserted:false` = 23505 (já vivo nesse pointer) → skip. */
   insertEnrollment(input: {
     organization_id: string;
@@ -342,6 +357,8 @@ export interface SilenceSweepSummary {
   skipped_resposta_a_automacao: number;
   /** Silenciosos que já bateram o teto de repetições deste fluxo. */
   skipped_teto_de_repeticoes: number;
+  /** Silenciosos que já têm um follow-up ativo na fila (dedup estendido, fila única item 3). */
+  skipped_followup_na_fila: number;
   /**
    * Silenciosos cujo canal (número da conversa) não tem nenhum agente publicado
    * armando este fluxo (#3852). Antes, eles eram inscritos com o agente do OUTRO
@@ -377,6 +394,7 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
     skipped_sem_resposta_da_equipe: 0,
     skipped_resposta_a_automacao: 0,
     skipped_teto_de_repeticoes: 0,
+    skipped_followup_na_fila: 0,
     skipped_sem_agente_no_canal: 0,
     pointers_failed: 0,
   };
@@ -489,6 +507,12 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
             new Map(contactIds.map((id) => [id, teto])))
           : new Map<string, number>();
       const comInscricaoViva = await db.loadContatosComInscricaoViva(pointer.organization_id, contactIds);
+      // Dedup estendido (fila única, item 3): quem já tem follow-up ativo na
+      // fila não é inscrito no fluxo. Fail-open: método ausente no adapter =
+      // conjunto vazio, comportamento de antes (ver o contrato do método).
+      const comFollowupNaFila =
+        (await db.loadContatosComFollowupNaFila?.(pointer.organization_id, contactIds)) ??
+        new Set<string>();
 
       for (const contactId of contactIds) {
         if (comRetorno.has(contactId)) {
@@ -528,6 +552,14 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
         // só que agora sem a tentativa que o banco recusaria.
         if (comInscricaoViva.has(contactId)) {
           summary.skipped_existing++;
+          continue;
+        }
+        // Dedup estendido (fila única, item 3): o follow-up da fila já está
+        // a caminho — inscrever no fluxo seria o segundo follow-up sobre o
+        // mesmo contato. Fica para a próxima varredura, quando o item da fila
+        // já tiver saído (ou morrido).
+        if (comFollowupNaFila.has(contactId)) {
+          summary.skipped_followup_na_fila++;
           continue;
         }
         // #3852: a decisão do agente é do CANAL desta conversa. Sem canal
@@ -964,6 +996,22 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
     // regra faz e que o índice único cobra no INSERT.
     loadContatosComInscricaoViva(orgId, contactIds) {
       return lerContatosComInscricaoViva(admin, orgId, contactIds);
+    },
+
+    // Dedup estendido (fila única, item 3): quem já tem follow-up ativo na
+    // fila não é inscrito no fluxo. O índice
+    // `idx_prospecting_queue_items_followup_ativo` serve esta leitura.
+    async loadContatosComFollowupNaFila(orgId, contactIds) {
+      if (contactIds.length === 0) return new Set<string>();
+      const { data, error } = await admin
+        .from("prospecting_queue_items")
+        .select("contact_id")
+        .eq("organization_id", orgId)
+        .eq("finalidade", "followup")
+        .in("status", ["pending", "reserved"])
+        .in("contact_id", contactIds);
+      if (error) throw new Error(error.message);
+      return new Set((data ?? []).map((row: { contact_id: string }) => row.contact_id));
     },
 
     loadContatosComRetornoVivo(orgId, folgaMs) {

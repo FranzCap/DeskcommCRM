@@ -219,6 +219,33 @@ describe("enfileirarItemFilaB2B — rewire: o agente sai da origem, não do cham
   });
 });
 
+describe("enfileirarItemFilaB2B — prioridade: follow-up passa primeiro (fila única, item 3)", () => {
+  // Ordem das colunas do INSERT: org, tenant, lead, origin, finalidade,
+  // priority, status, ...
+  const PRIORITY = 5;
+
+  it("follow-up site_gerado nasce com prioridade 110 (10 da origem + 100 do bônus)", async () => {
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ finalidade: "followup" }));
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[PRIORITY]).toBe(110);
+  });
+
+  it("abordagem site_gerado continua com prioridade 10 (sem bônus)", async () => {
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[PRIORITY]).toBe(10);
+  });
+
+  it("follow-up hunter_b2b nasce com prioridade 105 (5 da origem + 100 do bônus)", async () => {
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ origin: "hunter_b2b", finalidade: "followup" }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[PRIORITY]).toBe(105);
+  });
+});
+
 describe("enfileirarItemFilaB2B — contato_indicado", () => {
   // Ordem das colunas do INSERT: org, tenant, lead, origin, finalidade,
   // priority, status, campaign, channel, agent_id, contact, conversation,

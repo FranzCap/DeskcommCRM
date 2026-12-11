@@ -201,6 +201,9 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("INSERT INTO public.prospecting_queue_items")) return { rows: [{ id: "q-followup" }] };
   if (s.includes("FROM public.messages")) return { rows: [{ body: "Olá! Primeira mensagem." }] };
   if (s.includes("prospecting_queue_events")) return { rows: [] };
+  // Dedup estendido (fila única, item 3): enrollment vivo no fluxo?
+  // Sem enrollment vivo nestes testes — o follow-up da fila é agendado.
+  if (s.includes("FROM public.followup_enrollments")) return { rows: [] };
   // UPDATEs de status / next_send_at / sticky
   if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
     return { rows: [] };

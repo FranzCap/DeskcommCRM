@@ -283,6 +283,9 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
     if (mocks.ledgerFalha) throw new Error("pacing_ledger fora do ar");
     return { rows: [] };
   }
+  // Dedup estendido (fila única, item 3): enrollment vivo no fluxo?
+  // Sem enrollment vivo nestes testes — o follow-up da fila é agendado.
+  if (s.includes("FROM public.followup_enrollments")) return { rows: [] };
   // UPDATEs de status / next_send_at / sticky
   if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
     return { rows: [] };

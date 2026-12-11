@@ -41,6 +41,14 @@ const CONVERSA_RESERVA = "71000000-0000-4000-8000-000000000077";
 const CONVERSA_ABORDAGEM = "71000000-0000-4000-8000-000000000078";
 const ITEM_RESERVA = "71000000-0000-4000-8000-000000000079";
 const ITEM_ABORDAGEM = "71000000-0000-4000-8000-00000000007a";
+const CONTATO_HOJE = "71000000-0000-4000-8000-00000000007c";
+const CONTATO_ONTEM = "71000000-0000-4000-8000-00000000007d";
+const CONVERSA_HOJE = "71000000-0000-4000-8000-00000000007e";
+const CONVERSA_ONTEM = "71000000-0000-4000-8000-00000000007f";
+const ITEM_ABORDAGEM_HOJE = "71000000-0000-4000-8000-000000000080";
+const ITEM_ABORDAGEM_ONTEM = "71000000-0000-4000-8000-000000000081";
+const ITEM_FOLLOWUP_HOJE = "71000000-0000-4000-8000-000000000082";
+const ITEM_FOLLOWUP_ONTEM = "71000000-0000-4000-8000-000000000083";
 
 // Texto VERBATIM de `reservarProximoItemFilaB2B`
 // (lib/prospecting/fila-b2b-store.ts), com $1 substituído pelo literal da org.
@@ -61,6 +69,20 @@ WITH candidate AS (
      AND (q.next_send_at IS NULL OR q.next_send_at <= now())
      AND (c.id IS NULL OR c.status = 'running')
      AND (s.id IS NULL OR s.status = 'WORKING')
+     -- NUNCA OS DOIS NO MESMO DIA (fila única, item 3): se o contato já
+     -- recebeu o OUTRO tipo hoje (abordagem ou follow-up), o item fica para
+     -- amanhã — sem reservar à toa (não queima attempts). O corte de dia
+     -- é o mesmo de tetoDiarioAtingido (America/Sao_Paulo).
+     AND NOT EXISTS (
+       SELECT 1 FROM public.prospecting_queue_items outro
+        WHERE outro.organization_id = q.organization_id
+          AND outro.contact_id = q.contact_id
+          AND outro.id <> q.id
+          AND outro.status = 'sent'
+          AND outro.finalidade <> q.finalidade
+          AND outro.sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                               AT TIME ZONE 'America/Sao_Paulo'
+     )
    ORDER BY q.priority DESC, q.created_at ASC
    FOR UPDATE OF q SKIP LOCKED
    LIMIT 1
@@ -214,5 +236,66 @@ describe("fila B2B: as colunas de id são uuid, não text (migration 9523)", () 
       `a varredura não devolveu a abordagem enviada há 3 dias — o join com conversations recusou ou o filtro barrou: ${saida}`,
     ).toHaveLength(1);
     expect(linhas[0]?.split("|")[0]).toBe(ITEM_ABORDAGEM);
+  });
+
+  it("a reserva não pega o follow-up do contato que já recebeu a abordagem HOJE — e pega o de ontem (fila única, item 3)", () => {
+    // Dois contatos, cada um com abordagem enviada + follow-up pendente. O
+    // de HOJE foi abordado hoje (sent_at = now()); o de ONTEM, ontem. A
+    // reserva tem que devolver SÓ o de ontem: o de hoje já recebeu um envio
+    // hoje e fica para amanhã. Semeado aqui (não no beforeAll) para não
+    // roubar a vez do ITEM_RESERVA no caso da reserva acima.
+    sql(`
+    INSERT INTO public.contacts (id, organization_id, name)
+    VALUES ('${CONTATO_HOJE}', '${ORG}', 'Contato Fila UUID 9523 Hoje'),
+           ('${CONTATO_ONTEM}', '${ORG}', 'Contato Fila UUID 9523 Ontem')
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.conversations (id, organization_id, contact_id, channel_session_id, status)
+    VALUES ('${CONVERSA_HOJE}', '${ORG}', '${CONTATO_HOJE}', '${SESSAO}', 'open'),
+           ('${CONVERSA_ONTEM}', '${ORG}', '${CONTATO_ONTEM}', '${SESSAO}', 'open')
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.prospecting_queue_items
+      (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
+       campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
+       legal_basis_id, idempotency_key, sent_at)
+    VALUES ('${ITEM_ABORDAGEM_HOJE}', '${ORG}', 2, 'lead-hoje-9523', 'site_gerado', 'abordagem_inicial', 10, 'sent',
+            '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_HOJE}', '${CONVERSA_HOJE}',
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem-hoje', now()),
+           ('${ITEM_ABORDAGEM_ONTEM}', '${ORG}', 2, 'lead-ontem-9523', 'site_gerado', 'abordagem_inicial', 10, 'sent',
+            '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_ONTEM}', '${CONVERSA_ONTEM}',
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem-ontem', now() - interval '1 day')
+    ON CONFLICT (id) DO NOTHING;
+
+    INSERT INTO public.prospecting_queue_items
+      (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
+       campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
+       legal_basis_id, idempotency_key)
+    VALUES ('${ITEM_FOLLOWUP_ONTEM}', '${ORG}', 2, 'lead-ontem-9523', 'site_gerado', 'followup', 110, 'pending',
+            '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_ONTEM}', '${CONVERSA_ONTEM}',
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-followup-ontem'),
+           ('${ITEM_FOLLOWUP_HOJE}', '${ORG}', 2, 'lead-hoje-9523', 'site_gerado', 'followup', 110, 'pending',
+            '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_HOJE}', '${CONVERSA_HOJE}',
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-followup-hoje')
+    ON CONFLICT (id) DO NOTHING;
+    `);
+
+    // 1ª reserva: o de ontem (mesma prioridade, semeado primeiro).
+    const primeira = sql(`${RESERVA_SQL};`);
+    const linhasPrimeira = primeira.split("\n").filter((l) => l && !l.startsWith("UPDATE "));
+    expect(
+      linhasPrimeira,
+      `a reserva não devolveu o follow-up de ontem — o anti-join do mesmo dia barrou quem não devia: ${primeira}`,
+    ).toHaveLength(1);
+    expect(linhasPrimeira[0]?.split("|")[0]).toBe(ITEM_FOLLOWUP_ONTEM);
+
+    // 2ª reserva: o de ontem já está reserved; o de hoje continua bloqueado
+    // pelo envio de hoje — nada a reservar.
+    const segunda = sql(`${RESERVA_SQL};`);
+    const linhasSegunda = segunda.split("\n").filter((l) => l && !l.startsWith("UPDATE "));
+    expect(
+      linhasSegunda,
+      `a reserva devolveu o follow-up de hoje — o contato já recebeu a abordagem hoje: ${segunda}`,
+    ).toHaveLength(0);
   });
 });

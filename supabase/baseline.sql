@@ -93535,3 +93535,16 @@ GRANT SELECT, INSERT, UPDATE ON public.contatos_indicados TO authenticated, serv
 -- tabela já existiria quando a varredura rodasse — e instalação e atualização
 -- chegariam a conjuntos diferentes).
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;
+
+-- 9528: Índice de follow-up ativo na fila (fila única, item 3)
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9528.
+--
+-- A varredura de silêncio (`loadContatosComFollowupNaFila`) lê
+-- `prospecting_queue_items` por (organization_id, contact_id) com
+-- finalidade='followup' e status pending/reserved — sem índice, cada
+-- varredura varre a tabela inteira. O índice parcial cobre exatamente essa
+-- leitura; itens `sent`/`failed`/`cancelled` ficam fora dele.
+CREATE INDEX IF NOT EXISTS idx_prospecting_queue_items_followup_ativo
+  ON public.prospecting_queue_items (organization_id, contact_id, status)
+  WHERE finalidade = 'followup' AND status IN ('pending', 'reserved');
