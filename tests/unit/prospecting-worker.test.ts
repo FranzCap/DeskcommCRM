@@ -522,6 +522,44 @@ describe("gradual outreach", () => {
   });
 });
 
+describe("trava do agente após o primeiro envio (#36)", () => {
+  // O carimbo que o turno lê (`resolve-turn-agent.ts`, sticky): sem ele, a
+  // resposta do lead cai no roteador, que classifica a INTENÇÃO — e um lead
+  // hunter perguntando preço vira SaaS. A fila B2B já grava o dela
+  // (`fila-b2b-store.ts`); a prospecção clássica não gravava nada.
+  const carimbos = (db: ReturnType<typeof database>) =>
+    db.query.mock.calls.filter(([q]) => q.includes("active_ai_agent_id"));
+
+  it("primeiro envio confirmado grava o agente da campanha como ativo na conversa", async () => {
+    const db = database();
+    await sendNextCandidate({} as never, db as never, {} as never, campaign);
+    const gravados = carimbos(db);
+    expect(gravados).toHaveLength(1);
+    // Só trava quando ainda não há agente ativo: o sticky do roteador e a
+    // passagem explícita nunca são sobrescritos por uma abordagem.
+    expect(gravados[0]?.[0]).toContain("active_ai_agent_id is null");
+    expect(gravados[0]?.[1]).toEqual([
+      campaign.organization_id,
+      candidate.conversation_id,
+      id,
+    ]);
+  });
+
+  it("envio não confirmado não trava agente nenhum", async () => {
+    mocks.send.mockResolvedValue({ status: "failed" });
+    const db = database();
+    await sendNextCandidate({} as never, db as never, {} as never, campaign);
+    expect(carimbos(db)).toHaveLength(0);
+  });
+
+  it("mensagem presa na fila do canal não trava agente nenhum", async () => {
+    mocks.send.mockResolvedValue({ status: "queued" });
+    const db = database();
+    await sendNextCandidate({} as never, db as never, {} as never, campaign);
+    expect(carimbos(db)).toHaveLength(0);
+  });
+});
+
 /*
  * A ABERTURA DA CAMPANHA TAMBÉM É "ESTILO DE RESPOSTA" (issue #2665).
  *

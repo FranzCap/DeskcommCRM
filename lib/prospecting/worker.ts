@@ -827,6 +827,35 @@ export async function sendNextCandidate(
       ],
     );
 
+    // A CONVERSA NASCE GRUDADA NO AGENTE (item #36): a primeira abordagem da
+    // campanha grava o agente dela como ativo — é o que faz a resposta voltar
+    // para quem abordou (sticky), em vez de cair no roteador, que classifica
+    // a INTENÇÃO da resposta e pode trocar de agente (lead hunter perguntando
+    // preço vira SaaS). Mesmo padrão do envio da fila B2B
+    // (`fila-b2b-store.ts`, que já grava) e do turno inbound
+    // (`inbound-turn.ts:3568`). A prospecção clássica não tem degrau próprio
+    // no `resolve-turn-agent` (não há `campaign_recipients` nem item de fila
+    // para esta conversa), então sem este carimbo nada segurava o agente.
+    //
+    // Só quando ainda não há agente ativo (`active_ai_agent_id is null`): o
+    // sticky do roteador e a passagem explícita para outro agente — ou o
+    // handoff para humano — nunca são sobrescritos por uma abordagem. A
+    // guarda de prospecção só deixa sair a PRIMEIRA mensagem da conversa
+    // fria, então na prática isto corre uma vez por conversa; o `is null` é
+    // o cinto, não a régua. Só com envio confirmado (`abordou`): bolha
+    // recusada não trava agente nenhum.
+    //
+    // Best-effort como na fila: o envio já foi aceito e a cadência não pode
+    // morrer porque o carimbo falhou.
+    if (abordou) {
+      await db
+        .query(
+          `update conversations set active_ai_agent_id=$3, active_agent_set_at=now(), updated_at=now() where organization_id=$1 and id=$2 and active_ai_agent_id is null`,
+          [c.organization_id, p.conversation_id, cfg.agent_id],
+        )
+        .catch(() => {});
+    }
+
     /*
      * A TRILHA DA ABORDAGEM FRIA — quem foi abordado, por qual campanha, quando.
      *
