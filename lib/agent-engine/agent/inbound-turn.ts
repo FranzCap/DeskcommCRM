@@ -4540,19 +4540,24 @@ async function executarTurnoDoAgente(
     knowledgeSourceIds: agentConfig?.knowledgeSourceIds ?? [],
     activeKbVersionId: agentConfig?.activeKbVersionId ?? null,
   });
-  const [notesIndexBlock, compromissosBlock, origemBlock, negocioBlock, noteIdRows, indiceDeConhecimentoBlock] =
+  const [notesIndexBlock, compromissosBlock, [origemBlock, negocioBlock], noteIdRows, indiceDeConhecimentoBlock] =
     await Promise.all([
       notasDaPrevia
         ? notasDaPrevia.bloco
         : buildNotesIndexBlock(pool, tenantId, leadId, deps.knobs.notesIndexMaxTokens),
       preview?.kind === 'sandbox' ? '' : buildCompromissosBlock(pool, tenantId, leadId, new Date()),
-      preview ? '' : buildOrigemBlock(pool, tenantId, leadId, new Date()),
-      // Dado real do lead (cidade, avaliação, link do site gerado…) do card do
-      // negócio: sem esta trilha o turno inbound falava genérico, porque o
-      // contexto do lead não lê `custom_fields`. `leadId` é o contactId por
-      // valor (ver o aviso acima). Prévia/sandbox: bloco vazio. Falha de
-      // leitura vira bloco vazio dentro do próprio carregador.
-      preview ? '' : carregarBlocoDoNegocio(pool, tenantId, leadId, runLog),
+      // Origem e dado real do lead (cidade, avaliação, link do site gerado…)
+      // do card do negócio, em SÉRIE no mesmo trilho: sem o bloco do negócio o
+      // turno inbound falava genérico, porque o contexto do lead não lê
+      // `custom_fields` — mas trilho novo estouraria o teto de 4 consultas em
+      // voo do turno (tests/unit/turno-le-em-paralelo.test.ts). `leadId` é o
+      // contactId por valor (ver o aviso acima). Prévia/sandbox: blocos
+      // vazios. Falha de leitura vira bloco vazio dentro do próprio carregador.
+      preview
+        ? (['', ''] as const)
+        : buildOrigemBlock(pool, tenantId, leadId, new Date()).then(
+            async (origem) => [origem, await carregarBlocoDoNegocio(pool, tenantId, leadId, runLog)] as const,
+          ),
       preview
         ? null
         : pool
