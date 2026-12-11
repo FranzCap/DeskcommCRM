@@ -64,6 +64,8 @@ const mocks = vi.hoisted(() => ({
   atividades: [] as Array<{ tabela: string; linha: Record<string, unknown> }>,
   /** Sessão do canal na fonte de fila (passo 1 do tick). */
   sessaoDaFonte: "chan-1" as string | null,
+  /** O `recordSend` no `pacing_ledger` falha (best-effort não pode derrubar o tick). */
+  ledgerFalha: false,
   conversation: {
     status: "open",
     last_inbound_at: null as string | null,
@@ -276,6 +278,11 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("from channel_sessions") && s.includes("provider = any"))
     return { rows: [{ id: "chan-1", provider: "canal-pareado", ref: "sessao-1" }] };
   if (s.includes("prospecting_queue_events")) return { rows: [] };
+  // O livro do número: o tick contabiliza o envio aceito (fila única, item 2).
+  if (s.includes("into pacing_ledger")) {
+    if (mocks.ledgerFalha) throw new Error("pacing_ledger fora do ar");
+    return { rows: [] };
+  }
   // UPDATEs de status / next_send_at / sticky
   if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
     return { rows: [] };
@@ -312,6 +319,7 @@ beforeEach(() => {
   mocks.funisDoAgente = ["pipe-1"];
   mocks.atividades = [];
   mocks.sessaoDaFonte = "chan-1";
+  mocks.ledgerFalha = false;
   mocks.conversation = {
     status: "open",
     last_inbound_at: null,
@@ -815,5 +823,69 @@ describe("processarItemFilaB2BNoTick — kanban automático, parte C", () => {
     for (const c of doKanban) {
       expect(c.values?.[0]).toBe("org-1");
     }
+  });
+});
+
+/**
+ * PACING_LEDGER (fila única, item 2): o envio aceito da fila passa a contar
+ * no livro do número — antes 30 envios/dia geravam 1 linha no ledger e os
+ * tetos do agente/fluxo seguiam cegos à fila. Abordagem conta como
+ * abordagem; follow-up conta com `abordagem: false` (não gasta o teto de
+ * abordagem). Falha do ledger é best-effort e nunca derruba o envio.
+ */
+describe("processarItemFilaB2BNoTick — pacing_ledger", () => {
+  it("abordagem enviada → 1 linha no pacing_ledger com abordagem=true", async () => {
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const linhas = chamadasCom("into pacing_ledger");
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]?.values).toEqual(["org-1", "chan-1", AGORA, false, true]);
+  });
+
+  it("follow-up enviado → 1 linha no pacing_ledger com abordagem=false", async () => {
+    mocks.item = itemBase({ finalidade: "followup" });
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: null,
+      last_outbound_at: "2026-12-05T13:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const linhas = chamadasCom("into pacing_ledger");
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]?.values).toEqual(["org-1", "chan-1", AGORA, false, false]);
+  });
+
+  it("ledger fora do ar → o envio sai mesmo assim (best-effort)", async () => {
+    mocks.ledgerFalha = true;
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    expect(chamadasCom("into pacing_ledger")).toHaveLength(1);
+  });
+
+  it("envio falhou no canal → nada no pacing_ledger (nada saiu)", async () => {
+    mocks.msgStatus = "failed";
+    mocks.msgErrorCode = "numero_sem_whatsapp";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res.status).toBe("failed");
+    expect(chamadasCom("into pacing_ledger")).toHaveLength(0);
+  });
+
+  it("mensagem em fila no canal (queued) → nada no pacing_ledger", async () => {
+    mocks.msgStatus = "queued";
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "mensagem_em_fila_no_canal" });
+    expect(chamadasCom("into pacing_ledger")).toHaveLength(0);
   });
 });
