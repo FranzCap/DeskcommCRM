@@ -176,16 +176,55 @@ describe("o agente da campanha de entrada vai para a CONVERSA", () => {
     expect(marcacaoDaConversa()).toBeUndefined();
   });
 
-  it("canal com o gate ABERTO não consulta campanha nenhuma — e não marca (comportamento de hoje)", async () => {
-    // O gate 'open' já entrega todo inbound à IA, e é o caminho em que a
-    // ingestão NUNCA leu `organizations.settings`: manter a leitura fora dali é
-    // o que impede uma leitura de jsonb por mensagem em quem nem usa o gate.
-    // Consequência declarada: a campanha de entrada age nos canais em allowlist.
+  it("canal com o gate ABERTO marca a conversa com o agente da campanha (frase-código manda)", async () => {
+    // No gate 'open' a IA já responde todo mundo — mas QUEM responde é a
+    // pergunta da frase-código. Sem avaliar a campanha ali, o lead do anúncio
+    // caía no classificador de intenção (medido 2026-12-11: 8 de 13 decisões
+    // erradas em 24h). A elegibilidade continua só do allowlist: nenhuma
+    // escrita de autorização no contato.
     linhas.channel_sessions = { metadata: { ai_gate: "open" } };
 
     await rodar();
 
-    expect(marcacaoDaConversa()).toBeUndefined();
+    expect(marcacaoDaConversa()?.payload.campaign_entry_agent_id).toBe(AGENTE);
+    expect(
+      escritas.find((e) => e.tabela === "contacts" && e.payload.ai_authorized_at !== undefined),
+    ).toBeUndefined();
+  });
+
+  it("contato já autorizado também marca a conversa (a origem dele não é reescrita)", async () => {
+    linhas.contacts = { ai_authorized_at: "2026-12-01T00:00:00Z", is_personal: false, is_blocked: false };
+
+    await rodar();
+
+    expect(marcacaoDaConversa()?.payload.campaign_entry_agent_id).toBe(AGENTE);
+  });
+
+  it("as 3 frases-código dos criativos roteiam cada uma para o agente declarado", async () => {
+    // Prova da rota sem mensagem real: a mesma avaliação da ingestão, com a
+    // config das 3 campanhas, marca a conversa com o agente da frase casada —
+    // antes de qualquer classificador de intenção.
+    const frases = [
+      "Quero testar a FraLib grátis",
+      "Quero ver o agente vendendo no WhatsApp",
+      "Quero vender site sem saber programar",
+    ];
+    linhas.channel_sessions = { metadata: { ai_gate: "open" } };
+    linhas.organizations = {
+      settings: {
+        campanhas_whatsapp: frases.map((frase, i) => ({
+          id: `criativo${i + 1}`,
+          match: { tipo: "contains", valor: frase },
+          agent_id: AGENTE,
+        })),
+      },
+    };
+
+    for (const frase of frases) {
+      escritas = [];
+      await rodar({ texto: frase });
+      expect(marcacaoDaConversa()?.payload.campaign_entry_agent_id, frase).toBe(AGENTE);
+    }
   });
 
   it("falha ao gravar não derruba a ingestão nem o despacho", async () => {
