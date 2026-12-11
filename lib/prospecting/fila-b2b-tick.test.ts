@@ -45,7 +45,8 @@ const mocks = vi.hoisted(() => ({
   abordagemReason: "modelo_indisponivel" as string,
   /** `config.agent_id` da campanha (null = sem agente configurado). */
   agenteDaCampanha: null as string | null,
-  abordagemTexto: "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
+  abordagemTexto:
+    "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
   /** Linha de `channel_knobs` do canal (null = sem linha → defaults de hoje). */
   knobsRow: null as Record<string, unknown> | null,
   /** `config.followup_days` da campanha (string, como vem do banco). */
@@ -92,10 +93,20 @@ vi.mock("./fila-b2b-abordagem", async (importOriginal) => {
   return {
     ...real,
     gerarAbordagemDaFila: vi.fn(async () =>
-      mocks.abordagemOk ? { ok: true, texto: mocks.abordagemTexto } : { ok: false, reason: mocks.abordagemReason },
+      mocks.abordagemOk
+        ? { ok: true, texto: mocks.abordagemTexto }
+        : { ok: false, reason: mocks.abordagemReason },
     ),
   };
 });
+
+const retornoAoFluxo = vi.hoisted(() => ({ chamadas: [] as unknown[][] }));
+vi.mock("@/lib/followup/turn-bridge", () => ({
+  createPgAdminClient: vi.fn(() => ({})),
+  completeTurnForEnrollment: vi.fn(async (...args: unknown[]) => {
+    retornoAoFluxo.chamadas.push(args);
+  }),
+}));
 
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: vi.fn(() => makeMockDb()),
@@ -131,7 +142,8 @@ function makeMockDb() {
           return chain;
         },
         maybeSingle: async () => {
-          if (table === "prospecting_campaigns") return { data: { status: "running" }, error: null };
+          if (table === "prospecting_campaigns")
+            return { data: { status: "running" }, error: null };
           if (table === "contacts")
             return {
               data: {
@@ -152,7 +164,10 @@ function makeMockDb() {
             };
           if (table === "conversations") return { data: mocks.conversation, error: null };
           if (table === "organizations")
-            return { data: { id: "org-1", status: "active", suspended_at: null, redacted_at: null }, error: null };
+            return {
+              data: { id: "org-1", status: "active", suspended_at: null, redacted_at: null },
+              error: null,
+            };
           if (table === "webhook_sources") return { data: null, error: null };
           return { data: null, error: null };
         },
@@ -215,26 +230,34 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
     return { rows: mocks.batchPaused ? [mocks.batchPaused] : [] };
   // Último número de lote
   if (s.includes("ORDER BY batch_number DESC")) return { rows: [{ batch_number: 1 }] };
-  if (s.includes("INSERT INTO public.prospecting_send_batches")) return { rows: [{ id: "batch-novo" }] };
+  if (s.includes("INSERT INTO public.prospecting_send_batches"))
+    return { rows: [{ id: "batch-novo" }] };
   if (s.includes("UPDATE public.prospecting_send_batches")) return { rows: [] };
   // Recuperação de presos em reserved
-  if (s.includes("status = 'reserved'") && s.includes("RETURNING id")) return { rows: [], rowCount: 0 };
+  if (s.includes("status = 'reserved'") && s.includes("RETURNING id"))
+    return { rows: [], rowCount: 0 };
   // Teto diário
-  if (s.includes("config->>'daily_limit'")) return { rows: [{ daily_limit: String(mocks.dailyLimit) }] };
+  if (s.includes("config->>'daily_limit'"))
+    return { rows: [{ daily_limit: String(mocks.dailyLimit) }] };
   if (s.includes("count(*)::text AS total")) return { rows: [{ total: String(mocks.sentToday) }] };
   // Enqueue do follow-up (legal bases + dedupe + insert)
   if (s.includes("prospecting_legal_bases")) return { rows: [{ id: "lb-1", revoked_at: null }] };
   if (s.includes("SELECT id FROM public.prospecting_queue_items")) return { rows: [] };
-  if (s.includes("INSERT INTO public.prospecting_queue_items")) return { rows: [{ id: "q-followup" }] };
+  if (s.includes("INSERT INTO public.prospecting_queue_items"))
+    return { rows: [{ id: "q-followup" }] };
   if (s.includes("FROM public.messages")) return { rows: [{ body: "Olá! Primeira mensagem." }] };
   // Fonte de fila da org (passo 1 do tick) e da ponte (tenant do vínculo).
   if (s.includes("fila_b2b_channel_session_id"))
-    return { rows: mocks.sessaoDaFonte ? [{ fila_b2b_channel_session_id: mocks.sessaoDaFonte }] : [] };
+    return {
+      rows: mocks.sessaoDaFonte ? [{ fila_b2b_channel_session_id: mocks.sessaoDaFonte }] : [],
+    };
   if (s.includes("fila_b2b_tenant_id")) return { rows: [{ fila_b2b_tenant_id: 2 }] };
   // Knobs do canal (tick) — linha ou defaults.
-  if (s.includes("FROM public.channel_knobs")) return { rows: mocks.knobsRow ? [mocks.knobsRow] : [] };
+  if (s.includes("FROM public.channel_knobs"))
+    return { rows: mocks.knobsRow ? [mocks.knobsRow] : [] };
   // Follow-up em dias (knob da campanha).
-  if (s.includes("config->>'followup_days'")) return { rows: [{ followup_days: mocks.followupDays }] };
+  if (s.includes("config->>'followup_days'"))
+    return { rows: [{ followup_days: mocks.followupDays }] };
   // O agente da campanha (conserto multi-tenant): lido na ingestão e no envio.
   if (s.includes("config->>'agent_id'"))
     return { rows: mocks.agenteDaCampanha ? [{ agent_id: mocks.agenteDaCampanha }] : [] };
@@ -287,7 +310,10 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   // Sem enrollment vivo nestes testes — o follow-up da fila é agendado.
   if (s.includes("FROM public.followup_enrollments")) return { rows: [] };
   // UPDATEs de status / next_send_at / sticky
-  if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
+  if (
+    s.includes("UPDATE public.prospecting_queue_items") ||
+    s.includes("UPDATE public.conversations")
+  )
     return { rows: [] };
   throw new Error(`SQL não previsto no dublê: ${s.slice(0, 90)}`);
 }
@@ -333,6 +359,7 @@ beforeEach(() => {
   mocks.chamadas = [];
   vi.mocked(sendMessageHandler).mockClear();
   vi.mocked(gerarAbordagemDaFila).mockClear();
+  retornoAoFluxo.chamadas = [];
 });
 
 describe("processarItemFilaB2BNoTick — rewire", () => {
@@ -503,7 +530,10 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
 
     expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
-    const chamada = vi.mocked(gerarAbordagemDaFila).mock.calls[0]?.[1] as unknown as Record<string, unknown>;
+    const chamada = vi.mocked(gerarAbordagemDaFila).mock.calls[0]?.[1] as unknown as Record<
+      string,
+      unknown
+    >;
     expect(chamada.indicacao).toEqual({
       indicado_por_nome: "Maria da Cross",
       empresa: "Cross Experience",
@@ -526,7 +556,12 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     });
     const foraDaJanela = new Date("2026-12-08T00:00:00Z"); // segunda 21h SP
 
-    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", foraDaJanela);
+    const res = await processarItemFilaB2BNoTick(
+      fakePool() as never,
+      "org-1",
+      "req-1",
+      foraDaJanela,
+    );
 
     expect(res).toEqual({ processed: false, reason: "fora_da_janela_sao_paulo" });
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
@@ -587,7 +622,11 @@ describe("processarItemFilaB2BNoTick — knobs do canal", () => {
 
   it("domingo: prospeccaoDias com 0 libera o envio mesmo com allow_sunday false", async () => {
     const domingo = new Date("2026-12-06T13:00:00Z"); // domingo 10h SP
-    mocks.knobsRow = { ...knobsPadrao, prospeccao_dias: [0, 1, 2, 3, 4, 5, 6], allow_sunday: false };
+    mocks.knobsRow = {
+      ...knobsPadrao,
+      prospeccao_dias: [0, 1, 2, 3, 4, 5, 6],
+      allow_sunday: false,
+    };
 
     const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", domingo);
 
@@ -818,10 +857,7 @@ describe("processarItemFilaB2BNoTick — kanban automático, parte C", () => {
   it("isolamento por tenant: nenhuma query do kanban sai sem a org do item", async () => {
     await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
 
-    const doKanban = [
-      ...chamadasCom("insert into lead_state"),
-      ...chamadasCom("FROM ai_agents"),
-    ];
+    const doKanban = [...chamadasCom("insert into lead_state"), ...chamadasCom("FROM ai_agents")];
     expect(doKanban.length).toBeGreaterThan(0);
     for (const c of doKanban) {
       expect(c.values?.[0]).toBe("org-1");
@@ -888,7 +924,123 @@ describe("processarItemFilaB2BNoTick — pacing_ledger", () => {
 
     const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
 
-    expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "mensagem_em_fila_no_canal" });
+    expect(res).toEqual({
+      processed: false,
+      queueItemId: "q-1",
+      reason: "mensagem_em_fila_no_canal",
+    });
     expect(chamadasCom("into pacing_ledger")).toHaveLength(0);
+  });
+});
+
+/**
+ * FILA ÚNICA (PR 4): o item do fluxo (texto fixo + vínculo) sai pela fila
+ * sem gerar via agente, e o desfecho volta para a inscrição — sent avança,
+ * deferred estaciona, skipped só na falha definitiva, e followup_respondido
+ * NÃO chama o retorno (o inbound já move a inscrição).
+ */
+describe("processarItemFilaB2BNoTick — fila única (texto fixo do fluxo)", () => {
+  const itemDoFluxo = (overrides: Record<string, unknown> = {}) =>
+    itemBase({
+      origin: "site_gerado",
+      finalidade: "followup",
+      priority: 110,
+      texto_fixo: "Oi! Conseguiu abrir a demonstração no celular?",
+      followup_enrollment_id: "enr-1",
+      followup_node_id: "msg-1",
+      created_at: "2026-12-07T12:00:00Z",
+      ...overrides,
+    });
+
+  it("envia o texto exato sem chamar o modelo e devolve sent à inscrição", async () => {
+    mocks.item = itemDoFluxo();
+    // Inbound ANTIGO (antes do item nascer): o contato do fluxo de silêncio
+    // falou um dia — isso não cancela o toque.
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: "2026-12-01T13:00:00Z",
+      last_outbound_at: "2026-12-01T14:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    expect(vi.mocked(gerarAbordagemDaFila)).not.toHaveBeenCalled();
+    const envio = vi.mocked(sendMessageHandler).mock.calls[0];
+    expect(envio?.[2]).toMatchObject({ body: "Oi! Conseguiu abrir a demonstração no celular?" });
+    expect(retornoAoFluxo.chamadas).toHaveLength(1);
+    expect(retornoAoFluxo.chamadas[0]?.[1]).toBe("org-1");
+    expect(retornoAoFluxo.chamadas[0]?.[2]).toBe("enr-1");
+    expect(retornoAoFluxo.chamadas[0]?.[3]).toBe("msg-1");
+    expect(retornoAoFluxo.chamadas[0]?.[4]).toEqual({ kind: "sent" });
+    // Item do fluxo nunca agenda follow-up automático da fila.
+    expect(chamadasCom("INSERT INTO public.prospecting_queue_items")).toHaveLength(0);
+  });
+
+  it("teto diário adia o item e estaciona a inscrição (deferred)", async () => {
+    mocks.item = itemDoFluxo();
+    mocks.sentToday = 10;
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: null,
+      last_outbound_at: "2026-12-05T13:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toMatchObject({ processed: false, reason: "teto_diario_atingido" });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    expect(retornoAoFluxo.chamadas).toHaveLength(1);
+    expect(retornoAoFluxo.chamadas[0]?.[4]).toMatchObject({
+      kind: "deferred",
+      reason: "teto_diario_atingido",
+    });
+  });
+
+  it("falha definitiva no canal devolve skipped (cancela a cadência)", async () => {
+    mocks.item = itemDoFluxo();
+    mocks.msgStatus = "failed";
+    mocks.msgErrorCode = "numero_sem_whatsapp";
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: null,
+      last_outbound_at: "2026-12-05T13:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res.status).toBe("failed");
+    expect(retornoAoFluxo.chamadas).toHaveLength(1);
+    expect(retornoAoFluxo.chamadas[0]?.[4]).toEqual({
+      kind: "skipped",
+      reason: "numero_sem_whatsapp",
+    });
+  });
+
+  it("respondeu DEPOIS do item nascer: cancela sem chamar o retorno", async () => {
+    mocks.item = itemDoFluxo();
+    mocks.conversation = {
+      status: "open",
+      last_inbound_at: "2026-12-07T12:30:00Z",
+      last_outbound_at: "2026-12-05T13:00:00Z",
+      assigned_to_user_id: null,
+      bot_silenced_until: null,
+    };
+
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+
+    expect(res).toMatchObject({
+      processed: true,
+      status: "cancelled",
+      reason: "followup_respondido",
+    });
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    expect(retornoAoFluxo.chamadas).toHaveLength(0);
   });
 });

@@ -9,6 +9,7 @@ import { idsDoContatoEGemeos } from "@/lib/channels/contato-por-telefone";
 import { ehOperante } from "@/lib/organizacao/operante";
 
 import { enviarTextoFixoPendente } from "./enviar-texto-fixo";
+import { criarEnqueueJobFollowup } from "./enfileirar-na-fila-b2b";
 import {
   aplicarRespostaInbound,
   avancarEnrollmentAtivo,
@@ -35,15 +36,9 @@ function tickDepsDe(admin: SupabaseClient): TickDeps {
   return {
     db: createSupabaseAdminClient(admin),
     clock: () => new Date(),
-    enqueueJob: async (job) => {
-      const { error } = await admin.from("job_queue").insert({
-        organization_id: job.organization_id,
-        contact_id: job.contact_id,
-        kind: "followup_turn",
-        payload: job.payload,
-      });
-      if (error) throw new Error(error.message);
-    },
+    // Fila única (PR 4): a MESMA ponte do cron e do relógio — toque de texto
+    // fixo do fluxo nasce na fila B2B; o resto segue para job_queue.
+    enqueueJob: criarEnqueueJobFollowup({ admin }),
   };
 }
 
@@ -134,7 +129,7 @@ export async function avancarFollowupsAtivosDoContato(
       await avancarEnrollmentAtivo(deps, row as EnrollmentRow);
     }
     const enviados = await enviarTextoFixoPendente(admin, contactIds);
-    if (!(vivos?.length) && !enviados) break;
+    if (!vivos?.length && !enviados) break;
   }
 }
 
@@ -198,6 +193,6 @@ export async function aplicarTextoNosFollowups(
       await avancarEnrollmentAtivo(deps, row as EnrollmentRow);
     }
     const enviados = await enviarTextoFixoPendente(admin, contactIds);
-    if (!aplicados && !(vivos?.length) && !enviados) break;
+    if (!aplicados && !vivos?.length && !enviados) break;
   }
 }
