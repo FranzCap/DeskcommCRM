@@ -88,7 +88,7 @@ export const LOTE_DE_REABERTURA = 100;
  * cron serve quem lê fora do dreno (follow-up, rascunho, caso, REST, MCP, Meta),
  * e todos leem as últimas mensagens de uma conversa. O mais longe que um deles
  * alcança sozinho é o follow-up de silêncio: `threshold_minutes` e
- * `max_silence_minutes` têm teto de 10.080 minutos (7 dias,
+ * `max_silence_minutes` têm teto de 43.200 minutos (30 dias,
  * lib/followup/api-schemas.ts). Foto mais velha que isso numa empresa que acabou
  * de ganhar leitor é descrita quando a conversa voltar (o dreno), não de lote.
  * Sem esta janela, ligar a opção num agente pagava visão de meses de fotos, 100

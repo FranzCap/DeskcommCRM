@@ -160,10 +160,10 @@ describe("avisos do gatilho na publicacao", () => {
     ]);
     expect(
       avisosDoGatilho(silencio({ max_enrollments_por_contato: 3 })).map((a) => a.code),
-    ).toEqual(["silencio_sem_teto", "silencio_alcanca_nao_atendido"]);
+    ).toEqual(["silencio_teto_padrao", "silencio_alcanca_nao_atendido"]);
     expect(
       avisosDoGatilho(silencio({ exige_resposta_da_equipe: true })).map((a) => a.code),
-    ).toEqual(["silencio_sem_teto", "silencio_sem_limite_de_repeticoes"]);
+    ).toEqual(["silencio_teto_padrao", "silencio_sem_limite_de_repeticoes"]);
   });
 
   it("com os tres preenchidos, nenhum aviso", () => {
@@ -197,6 +197,41 @@ describe("avisos do gatilho na publicacao", () => {
     for (const aviso of avisosDoGatilho(silencio({}))) {
       expect(aviso.message.length).toBeGreaterThan(80);
     }
+  });
+});
+
+describe("teto de silencio: 30 dias (fila unica, item 4)", () => {
+  const silencioSchema = (params: Record<string, unknown>) =>
+    triggerConfigSchema.safeParse({ kind: "silence", params: { threshold_minutes: 1440, ...params } });
+
+  it("o schema aceita 43.200 minutos (30 dias)", () => {
+    expect(silencioSchema({ max_silence_minutes: 43_200 }).success).toBe(true);
+  });
+
+  it("o schema recusa 43.201 minutos (um minuto acima do teto)", () => {
+    expect(silencioSchema({ max_silence_minutes: 43_201 }).success).toBe(false);
+  });
+
+  it("o schema continua recusando abaixo do minimo", () => {
+    expect(silencioSchema({ max_silence_minutes: 4 }).success).toBe(false);
+  });
+
+  it("sem teto explicito: o aviso e o do padrao de 30 dias, nao mais 'sem teto'", () => {
+    const silencio = (params: Record<string, unknown>) =>
+      triggerConfigSchema.parse({ kind: "silence", params: { threshold_minutes: 180, ...params } });
+    const avisos = avisosDoGatilho(silencio({}));
+    const teto = avisos.find((a) => a.code === "silencio_teto_padrao");
+    expect(avisos.map((a) => a.code)).not.toContain("silencio_sem_teto");
+    expect(teto).toBeDefined();
+    expect(teto?.message).toContain("30 dias");
+  });
+
+  it("com teto explicito: nenhum aviso de teto", () => {
+    const silencio = (params: Record<string, unknown>) =>
+      triggerConfigSchema.parse({ kind: "silence", params: { threshold_minutes: 180, ...params } });
+    const codigos = avisosDoGatilho(silencio({ max_silence_minutes: 10_080 })).map((a) => a.code);
+    expect(codigos).not.toContain("silencio_teto_padrao");
+    expect(codigos).not.toContain("silencio_sem_teto");
   });
 });
 

@@ -8,8 +8,11 @@
  * há horas ou dias, e mandaria "o que achou?" para quem sumiu na semana passada.
  *
  * Este arquivo prende:
- * - o contrato aceita `max_silence_minutes` (5 a 10080);
- * - a varredura passa o limite de baixo (`desdeIso`) só quando há teto MAIOR que o mínimo;
+ * - o contrato aceita `max_silence_minutes` (5 a 43200 — 30 dias, decisão do
+ *   dono 10/dez/2026; antes era 5 a 10080);
+ * - o teto PADRÃO de todo gatilho de silêncio novo é 43200 min (30 dias);
+ * - a varredura passa o limite de baixo (`desdeIso`) quando o teto efetivo
+ *   (explícito ou o padrão de 30 dias da PR 2) é MAIOR que o mínimo;
  * - a consulta de PRODUÇÃO descarta quem falou antes do limite, e mantém quem está na faixa.
  *
  * O que NÃO prova: o efeito no PostgREST (o espelho em SQL puro está no invariante
@@ -18,17 +21,26 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { triggerConfigSchema } from "@/lib/followup/api-schemas";
+import { DEFAULT_MAX_SILENCIO_MINUTOS, MAX_SILENCIO_MINUTOS } from "@/lib/followup/teto-de-silencio";
 import { createSupabaseSilenceSweepDb, runSilenceSweep, type SilenceSweepDb } from "@/lib/followup/silence-sweep";
 
 const AGORA = new Date("2026-09-27T15:00:00.000Z");
 const MIN = 60_000;
 
+describe("o teto padrão do silêncio", () => {
+  it("todo gatilho de silêncio novo nasce com 30 dias (43200 min)", () => {
+    expect(MAX_SILENCIO_MINUTOS).toBe(30 * 24 * 60);
+    expect(DEFAULT_MAX_SILENCIO_MINUTOS).toBe(MAX_SILENCIO_MINUTOS);
+  });
+});
+
 describe("contrato do gatilho de silêncio", () => {
   const base = { kind: "silence", params: { threshold_minutes: 10 }, cancel_on_reply: true };
   it("aceita o teto e recusa o que sai da faixa", () => {
     expect(triggerConfigSchema.safeParse({ ...base, params: { threshold_minutes: 10, max_silence_minutes: 60 } }).success).toBe(true);
+    expect(triggerConfigSchema.safeParse({ ...base, params: { threshold_minutes: 10, max_silence_minutes: 43_200 } }).success).toBe(true);
     expect(triggerConfigSchema.safeParse({ ...base, params: { threshold_minutes: 10, max_silence_minutes: 4 } }).success).toBe(false);
-    expect(triggerConfigSchema.safeParse({ ...base, params: { threshold_minutes: 10, max_silence_minutes: 10_081 } }).success).toBe(false);
+    expect(triggerConfigSchema.safeParse({ ...base, params: { threshold_minutes: 10, max_silence_minutes: 43_201 } }).success).toBe(false);
   });
 });
 
@@ -63,10 +75,12 @@ describe("varredura de silêncio com teto", () => {
     );
   });
 
-  it("controle: sem teto, a leitura é a de sempre", async () => {
+  it("sem teto explícito, vale o padrão de 30 dias (PR 2: o default da varredura)", async () => {
     const { db, loadSilentContactIds } = sweepDb();
     await runSilenceSweep({ db, gateDb, clock: () => AGORA });
-    expect(loadSilentContactIds.mock.calls[0]?.[3]).toBeUndefined();
+    expect(loadSilentContactIds.mock.calls[0]?.[3]).toBe(
+      new Date(AGORA.getTime() - 30 * 24 * 60 * MIN).toISOString(),
+    );
   });
 });
 

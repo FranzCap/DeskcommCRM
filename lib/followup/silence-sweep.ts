@@ -165,6 +165,7 @@ import {
 import { emPausaDeReentrada, type BaseDaPausa, type FatosDaReentrada } from "./pausa-de-reentrada";
 import { contatosQueORetornoSegura, folgaDepoisDoRetorno } from "./retorno-segura-o-fluxo";
 import { contatosQueSoResponderamAAutomacao, type CandidatoDoSilencio } from "./resposta-a-automacao";
+import { MAX_SILENCIO_MINUTOS } from "./teto-de-silencio";
 /**
  * O predicado do índice único `idx_followup_enrollments_one_live` — a lista e
  * a leitura moram em `./inscricao-viva`, a MESMA fonte da condição "contato tem
@@ -181,7 +182,7 @@ export interface SilencePointer {
   segments: string[];
   /** Pausa antes de recomeçar para quem já encerrou uma inscrição deste fluxo; ausente/0 = sem pausa. */
   reentry_pause_minutes?: number;
-  /** Teto do silêncio: só entra quem está calado há MENOS que isto; ausente = sem teto. */
+  /** Teto do silêncio: só entra quem está calado há MENOS que isto; ausente = o padrão de 30 dias (`MAX_SILENCIO_MINUTOS`). */
   max_silence_minutes?: number;
   /** De onde a pausa de reentrada conta; ausente = `ultima_mensagem`. */
   reentry_pause_basis?: BaseDaPausa;
@@ -424,9 +425,15 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
       }
 
       const cutoffIso = new Date(clock().getTime() - pointer.threshold_minutes * 60_000).toISOString();
+      // Teto de silêncio com default de 30 dias: sem teto explícito no
+      // pointer, a varredura só alcança quem está calado há no máximo
+      // 30 dias — a reativação de um fluxo não reinscreve quem sumiu há
+      // meses. O valor explícito sempre vence o default; teto menor ou
+      // igual ao mínimo é o mesmo que sem teto (comportamento de antes).
+      const tetoSilencio = pointer.max_silence_minutes ?? MAX_SILENCIO_MINUTOS;
       const desdeIso =
-        pointer.max_silence_minutes && pointer.max_silence_minutes > pointer.threshold_minutes
-          ? new Date(clock().getTime() - pointer.max_silence_minutes * 60_000).toISOString()
+        tetoSilencio > pointer.threshold_minutes
+          ? new Date(clock().getTime() - tetoSilencio * 60_000).toISOString()
           : undefined;
       const contactIds = await db.loadSilentContactIds(pointer.organization_id, cutoffIso, pointer.segments, desdeIso);
       if (contactIds.length === 0) continue;

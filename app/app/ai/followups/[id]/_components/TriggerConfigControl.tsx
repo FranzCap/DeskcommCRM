@@ -32,6 +32,10 @@ import {
   type UnidadeDeLimiar,
 } from "@/lib/followup/gap-de-retorno";
 import { MAX_PAUSA_DE_REENTRADA_MINUTES } from "@/lib/followup/pausa-de-reentrada";
+import {
+  DEFAULT_MAX_SILENCIO_MINUTOS,
+  MAX_SILENCIO_MINUTOS,
+} from "@/lib/followup/teto-de-silencio";
 import { normalizarTag } from "@/lib/contacts/tag-normalizada";
 
 /**
@@ -108,8 +112,9 @@ interface TriggerFormState {
 const DEFAULT_THRESHOLD_MINUTES = 60;
 const MIN_THRESHOLD_MINUTES = 5;
 const MAX_PAUSA_HORAS = MAX_PAUSA_DE_REENTRADA_MINUTES / 60;
-/** O mesmo teto do mínimo no contrato (7 dias). */
-const MAX_SILENCIO_MINUTOS = 10_080;
+/** O teto do silêncio mora em `lib/followup/teto-de-silencio.ts` — a mesma
+ * constante do contrato do servidor (`api-schemas.ts`). Duas cópias do mesmo
+ * número divergiriam no primeiro ajuste. */
 
 /**
  * O "não mover" do seletor de etapa do #3974.
@@ -483,6 +488,15 @@ export function TriggerConfigControl({ flowId, triggerConfig }: Props) {
                     const tela = limiarDaTela(DEFAULT_RETORNO_MINUTES);
                     return { ...f, kind, thresholdValor: tela.valor, thresholdUnidade: tela.unidade };
                   }
+                  // O teto do silêncio é PADRÃO (decisão do dono 10/dez/2026):
+                  // quem ESCOLHE o gatilho de silêncio já o recebe com 30 dias,
+                  // em vez de nascer sem teto e alcançar quem sumiu há meses.
+                  // Só preenche quando ainda não há teto: fluxo existente com
+                  // teto próprio não muda, e quem zerou o campo de propósito
+                  // não o vê voltar ao trocar o tipo de gatilho.
+                  if (kind === "silence" && f.kind !== "silence" && f.maxSilenceMinutes === 0) {
+                    return { ...f, kind, maxSilenceMinutes: DEFAULT_MAX_SILENCIO_MINUTOS };
+                  }
                   return { ...f, kind };
                 })
               }
@@ -720,11 +734,11 @@ export function TriggerConfigControl({ flowId, triggerConfig }: Props) {
                   data-testid="trigger-max-silence"
                 />
                 {tetoInvalid && (
-                  <p className="text-xs text-error-fg">{t("Precisa ser maior que o mínimo e no máximo 10080 (7 dias).")}</p>
+                  <p className="text-xs text-error-fg">{t("Precisa ser maior que o mínimo e no máximo 43200 (30 dias).")}</p>
                 )}
                 <p className="text-xs text-muted-foreground">
                   {t(
-                    "Com um máximo, o fluxo só começa enquanto o silêncio for recente — por exemplo, entre 10 e 60 minutos depois da última mensagem do cliente. Quem está calado há mais tempo fica de fora. 0 = sem máximo.",
+                    "Com um máximo, o fluxo só começa enquanto o silêncio for recente — por exemplo, entre 10 e 60 minutos depois da última mensagem do cliente. Quem está calado há mais tempo fica de fora. 0 = sem máximo explícito (vale o padrão de 30 dias).",
                   )}
                 </p>
               </div>

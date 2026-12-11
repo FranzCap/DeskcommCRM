@@ -1096,6 +1096,8 @@ test.describe("followup flow builder — controle de gatilho na PublishBar (Task
 
       await page.getByRole("option", { name: "Silêncio", exact: true }).click();
       await expect(panel.getByLabel("Minutos de silêncio")).toBeVisible();
+      // Escolher Silêncio já preenche o teto com o padrão de 30 dias (43200).
+      await expect(panel.getByTestId("trigger-max-silence")).toHaveValue("43200");
 
       const thresholdInput = panel.getByLabel("Minutos de silêncio");
       await thresholdInput.fill("45");
@@ -1109,7 +1111,7 @@ test.describe("followup flow builder — controle de gatilho na PublishBar (Task
       await saveButton.click();
 
       await expect(page.getByText("Gatilho atualizado.")).toBeVisible();
-      await expect(triggerButton).toHaveText("Gatilho: Silêncio (45 min)");
+      await expect(triggerButton).toHaveText("Gatilho: Silêncio (45–43200 min)");
       await page.screenshot({
         path: "e2e-artifacts/followup-8.5-03-trigger-saved.png",
         fullPage: true,
@@ -1118,17 +1120,23 @@ test.describe("followup flow builder — controle de gatilho na PublishBar (Task
       // Reload — o valor persistido (PATCH round-trip) sobrevive, não é só estado local.
       await page.reload();
       await expect(page.getByTestId("trigger-config-button")).toHaveText(
-        "Gatilho: Silêncio (45 min)",
+        "Gatilho: Silêncio (45–43200 min)",
       );
 
       // Prova via API (não só UI): GET devolve o trigger_config exato que foi salvo.
       const getRes = await page.request.get(`/api/v1/ai/followup-flows/${flow.id}`);
       expect(getRes.status()).toBe(200);
       const { data: persisted } = (await getRes.json()) as {
-        data: { trigger_config: { kind: string; params?: { threshold_minutes?: number } } };
+        data: {
+          trigger_config: {
+            kind: string;
+            params?: { threshold_minutes?: number; max_silence_minutes?: number };
+          };
+        };
       };
       expect(persisted.trigger_config.kind).toBe("silence");
       expect(persisted.trigger_config.params?.threshold_minutes).toBe(45);
+      expect(persisted.trigger_config.params?.max_silence_minutes).toBe(43200);
     } finally {
       // O fluxo nunca foi publicado (fica em 'draft') — nenhum enrollment
       // possível daqui. Desativa mesmo assim (doutrina da task: qualquer
