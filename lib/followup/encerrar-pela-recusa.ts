@@ -67,12 +67,55 @@ interface Inscricao {
   conversation_id: string | null;
 }
 
+/**
+ * Cancela o item `followup` PENDENTE da fila única do contato.
+ *
+ * A inscrição cancelada não bastava: o toque já enfileirado (fila única)
+ * continuava `pending` e só morria no veto da validação do envio — se morria.
+ * Quem recusou não tem toque esperando na fila. Só `pending`: item `reserved`
+ * está no meio do tick e quem o barra é a validação do envio (veto do consent
+ * / lead perdido). Item de abordagem inicial nunca é tocado aqui.
+ */
+async function cancelarItensFollowupPendentes(
+  admin: SupabaseClient,
+  pedido: PedidoDeEncerramento,
+): Promise<number> {
+  const { data, error } = await admin
+    .from("prospecting_queue_items")
+    .update({ status: "cancelled", updated_at: new Date().toISOString() })
+    .eq("organization_id", pedido.organizationId)
+    .eq("contact_id", pedido.contactId)
+    .eq("finalidade", "followup")
+    .eq("status", "pending")
+    .select("id");
+  if (error) throw new Error(error.message);
+  const itens = (data ?? []) as Array<{ id: string }>;
+  for (const item of itens) {
+    const { error: errEvento } = await admin.from("prospecting_queue_events").insert({
+      organization_id: pedido.organizationId,
+      queue_item_id: item.id,
+      event_type: "cancelled",
+      payload: { motivo: MOTIVO_DA_RECUSA },
+    });
+    if (errEvento)
+      logger.warn("sem-interesse: item de follow-up cancelado sem a linha do evento", {
+        organization_id: pedido.organizationId,
+        queue_item_id: item.id,
+        detail: errEvento.message.slice(0, 160),
+      });
+  }
+  return itens.length;
+}
+
 /** Encerra as inscrições de follow-up da prospecção do contato. Devolve quantas morreram. */
 export async function encerrarFollowupsDaProspeccao(
   admin: SupabaseClient,
   pedido: PedidoDeEncerramento,
 ): Promise<number> {
   try {
+    // O item pendente da fila morre mesmo sem inscrição viva: são dois
+    // recipientes do mesmo toque, e a recusa alcança os dois.
+    const itensCancelados = await cancelarItensFollowupPendentes(admin, pedido);
     const { data, error } = await admin
       .from("followup_enrollments")
       .select("id, status, current_node_id, conversation_id")
@@ -81,7 +124,7 @@ export async function encerrarFollowupsDaProspeccao(
       .in("status", [...STATUS_QUE_A_RECUSA_ALCANCA]);
     if (error) throw new Error(error.message);
     const vivas = ((data ?? []) as Inscricao[]).filter((i) => i.conversation_id);
-    if (vivas.length === 0) return 0;
+    if (vivas.length === 0) return itensCancelados;
 
     const daProspeccao = new Set<string>();
     if (pedido.conversationId) daProspeccao.add(pedido.conversationId);
@@ -97,6 +140,19 @@ export async function encerrarFollowupsDaProspeccao(
       if (errConversas) throw new Error(errConversas.message);
       for (const c of (conversas ?? []) as Array<{ id: string; metadata: unknown }>) {
         if (campanhaDeProspeccaoDaConversa(c.metadata)) daProspeccao.add(c.id);
+      }
+      // A conversa da FILA (SDR) não carrega a marca no metadata — quem a
+      // abriu foi um item da fila, e é o item que prova a prospecção. Sem
+      // isto, a inscrição da conversa SDR sobrevivia à recusa (medido:
+      // nenhuma conversa da instalação tinha a marca).
+      const { data: itens, error: errItens } = await admin
+        .from("prospecting_queue_items")
+        .select("conversation_id")
+        .eq("organization_id", pedido.organizationId)
+        .in("conversation_id", aConferir);
+      if (errItens) throw new Error(errItens.message);
+      for (const item of (itens ?? []) as Array<{ conversation_id: string | null }>) {
+        if (item.conversation_id) daProspeccao.add(item.conversation_id);
       }
     }
 
@@ -146,7 +202,7 @@ export async function encerrarFollowupsDaProspeccao(
           });
       }
     }
-    return encerradas;
+    return encerradas + itensCancelados;
   } catch (err) {
     logger.error("sem-interesse: follow-up da prospecção NAO encerrado — a retomada pode sair", {
       organization_id: pedido.organizationId,

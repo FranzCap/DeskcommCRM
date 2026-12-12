@@ -1227,7 +1227,7 @@ export async function validarEnvioItemFilaB2B(
     throw new ProspectingError("dados_de_envio_incompletos", 409);
   }
 
-  const [campaign, contact, conversation, organizacao, fonteFila] = await Promise.all([
+  const [campaign, contact, conversation, organizacao, fonteFila, estadoDoLead] = await Promise.all([
     db
       .from("prospecting_campaigns")
       .select("status")
@@ -1258,6 +1258,15 @@ export async function validarEnvioItemFilaB2B(
       .from("webhook_sources")
       .select("fila_b2b_tenant_id")
       .eq("fila_b2b_campaign_id", item.campaign_id)
+      .maybeSingle(),
+    // A marca de PERDIDO do agente (`lead_state.stage='lost'`): a segunda rede
+    // do cancelamento na marcação — cobre o item que nasceu depois dela ou
+    // que já estava `reserved` quando ela aconteceu.
+    db
+      .from("lead_state")
+      .select("stage")
+      .eq("organization_id", item.organization_id)
+      .eq("contact_id", item.contact_id)
       .maybeSingle(),
   ]);
 
@@ -1310,6 +1319,21 @@ export async function validarEnvioItemFilaB2B(
   const silenciadoFuturo =
     conv.bot_silenced_until === "infinity" ||
     (conv.bot_silenced_until !== null && new Date(conv.bot_silenced_until) > new Date());
+
+  // PERDIDO NÃO RECEBE FOLLOW-UP (dono, 12/12/2026): quem recusou e foi
+  // marcado `lost` sai do follow-up e não volta. O cancelamento na marcação
+  // (`lead-state.ts`) mata o item pendente; esta leitura barra o que escapou
+  // dele (nasceu depois, ou já estava reservado). Só follow-up: a abordagem
+  // inicial não muda. Erro de leitura não barra sozinho — o veto do consent
+  // abaixo continua valendo, e queimar o item por falha transitória seria
+  // punir o lead por um defeito nosso.
+  if (
+    item.finalidade === "followup" &&
+    !estadoDoLead.error &&
+    (estadoDoLead.data as { stage?: string } | null)?.stage === "lost"
+  ) {
+    throw new ProspectingError("followup_lead_perdido", 409, "candidato");
+  }
 
   if (item.finalidade === "followup") {
     // FOLLOW-UP (2 dias depois do envio): a conversa TEM que ter a nossa
@@ -1906,17 +1930,20 @@ export async function processarItemFilaB2BNoTick(
         );
         throw err;
       }
-      if (err instanceof ProspectingError && err.message === "followup_respondido") {
-        // O lead respondeu: o follow-up está obsoleto e é CANCELADO, não
-        // falho — e não é erro do tick: retorna, sem relançar.
+      if (
+        err instanceof ProspectingError &&
+        (err.message === "followup_respondido" || err.message === "followup_lead_perdido")
+      ) {
+        // O lead respondeu (ou foi marcado perdido): o follow-up está obsoleto
+        // e é CANCELADO, não falho — e não é erro do tick: retorna, sem relançar.
         await marcarStatusFilaB2B(pool, organizationId, item.id, "cancelled", requestId, {
-          motivo: "followup_respondido",
+          motivo: err.message,
         }).catch(() => {});
         return {
           processed: true,
           queueItemId: item.id,
           status: "cancelled",
-          reason: "followup_respondido",
+          reason: err.message,
         };
       }
       if (

@@ -34,6 +34,8 @@ function makeMockDb(opts: {
   orgStatus?: string;
   /** Linha de `webhook_sources` da campanha (`null` = nenhuma fonte aponta para ela). */
   fonteFila?: Record<string, unknown> | null;
+  /** Estágio do agente (`lead_state.stage`); ausente = sem linha. */
+  estadoDoLead?: string | null;
 } = {}) {
   const {
     campaignStatus = "running",
@@ -55,6 +57,7 @@ function makeMockDb(opts: {
     },
     orgStatus = "active",
     fonteFila = null,
+    estadoDoLead = null,
   } = opts;
 
   return {
@@ -71,6 +74,8 @@ function makeMockDb(opts: {
             return { data: { id: "org-1", status: orgStatus, suspended_at: null, redacted_at: null }, error: null };
           }
           if (table === "webhook_sources") return { data: fonteFila, error: null };
+          if (table === "lead_state")
+            return { data: estadoDoLead ? { stage: estadoDoLead } : null, error: null };
           return { data: null, error: null };
         },
         then: (resolve: (v: unknown) => void) => {
@@ -158,6 +163,27 @@ describe("validarEnvioItemFilaB2B — follow-up (rewire)", () => {
     expect(erro).toBeInstanceOf(ProspectingError);
     expect((erro as ProspectingError).message).toBe("followup_respondido");
     expect((erro as ProspectingError).status).toBe(409);
+  });
+
+  it("cancela follow-up de lead marcado perdido (followup_lead_perdido)", async () => {
+    const db = makeMockDb({
+      estadoDoLead: "lost",
+      conversation: {
+        status: "open",
+        last_inbound_at: null,
+        last_outbound_at: "2026-12-07T13:00:00Z",
+        assigned_to_user_id: null,
+        bot_silenced_until: null,
+      },
+    });
+    await expect(validarEnvioItemFilaB2B(db, followUp())).rejects.toThrow("followup_lead_perdido");
+    // A abordagem inicial não muda com a marca de perdido.
+    await expect(
+      validarEnvioItemFilaB2B(
+        makeMockDb({ estadoDoLead: "lost" }),
+        makeItem({ finalidade: "abordagem_inicial" }),
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it("recusa follow-up sem abordagem anterior", async () => {

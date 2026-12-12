@@ -152,6 +152,7 @@ import {
   montarEstadoDeElegibilidade,
   ttlDaAutorizacaoMs,
 } from "@/lib/ai/elegibilidade/gate";
+import { recusaRegistrada } from "@/lib/lgpd/recusa-registrada";
 import { logger } from "@/lib/logger";
 
 import { flowGraphSchema } from "./graph-schema";
@@ -326,6 +327,15 @@ export interface SilenceSweepDb {
    * `idx_prospecting_queue_items_followup_ativo` serve esta leitura.
    */
   loadContatosComFollowupNaFila?(orgId: string, contactIds: string[]): Promise<Set<string>>;
+  /**
+   * Dos `contactIds`, os que RECUSARAM ou foram marcados PERDIDOS —
+   * `lead_state.stage='lost'` ou recusa de marketing gravada no consent.
+   * Quem disse não não volta pelo relógio: sem esta leitura, o cooldown
+   * vencia e a varredura reinscrevia quem a recusa já tinha encerrado.
+   * OPCIONAL e fail-open como o dedup da fila (ausente = conjunto vazio);
+   * o adapter de produção responde sempre.
+   */
+  loadContatosPerdidosOuRecusados?(orgId: string, contactIds: string[]): Promise<Set<string>>;
   /** Insere o enrollment nascendo no nó trigger; `inserted:false` = 23505 (já vivo nesse pointer) → skip. */
   insertEnrollment(input: {
     organization_id: string;
@@ -366,6 +376,8 @@ export interface SilenceSweepSummary {
    * `agent_id` nulo, não escreve persona nenhuma).
    */
   skipped_sem_agente_no_canal: number;
+  /** Silenciosos marcados perdidos ou com recusa de marketing gravada — não voltam pelo relógio. */
+  skipped_lead_perdido: number;
   /**
    * Pointers que FALHARAM nesta varredura (logados e pulados). Um pointer ruim
    * — de uma empresa só — não pode calar a varredura de todas as outras: antes,
@@ -396,6 +408,7 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
     skipped_teto_de_repeticoes: 0,
     skipped_followup_na_fila: 0,
     skipped_sem_agente_no_canal: 0,
+    skipped_lead_perdido: 0,
     pointers_failed: 0,
   };
 
@@ -513,8 +526,19 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
       const comFollowupNaFila =
         (await db.loadContatosComFollowupNaFila?.(pointer.organization_id, contactIds)) ??
         new Set<string>();
+      // Perdido/recusado não volta pelo relógio (dono, 12/12/2026): a recusa
+      // encerrou inscrição e item, e esta leitura é o que impede a varredura
+      // de reinscrever quando o cooldown vencer.
+      const perdidosOuRecusados =
+        (await db.loadContatosPerdidosOuRecusados?.(pointer.organization_id, contactIds)) ??
+        new Set<string>();
 
       for (const contactId of contactIds) {
+        // Antes de tudo: não é throttle, é "esta pessoa disse não".
+        if (perdidosOuRecusados.has(contactId)) {
+          summary.skipped_lead_perdido++;
+          continue;
+        }
         if (comRetorno.has(contactId)) {
           summary.skipped_pending_return++;
           continue;
@@ -1012,6 +1036,32 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
         .in("contact_id", contactIds);
       if (error) throw new Error(error.message);
       return new Set((data ?? []).map((row: { contact_id: string }) => row.contact_id));
+    },
+
+    // Perdido (`lead_state.stage='lost'`, a marca do agente na recusa) ou
+    // recusa de marketing no consent (a frase determinística / a ficha): os
+    // dois são "disse não" gravado, e nenhum dos dois volta pelo relógio.
+    async loadContatosPerdidosOuRecusados(orgId, contactIds) {
+      const fora = new Set<string>();
+      for (let i = 0; i < contactIds.length; i += LOTE_DE_CONTATOS) {
+        const lote = contactIds.slice(i, i + LOTE_DE_CONTATOS);
+        const [perdidos, contatos] = await Promise.all([
+          admin
+            .from("lead_state")
+            .select("contact_id")
+            .eq("organization_id", orgId)
+            .eq("stage", "lost")
+            .in("contact_id", lote),
+          admin.from("contacts").select("id, consent").eq("organization_id", orgId).in("id", lote),
+        ]);
+        if (perdidos.error) throw new Error(perdidos.error.message);
+        if (contatos.error) throw new Error(contatos.error.message);
+        for (const row of (perdidos.data ?? []) as Array<{ contact_id: string }>)
+          fora.add(row.contact_id);
+        for (const row of (contatos.data ?? []) as Array<{ id: string; consent: unknown }>)
+          if (recusaRegistrada(row.consent)) fora.add(row.id);
+      }
+      return fora;
     },
 
     loadContatosComRetornoVivo(orgId, folgaMs) {
