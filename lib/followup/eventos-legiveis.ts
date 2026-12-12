@@ -562,6 +562,10 @@ export function descreveEvento(
       // `lib/followup/encerrar-pela-recusa.ts`: a retomada da prospecção não fala de
       // novo com quem disse que não tem interesse.
       return { titulo: "Encerrado porque o cliente disse que não tem interesse", detalhe: null, ...cliente };
+    case "cancelled_lead_perdido":
+      // `lib/agent-engine/agent/lead-state.ts`: o agente marcou o lead como
+      // perdido e o acompanhamento morreu junto — perdido não recebe follow-up.
+      return { titulo: "Encerrado porque o lead foi marcado como perdido", detalhe: null, ...cliente };
     case "reactivity_handoff_cancel":
       return { titulo: "Encerrado porque uma pessoa assumiu a conversa", detalhe: null, ...pessoa };
     case "handoff_paused":

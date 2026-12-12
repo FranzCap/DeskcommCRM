@@ -56,7 +56,7 @@ export async function lerJanelaDaProspeccao(
   organizationId: string,
   contactId: string,
 ): Promise<JanelaDaProspeccao | null> {
-  const [leads, abordagens] = await Promise.all([
+  const [leads, abordagens, enviosDaFila] = await Promise.all([
     admin
       .from("crm_leads")
       .select("id, owner_user_id")
@@ -75,13 +75,30 @@ export async function lerJanelaDaProspeccao(
       .not("attempted_at", "is", null)
       .order("attempted_at", { ascending: false })
       .limit(1),
+    // A abordagem da FILA (SDR) não nasce em `prospecting_candidates`: o
+    // envio dela é o item `sent` da fila única. Sem esta leitura, a janela
+    // fechava para todo lead SDR e a frase não gravava nada.
+    admin
+      .from("prospecting_queue_items")
+      .select("sent_at")
+      .eq("organization_id", organizationId)
+      .eq("contact_id", contactId)
+      .eq("status", "sent")
+      .not("sent_at", "is", null)
+      .order("sent_at", { ascending: false })
+      .limit(1),
   ]);
-  if (leads.error || abordagens.error) return null;
+  if (leads.error || abordagens.error || enviosDaFila.error) return null;
   const lead = ((leads.data ?? []) as Array<{ id: string; owner_user_id?: string | null }>)[0];
   const abordagem = ((abordagens.data ?? []) as Array<{ attempted_at: string | null }>)[0];
+  const envioDaFila = ((enviosDaFila.data ?? []) as Array<{ sent_at: string | null }>)[0];
+  const ultimaAbordagemEm =
+    [abordagem?.attempted_at ?? null, envioDaFila?.sent_at ?? null]
+      .filter((d): d is string => d !== null)
+      .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
   return {
     negocioAberto: lead ? { id: lead.id, ownerUserId: lead.owner_user_id ?? null } : null,
-    ultimaAbordagemEm: abordagem?.attempted_at ?? null,
+    ultimaAbordagemEm,
   };
 }
 
