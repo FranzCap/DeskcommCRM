@@ -774,12 +774,12 @@ export async function tetoDiarioAtingido(
     daily_limit: string | null;
     channel_session_id: string | null;
     daily_message_limit: number | null;
-    primeiro_envio_da_fila: Date | string | null;
+    primeiro_envio_da_fila: string | null;
   }>(
     `SELECT pc.config->>'daily_limit' AS daily_limit,
             pc.channel_session_id,
             cs.daily_message_limit,
-            (SELECT min(q.sent_at)
+            (SELECT min(q.sent_at)::text
                FROM public.prospecting_queue_items q
               WHERE q.organization_id = pc.organization_id
                 AND q.channel_session_id = pc.channel_session_id
@@ -805,13 +805,10 @@ export async function tetoDiarioAtingido(
   const sessaoId = limiteRes.rows[0]?.channel_session_id ?? null;
   if (sessaoId) {
     const { knobs, numberActivatedAt } = await loadChannelKnobs(pool, organizationId, sessaoId);
+    // `::text` na consulta: o valor é string por construção, sem ramificar
+    // por transporte (régua de data da lista única, #3849).
     const brutoPrimeiroEnvio = limiteRes.rows[0]?.primeiro_envio_da_fila ?? null;
-    const primeiroEnvio =
-      brutoPrimeiroEnvio instanceof Date
-        ? brutoPrimeiroEnvio
-        : brutoPrimeiroEnvio
-          ? new Date(brutoPrimeiroEnvio)
-          : null;
+    const primeiroEnvio = brutoPrimeiroEnvio ? new Date(brutoPrimeiroEnvio) : null;
     const idadeDias = idadeOperacionalDoNumeroDias({
       numberActivatedAt,
       primeiroEnvioDaFila:
