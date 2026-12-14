@@ -114,6 +114,36 @@ export function pisoDiarioDaEscalaFria(knobs: PacingKnobs, ageDays: number): num
   return Math.max(1, Math.floor(Math.max(...finitos) / FATOR_DA_ESTEIRA_FRIA));
 }
 
+/**
+ * A IDADE QUE A ESCALA ENXERGA É A DA OPERAÇÃO, NÃO A DO PROVISIONAMENTO.
+ *
+ * `channel_knobs.number_activated_at` nasce quando o tenant é provisionado,
+ * mas o número pode passar dias sem escanear o QR — medido em produção
+ * (14/dez/2026): tenant provisionado em 03/dez, primeiro envio da fila em
+ * 11/dez; pela data de ativação ele teria 11 dias e piso de 25/dia com
+ * idade real de operação de ~3 dias (escala: 5). Quem arrisca é o número
+ * do cliente.
+ *
+ * Régua conservadora, sem migration: a idade conta do MAIS RECENTE entre
+ * `number_activated_at` e o primeiro envio da fila naquela sessão
+ * (`min(sent_at)` de `prospecting_queue_items`). Sem envio da fila ainda,
+ * a operação fria não começou: idade 0, piso mínimo, e quem manda é o
+ * `daily_limit` da campanha. Data no futuro (typo/clock skew) clampa em 0,
+ * como o motor de pacing já faz.
+ */
+export function idadeOperacionalDoNumeroDias(input: {
+  numberActivatedAt: Date | null;
+  primeiroEnvioDaFila: Date | null;
+  agora: Date;
+}): number {
+  if (!input.primeiroEnvioDaFila) return 0;
+  const inicio = Math.max(
+    input.primeiroEnvioDaFila.getTime(),
+    input.numberActivatedAt?.getTime() ?? 0,
+  );
+  return Math.max(0, Math.floor((input.agora.getTime() - inicio) / 86_400_000));
+}
+
 export function limiteDiarioEfetivoDaFila(input: {
   dailyLimitCampanha: number;
   tetoDoCanal: number | null;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { PACING_DEFAULTS } from "@/lib/agent-engine/pacing/defaults";
 import {
+  idadeOperacionalDoNumeroDias,
   limiteDiarioEfetivoDaFila,
   pisoDiarioDaEscalaFria,
   tetoDiarioDaEsteiraFria,
@@ -47,5 +48,62 @@ describe("limiteDiarioEfetivoDaFila", () => {
 
   it("depois do warm-up o piso segura em 50, sem voltar para 10", () => {
     expect(limiteDiarioEfetivoDaFila({ ...base, idadeDoNumeroDias: 60 })).toBe(50);
+  });
+});
+
+describe("idadeOperacionalDoNumeroDias", () => {
+  const agora = new Date("2026-12-14T21:00:00Z");
+
+  it("provisionado dias antes do QR: idade conta do primeiro envio, não do cadastro", () => {
+    // Caso medido em produção (14/dez/2026): ativado 03/dez no
+    // provisionamento, primeiro envio da fila 11/dez. Pela ativação seriam
+    // 11 dias (piso 25); a operação tem 3 dias (piso 5).
+    const idade = idadeOperacionalDoNumeroDias({
+      numberActivatedAt: new Date("2026-12-03T20:35:16Z"),
+      primeiroEnvioDaFila: new Date("2026-12-11T17:22:11Z"),
+      agora,
+    });
+    expect(idade).toBe(3);
+    expect(pisoDiarioDaEscalaFria(PACING_DEFAULTS, idade)).toBe(5);
+  });
+
+  it("número que já operava quando foi ativado: vale a data mais recente", () => {
+    expect(
+      idadeOperacionalDoNumeroDias({
+        numberActivatedAt: new Date("2026-12-04T20:55:50Z"),
+        primeiroEnvioDaFila: new Date("2026-12-05T16:45:25Z"),
+        agora,
+      }),
+    ).toBe(9);
+  });
+
+  it("sem envio da fila ainda: operação fria não começou, idade 0", () => {
+    expect(
+      idadeOperacionalDoNumeroDias({
+        numberActivatedAt: new Date("2026-11-01T00:00:00Z"),
+        primeiroEnvioDaFila: null,
+        agora,
+      }),
+    ).toBe(0);
+  });
+
+  it("sem ativação registrada: idade conta do primeiro envio", () => {
+    expect(
+      idadeOperacionalDoNumeroDias({
+        numberActivatedAt: null,
+        primeiroEnvioDaFila: new Date("2026-12-06T21:00:00Z"),
+        agora,
+      }),
+    ).toBe(8);
+  });
+
+  it("data no futuro clampa em 0", () => {
+    expect(
+      idadeOperacionalDoNumeroDias({
+        numberActivatedAt: new Date("2027-01-01T00:00:00Z"),
+        primeiroEnvioDaFila: new Date("2026-12-14T20:00:00Z"),
+        agora,
+      }),
+    ).toBe(0);
   });
 });

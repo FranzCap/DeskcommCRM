@@ -31,7 +31,10 @@ import {
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
 import { loadChannelKnobs, recordSend } from "@/lib/agent-engine/pacing/store";
-import { limiteDiarioEfetivoDaFila } from "./ritmo-da-esteira-fria";
+import {
+  idadeOperacionalDoNumeroDias,
+  limiteDiarioEfetivoDaFila,
+} from "./ritmo-da-esteira-fria";
 import {
   completeTurnForEnrollment,
   createPgAdminClient,
@@ -771,10 +774,16 @@ export async function tetoDiarioAtingido(
     daily_limit: string | null;
     channel_session_id: string | null;
     daily_message_limit: number | null;
+    primeiro_envio_da_fila: Date | string | null;
   }>(
     `SELECT pc.config->>'daily_limit' AS daily_limit,
             pc.channel_session_id,
-            cs.daily_message_limit
+            cs.daily_message_limit,
+            (SELECT min(q.sent_at)
+               FROM public.prospecting_queue_items q
+              WHERE q.organization_id = pc.organization_id
+                AND q.channel_session_id = pc.channel_session_id
+                AND q.sent_at IS NOT NULL) AS primeiro_envio_da_fila
        FROM public.prospecting_campaigns pc
        LEFT JOIN public.channel_sessions cs
          ON cs.id = pc.channel_session_id AND cs.organization_id = pc.organization_id
@@ -787,17 +796,28 @@ export async function tetoDiarioAtingido(
   // O LIMITE ACOMPANHA A ESCALA DE AQUECIMENTO (dono, 14/dez/2026): o
   // daily_limit nasce 10 e nunca sobe sozinho; a escala fria (5/13/25/50)
   // vira piso que sobe com a idade do número, sem passar do teto do canal
-  // e sem rebaixar valor maior que o operador pôs na mão. Idade pela mesma
-  // régua do caminho clássico: channel_knobs.number_activated_at, sem data
-  // = idade 0 (degrau mais conservador). Sem sessão na campanha, vale o
-  // daily_limit como antes.
+  // e sem rebaixar valor maior que o operador pôs na mão. A idade é a da
+  // OPERAÇÃO, não a do provisionamento (`idadeOperacionalDoNumeroDias`):
+  // number_activated_at nasce no cadastro e o QR pode ser escaneado dias
+  // depois — contar dali daria piso de número velho a número recém-ligado.
+  // Sem sessão na campanha, vale o daily_limit como antes.
   let limite = dailyLimitCampanha;
   const sessaoId = limiteRes.rows[0]?.channel_session_id ?? null;
   if (sessaoId) {
     const { knobs, numberActivatedAt } = await loadChannelKnobs(pool, organizationId, sessaoId);
-    const idadeDias = numberActivatedAt
-      ? Math.max(0, Math.floor((Date.now() - numberActivatedAt.getTime()) / 86_400_000))
-      : 0;
+    const brutoPrimeiroEnvio = limiteRes.rows[0]?.primeiro_envio_da_fila ?? null;
+    const primeiroEnvio =
+      brutoPrimeiroEnvio instanceof Date
+        ? brutoPrimeiroEnvio
+        : brutoPrimeiroEnvio
+          ? new Date(brutoPrimeiroEnvio)
+          : null;
+    const idadeDias = idadeOperacionalDoNumeroDias({
+      numberActivatedAt,
+      primeiroEnvioDaFila:
+        primeiroEnvio && Number.isFinite(primeiroEnvio.getTime()) ? primeiroEnvio : null,
+      agora: new Date(),
+    });
     limite = limiteDiarioEfetivoDaFila({
       dailyLimitCampanha,
       tetoDoCanal: limiteRes.rows[0]?.daily_message_limit ?? null,
