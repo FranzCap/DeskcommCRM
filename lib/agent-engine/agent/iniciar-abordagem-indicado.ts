@@ -19,7 +19,11 @@
  */
 import type pg from "pg";
 
-import { canonicalPhoneBR, phoneLookupVariants } from "@/lib/channels/phone-variants";
+import {
+  canonicalPhoneBR,
+  normalizePhoneBR,
+  phoneLookupVariants,
+} from "@/lib/channels/phone-variants";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { ehNumeroInternoDeAviso } from "@/lib/escalacao/numero-interno-de-aviso";
 import { logger } from "@/lib/logger";
@@ -237,13 +241,18 @@ export async function iniciarAbordagemIndicado(
     conversation_id: conversationId,
   };
 
-  // 1. Normaliza o telefone. Inválido → erro de ensino ao modelo.
-  const discavel = parseDialablePhone(input.telefone);
+  // 1. Normaliza o telefone. Número brasileiro digitado na conversa vem sem
+  // DDI e muitas vezes sem o nono dígito ("41 8744 8929") — a régua BR
+  // devolve o 9 e o +55. Sem ela, o parse genérico lia "41" como DDI e o
+  // indicado nascia num número de outro país. Inválido → erro de ensino.
+  const telefoneBR = normalizePhoneBR(input.telefone);
+  const discavel = telefoneBR ?? parseDialablePhone(input.telefone);
   if (!discavel) {
     return {
       ok: false,
       reason: "telefone_invalido",
-      message: "esse telefone não parece um número válido — pede o número novamente na conversa.",
+      message:
+        "esse telefone não parece um número válido — confirma só o dígito que faltou, sem pedir o número todo de novo.",
     };
   }
   const telefone = canonicalPhoneBR(discavel);

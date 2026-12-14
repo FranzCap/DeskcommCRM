@@ -18,6 +18,7 @@ import { isoLocalComOffset } from '@/lib/tempo/agora';
 import { logger } from '@/lib/logger';
 import { nomeDoContato } from '@/lib/contacts/rotulo-do-contato';
 import { lerRemetenteDeGrupo } from '@/lib/messaging/remetente-de-grupo';
+import { parseVcard } from '@/lib/messaging/contact-card';
 // A mesma régua de "primeiro nome" do balão (#4031): o rótulo do prompt e o da
 // tela saem iguais para a mesma pessoa.
 import { primeiroNomeDeQuemEnviou } from '@/lib/inbox/nome-no-balao';
@@ -614,6 +615,22 @@ export interface CorpoDaMensagemRow {
  * `messages` para o prompt passa por aqui, senão a composição volta a divergir.
  */
 export function corpoDaMensagem(m: CorpoDaMensagemRow, verImagens = true): string {
+  // Cartão de contato passado pelo cliente: o vCard cru no histórico não diz
+  // ao modelo o que fazer com ele — medido em produção (14/12): o decisor foi
+  // passado e o agente só pediu o número de novo. O corpo vira nome + telefone
+  // legíveis com a instrução junto do dado.
+  if (m.type === 'contact' && m.direction !== 'outbound') {
+    const cartao = parseVcard(m.body);
+    if (cartao?.phone_number) {
+      const nome = cartao.name && cartao.name !== cartao.phone_number ? `${cartao.name}, ` : '';
+      return (
+        `[contato passado nesta conversa: ${nome}telefone ${cartao.phone_number}] ` +
+        'Se essa pessoa é o responsável/decisor, chame iniciar_abordagem_indicado com esse telefone e nome ' +
+        'neste turno e confirme aqui que você vai falar direto com ela. Não peça o número de novo.'
+      );
+    }
+    return '[contato passado nesta conversa, sem telefone legível]';
+  }
   // Agente que não vê imagens (9108): o aviso, nunca a descrição nem o `[image]`
   // cru. Com `[documento]` o agente já inventou o conteúdo de um PDF que nunca
   // leu (17/09, ver `MARCADOR_NAO_LIDA`); o aviso diz que chegou e que ele não viu.
