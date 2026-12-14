@@ -572,15 +572,19 @@ export const AGENT_TOOL_DEFS = {
   iniciar_abordagem_indicado: {
     description:
       'Quando alguém nesta conversa passou o contato do responsável/decisor: abre a abordagem com essa pessoa. ' +
+      'Vale para cartão de contato, número digitado na conversa, número falado em áudio e número lido numa imagem — ' +
+      'se a pessoa disse que quem decide é outro e passou o telefone dele, chame esta ferramenta neste turno, ' +
+      'sem pedir o número de novo (número sem o nono dígito é normalizado aqui). ' +
       'Cria o contato e a conversa dele, registra a indicação como base legal e enfileira a primeira mensagem na fila B2B, ' +
-      'que envia na janela e no ritmo da campanha. Use UMA vez por contato passado. ' +
+      'que envia na janela e no ritmo da campanha citando quem indicou. Use UMA vez por contato passado. ' +
+      'Depois de chamar, confirme nesta conversa que você vai falar direto com a pessoa indicada. ' +
       'Se recusar (mesmo número, sem WhatsApp, já em abordagem), avise a pessoa nesta conversa e não insista.',
     inputSchema: z.object({
       telefone: z
         .string()
         .min(8)
-        .describe('telefone do cartão passado, como aparece no vCard (com DDI/DDD quando houver)'),
-      nome: z.string().optional().describe('nome do cartão passado, como aparece no vCard'),
+        .describe('telefone do decisor como foi passado (cartão, texto, áudio ou imagem), com DDD quando houver'),
+      nome: z.string().optional().describe('nome do decisor, como foi passado'),
       mensagem_origem_id: z
         .string()
         .uuid()

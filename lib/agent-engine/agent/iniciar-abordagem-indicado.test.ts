@@ -246,6 +246,21 @@ describe("iniciar_abordagem_indicado", () => {
     );
   });
 
+  it("8c. número digitado sem DDI e sem o nono dígito → normaliza para +55 com o 9 (caso Inbox Vidros 14/12)", async () => {
+    const res = await iniciarAbordagemIndicado(deps(), {
+      telefone: "41 8744 8929",
+      nome: "Lucas",
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(h.rpcs).toContainEqual({
+      fn: "fn_upsert_wa_contact",
+      args: expect.objectContaining({ p_phone: "+5541987448929", p_notify: "Lucas" }),
+    });
+    const item = h.insertsNaFila[0]!;
+    expect(item[14]).toBe("indicacao:2:lead-1:+5541987448929");
+  });
+
   it("8b. sem item na conversa → resolve o lead por contato + campanha rodando", async () => {
     h.itemOriginal = null;
     const res = await iniciarAbordagemIndicado(deps(), {
