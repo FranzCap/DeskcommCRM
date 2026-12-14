@@ -4551,9 +4551,16 @@ async function executarTurnoDoAgente(
     knowledgeSourceIds: agentConfig?.knowledgeSourceIds ?? [],
     activeKbVersionId: agentConfig?.activeKbVersionId ?? null,
   });
-  let contextoAngulo: ContextoAnguloLead | null = null;
-  let nomeAgenteAngulo: string | null = null;
-  const [notesIndexBlock, compromissosBlock, [origemBlock, negocioBlock], noteIdRows, indiceDeConhecimentoBlock] =
+  // Contexto/nome do ângulo VOLTAM na tupla do trilho (não por atribuição
+  // dentro do closure): atribuir num `let` de fora faz a análise de fluxo do
+  // TS enxergar só o `null` inicial e estreitar o uso posterior para `never`.
+  const [
+    notesIndexBlock,
+    compromissosBlock,
+    [origemBlock, negocioBlock, contextoAnguloInicial, nomeAgenteAngulo],
+    noteIdRows,
+    indiceDeConhecimentoBlock,
+  ] =
     await Promise.all([
       notasDaPrevia
         ? notasDaPrevia.bloco
@@ -4567,32 +4574,42 @@ async function executarTurnoDoAgente(
       // contactId por valor (ver o aviso acima). Prévia/sandbox: blocos
       // vazios. Falha de leitura vira bloco vazio dentro do próprio carregador.
       preview
-        ? (['', ''] as const)
-        : buildOrigemBlock(pool, tenantId, leadId, new Date()).then(async (origem) => {
-            const negocio = await carregarBlocoDoNegocio(pool, tenantId, leadId, runLog);
-            // ÂNGULO HÍBRIDO (peças 6–8): nome do agente do tenant + estado
-            // por desfecho no brief do turno, igual ao da abertura. Mesmo
-            // trilho serial (teto de consultas em voo). Só em contexto SDR
-            // (site gerado/estado gravado) — conversa comum não muda.
-            contextoAngulo = await carregarContextoAnguloPorContato(pool, tenantId, leadId);
-            if (!contextoAngulo || !ehContextoSdr(contextoAngulo.custom)) {
-              contextoAngulo = null;
-              return [origem, negocio] as const;
-            }
-            const copia = await carregarCopiaDoTenant(pool, tenantId).catch(() => null);
-            nomeAgenteAngulo =
-              (copia?.agent?.base_mode !== 'native'
-                ? copia?.agent?.agent_name?.trim()
-                : null) ||
-              agentConfig?.agentName?.trim() ||
-              null;
-            const bloco = blocoDoAngulo({
-              nomeAgente: nomeAgenteAngulo,
-              estado: contextoAngulo.estado,
-              fatos: contextoAngulo.fatos,
-            });
-            return [origem, negocio ? `${negocio}\n\n${bloco}` : bloco] as const;
-          }),
+        ? (['', '', null, null] as const)
+        : buildOrigemBlock(pool, tenantId, leadId, new Date()).then(
+            async (
+              origem,
+            ): Promise<
+              readonly [string, string, ContextoAnguloLead | null, string | null]
+            > => {
+              const negocio = await carregarBlocoDoNegocio(pool, tenantId, leadId, runLog);
+              // ÂNGULO HÍBRIDO (peças 6–8): nome do agente do tenant + estado
+              // por desfecho no brief do turno, igual ao da abertura. Mesmo
+              // trilho serial (teto de consultas em voo). Só em contexto SDR
+              // (site gerado/estado gravado) — conversa comum não muda.
+              const contexto = await carregarContextoAnguloPorContato(pool, tenantId, leadId);
+              if (!contexto || !ehContextoSdr(contexto.custom)) {
+                return [origem, negocio, null, null] as const;
+              }
+              const copia = await carregarCopiaDoTenant(pool, tenantId).catch(() => null);
+              const nomeAgente =
+                (copia?.agent?.base_mode !== 'native'
+                  ? copia?.agent?.agent_name?.trim()
+                  : null) ||
+                agentConfig?.agentName?.trim() ||
+                null;
+              const bloco = blocoDoAngulo({
+                nomeAgente,
+                estado: contexto.estado,
+                fatos: contexto.fatos,
+              });
+              return [
+                origem,
+                negocio ? `${negocio}\n\n${bloco}` : bloco,
+                contexto,
+                nomeAgente,
+              ] as const;
+            },
+          ),
       preview
         ? null
         : pool
@@ -4612,6 +4629,9 @@ async function executarTurnoDoAgente(
           )
         : Promise.resolve(''),
     ]);
+  // `let`: o desfecho do inbound logo abaixo atualiza o estado em memória
+  // para o validador do send_message ler o estado já gravado.
+  let contextoAngulo: ContextoAnguloLead | null = contextoAnguloInicial;
   // Observabilidade da memória (Fase 2A): SÓ ids/contagens no log — headline/corpo
   // são PII e nunca saem do prompt. Prova auditável de que a memória durável do
   // lead entrou no contexto DESTE turno.
@@ -5526,7 +5546,7 @@ async function executarTurnoDoAgente(
         if (!preview && contextoAngulo) {
           const inboundEhRobo =
             desfechoAngulo === 'robo' ||
-            (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, historicoDoTurno) : false);
+            (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
           const estadoAng = contextoAngulo.estado;
           const despedida =
             desfechoAngulo === 'recusa' && !estadoAng?.despedida_enviada_em;
@@ -6515,7 +6535,7 @@ async function executarTurnoDoAgente(
             const agoraIso = new Date().toISOString();
             const inboundEhRobo =
               desfechoAngulo === 'robo' ||
-              (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, historicoDoTurno) : false);
+              (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
             const siteUrlAng = contextoAngulo.fatos.siteUrl;
             const linkSaiu = Boolean(siteUrlAng && body.includes(siteUrlAng));
             await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, {
