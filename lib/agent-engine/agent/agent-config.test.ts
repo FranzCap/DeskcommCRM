@@ -527,7 +527,8 @@ describe('comBlocoDoTenant — ligação admin FraLib → agente (dez/2026)', ()
       'org1',
       'a1',
     );
-    expect(cfg?.systemPrompt).toContain('Você é o Robb, da FraLib.');
+    expect(cfg?.systemPrompt).toContain('Você é o Robb.');
+    expect(cfg?.systemPrompt).not.toContain('da FraLib');
     expect(cfg?.systemPrompt).not.toContain('Franz');
     expect(cfg?.systemPrompt).toContain('CONFIGURACAO DO TENANT');
     expect(cfg?.systemPrompt).toContain('Seu nome é Robb.');
@@ -569,13 +570,13 @@ describe('comBlocoDoTenant — ligação admin FraLib → agente (dez/2026)', ()
     expect(cfg?.handoffKeywords).toEqual([]);
   });
 
-  it('cópia com a flag desligada = nativo (nada anexado, nada substituído)', async () => {
+  it('cópia com a flag desligada = nativo, mas apresentação sai limpa (regra 14/dez)', async () => {
     const cfg = await loadPublishedAgentConfigById(
       poolComCopia(copiaRobb, false, 'Você é o Franz, da FraLib.'),
       'org1',
       'a1',
     );
-    expect(cfg?.systemPrompt).toBe('Você é o Franz, da FraLib.');
+    expect(cfg?.systemPrompt).toBe('Você é o Franz.');
     expect(cfg?.handoffKeywords).toEqual([]);
   });
 

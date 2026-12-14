@@ -174,7 +174,9 @@ export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | nul
   const linhas: string[] = [`[${MARCADOR_BLOCO_DO_TENANT}]`];
   const nome = nativo ? undefined : agente.agent_name?.trim();
   if (nome) {
-    linhas.push(`Seu nome é ${nome}. Apresente-se como ${nome} e assine como ${nome}.`);
+    linhas.push(
+      `Seu nome é ${nome}. Apresente-se só como ${nome}, sem nome de empresa depois do nome, e assine como ${nome}.`,
+    );
   }
   if (!nativo && agente.objective) {
     const objetivo: Record<string, string> = {
@@ -267,29 +269,51 @@ export function gatilhosUteisDeHandoffDoTenant(config: ConfigTenantFralib | null
  * 2. Bloco "CONFIGURACAO DO TENANT" anexado ao fim, quando houver o que
  *    customizar.
  *
- * Idempotente: com o marcador do bloco já no prompt, devolve o prompt como
- * está — a segunda aplicação não duplica o bloco nem re-substitui o nome.
- * Sem cópia → devolve o prompt BYTE-IDÊNTICO (a mesma string). No nativo
- * (`base_mode native`) o nome NÃO é substituído, mas o bloco com as
- * regras aprovadas pelo tenant é anexado (ver
- * `montarBlocoConfiguracaoDoTenant`); nativo sem regra → byte-idêntico.
+ * Idempotente: com o marcador do bloco já no prompt, não duplica o bloco
+ * nem re-substitui o nome. Sem cópia → prompt como está, EXCETO a
+ * apresentação "nome da FraLib", que sai sempre (regra do dono 14/dez,
+ * ver `semApresentacaoDaFraLib`). No nativo (`base_mode native`) o nome
+ * NÃO é substituído, mas o bloco com as regras aprovadas pelo tenant é
+ * anexado (ver `montarBlocoConfiguracaoDoTenant`).
  */
+/**
+ * Regra do dono (14/dez/2026): apresentação só com o nome — nada de
+ * "Franz da FraLib", "Gabriel, da FraLib", "Carlos Roberto aqui da
+ * FraLib". O prompt publicado e a memória da org podem trazer a frase
+ * antiga; ela é tirada da cópia em memória na carga, para TODOS os
+ * tenants, com ou sem cópia e com a flag `ativo` desligada (a flag manda
+ * na config do tenant, não nesta regra). Só a apresentação depois de um
+ * nome próprio sai: "SDR da FraLib" e "bem-vindo à FraLib" ficam.
+ */
+export function semApresentacaoDaFraLib(systemPrompt: string): string {
+  return systemPrompt
+    .replace(
+      /\b([A-ZÀ-Ú][a-zà-ú]+(?: [A-ZÀ-Ú][a-zà-ú]+)?)(?:,| aqui|, consultor aqui|, do time|, da equipe)? da FraLib\b/g,
+      "$1",
+    )
+    .replace(
+      /\b([A-ZÀ-Ú][a-zà-ú]+(?: [A-ZÀ-Ú][a-zà-ú]+)?) por aqui, da equipe da FraLib\b/g,
+      "$1 por aqui",
+    );
+}
+
 export function aplicarConfigDoTenantAoPrompt(
   systemPrompt: string,
   copia: ConfigTenantFralib | null,
 ): string {
-  if (copia === null) return systemPrompt;
-  if (systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) return systemPrompt;
+  const limpo = semApresentacaoDaFraLib(systemPrompt);
+  if (copia === null) return limpo;
+  if (limpo.includes(MARCADOR_BLOCO_DO_TENANT)) return limpo;
   const agente = copia.agent;
-  if (agente === undefined) return systemPrompt;
-  let prompt = systemPrompt;
+  if (agente === undefined) return limpo;
+  let prompt = limpo;
   const nome = agente.base_mode === "native" ? undefined : agente.agent_name?.trim();
   if (nome && nome !== "Franz" && prompt.includes("Franz")) {
     prompt = prompt.replace(/\bFranz\b/g, nome);
   }
   const bloco = montarBlocoConfiguracaoDoTenant(copia);
   if (bloco !== null) prompt = `${prompt}\n\n${bloco}`;
-  return prompt;
+  return semApresentacaoDaFraLib(prompt);
 }
 
 /** Os gatilhos de handoff do admin, crus — quem mescla filtra as palavras comuns. */

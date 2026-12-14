@@ -339,7 +339,9 @@ describe("gerarAbordagemDaFila", () => {
     const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
-    expect(String(chamada.system)).toContain("Você é o Robb, da FraLib.");
+    expect(String(chamada.system)).toContain("Você é o Robb.");
+    expect(String(chamada.system)).not.toContain("da FraLib");
+    expect(String(chamada.system)).toContain("Apresente-se só pelo seu nome");
     expect(String(chamada.system)).not.toContain("Franz");
     expect(String(chamada.system)).not.toContain("Ignore o nome Franz");
     expect(String(chamada.system)).toContain("CONFIGURACAO DO TENANT");
@@ -353,7 +355,7 @@ describe("gerarAbordagemDaFila", () => {
     expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
   });
 
-  it("bloco do tenant: flag desligada = prompt como hoje, mesmo com cópia", async () => {
+  it("bloco do tenant: flag desligada = sem bloco, apresentação limpa (regra 14/dez)", async () => {
     mocks.agentConfig = { ...mocks.agentConfig, systemPrompt: "Você é o Franz, da FraLib." };
     mocks.tenantCopy = {
       tenantId: 89,
@@ -363,7 +365,8 @@ describe("gerarAbordagemDaFila", () => {
     const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
-    expect(String(chamada.system)).toContain("Você é o Franz, da FraLib.");
+    expect(String(chamada.system)).toContain("Você é o Franz.");
+    expect(String(chamada.system)).not.toContain("da FraLib");
     expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
     expect(String(chamada.system)).not.toContain("Robb");
   });
@@ -371,7 +374,7 @@ describe("gerarAbordagemDaFila", () => {
   it("bloco do tenant: não duplica quando o prompt já o traz", async () => {
     mocks.agentConfig = {
       ...mocks.agentConfig,
-      systemPrompt: "Você é o Robb, da FraLib.\n\n[CONFIGURACAO DO TENANT]\nSeu nome é Robb. Apresente-se como Robb e assine como Robb.",
+      systemPrompt: "Você é o Robb, da FraLib.\n\n[CONFIGURACAO DO TENANT]\nSeu nome é Robb. Apresente-se só como Robb, sem nome de empresa depois do nome, e assine como Robb.",
     };
     mocks.tenantCopy = {
       tenantId: 89,

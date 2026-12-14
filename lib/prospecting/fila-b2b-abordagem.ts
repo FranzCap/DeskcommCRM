@@ -345,6 +345,7 @@ export async function gerarAbordagemDaFila(
     "NUNCA inclua link, URL ou endereço de site — o link só sai depois, quando o cliente autorizar. " +
     "Escreva uma mensagem nova, própria para ESTA empresa (use o nome dela quando couber); " +
     "nada de texto genérico que serviria para qualquer empresa. " +
+    "Apresente-se só pelo seu nome, sem nome de empresa depois dele. " +
     "1 a 2 frases curtas, no máximo uma pergunta por vez, no seu tom.";
 
   const messages: ModelMessage[] = [{ role: "user", content: montarBriefDaAbordagem(input, dados) }];
