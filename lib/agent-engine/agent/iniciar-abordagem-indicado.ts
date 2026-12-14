@@ -380,12 +380,47 @@ export async function iniciarAbordagemIndicado(
   // original; o tick envia na janela e no teto da campanha.
   const agora = new Date();
   const indicadoPorNome = remetente.nome ?? "quem passou o contato";
+  const referencia = `Indicado por ${indicadoPorNome} em ${agora.toISOString()} na conversa ${conversationId} — contato passado pela própria pessoa no WhatsApp`;
+
+  // A guarda do tick lê a base legal do CONTATO (`consent.legitimate_interest`),
+  // não da linha em prospecting_legal_bases: sem carimbar aqui, todo indicado
+  // morria no envio com "Sem base legal (LGPD)" (medido 14/12, Inbox Vidros).
+  // Merge no nível superior, preservando o consent que já existir.
+  const { data: contatoAtual } = await admin
+    .from("contacts")
+    .select("consent")
+    .eq("organization_id", organizationId)
+    .eq("id", contatoId as string)
+    .maybeSingle();
+  const consentAtual = ((contatoAtual as { consent?: unknown } | null)?.consent ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const { error: erroConsent } = await admin
+    .from("contacts")
+    .update({
+      consent: { ...consentAtual, legitimate_interest: { ref: referencia } },
+    })
+    .eq("organization_id", organizationId)
+    .eq("id", contatoId as string);
+  if (erroConsent) {
+    logger.error("[contato-indicado] base legal nao carimbada no contato", {
+      ...logBase,
+      contato_id: contatoId,
+      detail: erroConsent.message,
+    });
+    return {
+      ok: false,
+      reason: "falha_interna",
+      message: "não consegui registrar a indicação agora — continua o atendimento por aqui.",
+    };
+  }
   const enfileirado = await enfileirarItemFilaB2B(pool, {
     organizationId,
     tenantId: origem.tenantId,
     leadId: origem.leadId,
     origin: "contato_indicado",
-    reference: `Indicado por ${indicadoPorNome} em ${agora.toISOString()} na conversa ${conversationId} — contato passado pela própria pessoa no WhatsApp`,
+    reference: referencia,
     requestId,
     campaignId: origem.campaignId,
     channelSessionId: origem.channelSessionId,
