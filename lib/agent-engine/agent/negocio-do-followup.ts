@@ -130,6 +130,15 @@ export function blocoDoNegocio(negocio: NegocioDoFollowup | null): string {
   const declarados = camposDoFunil(negocio.pipeline_settings);
   const campos = camposLiberadosParaIa(declarados, 'negocio');
   for (const campo of campos) {
+    if (campo.key === 'concorrente' && custom.concorrente_conferido !== true) continue;
+    if (
+      campo.key === 'tem_site' &&
+      typeof custom.tem_site !== 'boolean' &&
+      custom.tem_site !== 'sim' &&
+      custom.tem_site !== 'nao' &&
+      custom.tem_site !== 'não'
+    )
+      continue;
     const v = valorLegivel(campo, custom[campo.key]);
     if (v !== null) linhas.push(`${campo.label}: ${v}`);
   }
@@ -142,7 +151,19 @@ export function blocoDoNegocio(negocio: NegocioDoFollowup | null): string {
   );
   let temDadoReal = false;
   for (const [chave, rotulo] of DADOS_REAIS_DO_LEAD) {
-    if (jaDeclaradas.has(chave)) continue;
+    if (jaDeclaradas.has(chave) && chave !== 'concorrente' && chave !== 'tem_site') continue;
+    // Ângulo híbrido (peça 7): concorrente só conferido de verdade entra no
+    // brief — sem conferência o campo some e o agente usa a versão sem nome.
+    // `tem_site` chutado (texto livre) também não é fato.
+    if (chave === 'concorrente' && custom.concorrente_conferido !== true) continue;
+    if (
+      chave === 'tem_site' &&
+      typeof custom.tem_site !== 'boolean' &&
+      custom.tem_site !== 'sim' &&
+      custom.tem_site !== 'nao' &&
+      custom.tem_site !== 'não'
+    )
+      continue;
     const v = valorDoDadoReal(custom[chave]);
     if (v !== null) {
       linhas.push(`${rotulo}: ${v}`);

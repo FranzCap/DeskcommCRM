@@ -100,9 +100,20 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { moverLeadParaEtapaDeHandoff } from '@/lib/leads/handoff-stage-move';
 import { notificarEventoDaPonte } from '@/lib/prospecting/ponte-kanban-fralib';
 import {
+  carregarCopiaDoTenant,
   carregarModoDeRespostaDoTenant,
   resolverJanelaDeResposta,
 } from '@/lib/prospecting/tenant-config-fralib';
+import {
+  blocoDoAngulo,
+  carregarContextoAnguloPorContato,
+  classificarInboundAngulo,
+  ehContextoSdr,
+  gravarEstadoAngulo,
+  patchDoDesfecho,
+  validarMensagemAngulo,
+  type ContextoAnguloLead,
+} from '@/lib/prospecting/angulo-sdr';
 import { detectUrgencySignal } from '../guardrails/sinal-de-urgencia';
 import { buildNativeMediaParts } from './media-parts';
 import {
@@ -4541,7 +4552,16 @@ async function executarTurnoDoAgente(
     knowledgeSourceIds: agentConfig?.knowledgeSourceIds ?? [],
     activeKbVersionId: agentConfig?.activeKbVersionId ?? null,
   });
-  const [notesIndexBlock, compromissosBlock, [origemBlock, negocioBlock], noteIdRows, indiceDeConhecimentoBlock] =
+  // Contexto/nome do ângulo VOLTAM na tupla do trilho (não por atribuição
+  // dentro do closure): atribuir num `let` de fora faz a análise de fluxo do
+  // TS enxergar só o `null` inicial e estreitar o uso posterior para `never`.
+  const [
+    notesIndexBlock,
+    compromissosBlock,
+    [origemBlock, negocioBlock, contextoAnguloInicial, nomeAgenteAngulo],
+    noteIdRows,
+    indiceDeConhecimentoBlock,
+  ] =
     await Promise.all([
       notasDaPrevia
         ? notasDaPrevia.bloco
@@ -4555,9 +4575,41 @@ async function executarTurnoDoAgente(
       // contactId por valor (ver o aviso acima). Prévia/sandbox: blocos
       // vazios. Falha de leitura vira bloco vazio dentro do próprio carregador.
       preview
-        ? (['', ''] as const)
+        ? (['', '', null, null] as const)
         : buildOrigemBlock(pool, tenantId, leadId, new Date()).then(
-            async (origem) => [origem, await carregarBlocoDoNegocio(pool, tenantId, leadId, runLog)] as const,
+            async (
+              origem,
+            ): Promise<
+              readonly [string, string, ContextoAnguloLead | null, string | null]
+            > => {
+              const negocio = await carregarBlocoDoNegocio(pool, tenantId, leadId, runLog);
+              // ÂNGULO HÍBRIDO (peças 6–8): nome do agente do tenant + estado
+              // por desfecho no brief do turno, igual ao da abertura. Mesmo
+              // trilho serial (teto de consultas em voo). Só em contexto SDR
+              // (site gerado/estado gravado) — conversa comum não muda.
+              const contexto = await carregarContextoAnguloPorContato(pool, tenantId, leadId);
+              if (!contexto || !ehContextoSdr(contexto.custom)) {
+                return [origem, negocio, null, null] as const;
+              }
+              const copia = await carregarCopiaDoTenant(pool, tenantId).catch(() => null);
+              const nomeAgente =
+                (copia?.agent?.base_mode !== 'native'
+                  ? copia?.agent?.agent_name?.trim()
+                  : null) ||
+                agentConfig?.agentName?.trim() ||
+                null;
+              const bloco = blocoDoAngulo({
+                nomeAgente,
+                estado: contexto.estado,
+                fatos: contexto.fatos,
+              });
+              return [
+                origem,
+                negocio ? `${negocio}\n\n${bloco}` : bloco,
+                contexto,
+                nomeAgente,
+              ] as const;
+            },
           ),
       preview
         ? null
@@ -4578,6 +4630,9 @@ async function executarTurnoDoAgente(
           )
         : Promise.resolve(''),
     ]);
+  // `let`: o desfecho do inbound logo abaixo atualiza o estado em memória
+  // para o validador do send_message ler o estado já gravado.
+  let contextoAngulo: ContextoAnguloLead | null = contextoAnguloInicial;
   // Observabilidade da memória (Fase 2A): SÓ ids/contagens no log — headline/corpo
   // são PII e nunca saem do prompt. Prova auditável de que a memória durável do
   // lead entrou no contexto DESTE turno.
@@ -4587,6 +4642,24 @@ async function executarTurnoDoAgente(
       notes_count: noteIdRows.length,
       note_ids: noteIdRows.map((r) => r.id),
     });
+  }
+
+  // ÂNGULO HÍBRIDO: desfecho do inbound grava o estado (dono entrou, preço,
+  // já tem site, recusa, ocupado) ANTES do modelo escrever — o validador do
+  // send_message lê daqui. Robô usa a detecção existente (`ehRespostaDeRobo`
+  // sobre o histórico) somada à classificação conservadora do módulo.
+  let desfechoAngulo: ReturnType<typeof classificarInboundAngulo> = null;
+  let vetosAnguloNoTurno = 0;
+  if (!preview && contextoAngulo && mensagemDoJob) {
+    desfechoAngulo = classificarInboundAngulo(mensagemDoJob);
+    const patch = patchDoDesfecho(desfechoAngulo, contextoAngulo.estado, new Date().toISOString());
+    if (patch) {
+      await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, patch);
+      contextoAngulo = {
+        ...contextoAngulo,
+        estado: { estado: 0, ...(contextoAngulo.estado ?? {}), ...patch },
+      };
+    }
   }
 
   // F4-07: STOP no CRM detectado no turno → cancela TODOS os follow-ups agendados do lead
@@ -5463,6 +5536,66 @@ async function executarTurnoDoAgente(
                 'O texto da mensagem ficou vazio. Escreva a resposta de verdade e chame send_message de novo.',
             },
           };
+        }
+        // VALIDADOR DO ÂNGULO HÍBRIDO (peça 8), só em contexto SDR: bolha
+        // curta, link só após dor/preço insistido e só o deste lead, site só
+        // com link, sem promessa de topo, fato = brief, nome do tenant,
+        // recusa parada única, robô um recado, preço na escala, uma pergunta
+        // por bolha. 1º veto ensina com o motivo (o modelo reescreve UMA
+        // vez); persistiu, aquela mensagem NÃO sai e o motivo fica registrado
+        // no estado do lead. Conversa fora do SDR não passa por aqui.
+        if (!preview && contextoAngulo) {
+          const inboundEhRobo =
+            desfechoAngulo === 'robo' ||
+            (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
+          const estadoAng = contextoAngulo.estado;
+          const despedida =
+            desfechoAngulo === 'recusa' && !estadoAng?.despedida_enviada_em;
+          const veredito = validarMensagemAngulo(body, {
+            estado: estadoAng?.estado ?? 0,
+            nomeAgente: nomeAgenteAngulo,
+            fatos: contextoAngulo.fatos,
+            dorJaMostrada: Boolean(estadoAng?.dor_mostrada_em) || (estadoAng?.estado ?? 0) >= 1,
+            precoPedido: Boolean(estadoAng?.preco_pedido_em),
+            precoInsistido: Boolean(estadoAng?.preco_insistido_em),
+            recusou: Boolean(estadoAng?.recusou_em) && !despedida,
+            despedida,
+            recadoRoboDeixado: Boolean(estadoAng?.recado_robo_em) && inboundEhRobo,
+            recadoParaResponsavel: inboundEhRobo || desfechoAngulo === 'atendente',
+            humanoRespondeuDepoisDoRecado: !inboundEhRobo,
+          });
+          if (!veredito.ok) {
+            vetosAnguloNoTurno += 1;
+            const codigos = veredito.motivos.map((m) => m.codigo);
+            runLog.warn('validador do ângulo barrou a mensagem do turno', {
+              codigos,
+              vetos: vetosAnguloNoTurno,
+            });
+            await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, {
+              validacao: [
+                ...(estadoAng?.validacao ?? []),
+                {
+                  em: new Date().toISOString(),
+                  codigos,
+                  desfecho: vetosAnguloNoTurno === 1 ? ('reescreveu' as const) : ('barrou' as const),
+                },
+              ],
+            });
+            return {
+              ok: false,
+              error: {
+                code: 'validacao_angulo',
+                message:
+                  vetosAnguloNoTurno === 1
+                    ? 'A mensagem foi barrada antes do envio: ' +
+                      veredito.motivos.map((m) => m.mensagem).join(' ') +
+                      ' Reescreva corrigindo isso e chame send_message de novo.'
+                    : 'A mensagem continua barrada (' +
+                      codigos.join(', ') +
+                      ') e NÃO será enviada. Não tente de novo neste turno; encerre sem mandar nada.',
+              },
+            };
+          }
         }
         // DUPLICATA PRÓXIMA NO MESMO TURNO (near-dup): o corpo é quase idêntico a algo
         // que JÁ foi aceito e enviado NESTE turno, ou que está EM VOO agora (tool calls
@@ -6396,6 +6529,32 @@ async function executarTurnoDoAgente(
             contactId: leadId,
             agentId: agentConfig?.agentId ?? null,
           });
+          // Estado por desfecho após envio aceito (ângulo híbrido): link que
+          // saiu avança para o Estado 2, recado ao robô e despedida ficam
+          // gravados para a parada única valer nos próximos turnos/follow-up.
+          if (!preview && contextoAngulo && (outcome.kind === 'sent' || outcome.kind === 'already_sent')) {
+            const agoraIso = new Date().toISOString();
+            const inboundEhRobo =
+              desfechoAngulo === 'robo' ||
+              (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
+            const siteUrlAng = contextoAngulo.fatos.siteUrl;
+            const linkSaiu = Boolean(siteUrlAng && body.includes(siteUrlAng));
+            await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, {
+              ...(linkSaiu
+                ? { link_enviado_em: agoraIso, estado: Math.max(contextoAngulo.estado?.estado ?? 0, 2) as 0 | 1 | 2 | 3 | 4 }
+                : {}),
+              ...((contextoAngulo.estado?.estado ?? 0) === 1 && !contextoAngulo.estado?.dor_mostrada_em
+                ? { dor_mostrada_em: agoraIso }
+                : {}),
+              ...(inboundEhRobo && !contextoAngulo.estado?.recado_robo_em
+                ? { recado_robo_em: agoraIso }
+                : {}),
+              ...(desfechoAngulo === 'atendente' && !contextoAngulo.estado?.recado_atendente_em
+                ? { recado_atendente_em: agoraIso }
+                : {}),
+              ...(desfechoAngulo === 'recusa' ? { despedida_enviada_em: agoraIso } : {}),
+            });
+          }
           switch (outcome.kind) {
             case 'sent':
             case 'already_sent':
