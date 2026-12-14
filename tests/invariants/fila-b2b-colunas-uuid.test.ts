@@ -83,7 +83,13 @@ WITH candidate AS (
           AND outro.sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
                                AT TIME ZONE 'America/Sao_Paulo'
      )
-   ORDER BY q.priority DESC, q.created_at ASC
+   -- PRIORIDADE É DOS NOVOS (dono, 14/dez/2026): abordagem inicial
+   -- sai ANTES do follow-up. O bônus +100 do follow-up (item 3 da fila
+   -- única) fazia o follow-up comer o teto diário inteiro e a
+   -- abordagem de site novo morrer de fome — medido: dia só de
+   -- follow-up com dezenas de abordagens vencidas esperando. Dentro
+   -- de cada finalidade, prioridade e antiguidade mandam como antes.
+   ORDER BY (q.finalidade = 'followup') ASC, q.priority DESC, q.created_at ASC
    FOR UPDATE OF q SKIP LOCKED
    LIMIT 1
  )

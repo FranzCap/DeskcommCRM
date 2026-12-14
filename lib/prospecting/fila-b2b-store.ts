@@ -31,7 +31,11 @@ import {
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
 import { gravarEstadoAngulo } from "./angulo-sdr";
-import { recordSend } from "@/lib/agent-engine/pacing/store";
+import { loadChannelKnobs, recordSend } from "@/lib/agent-engine/pacing/store";
+import {
+  idadeOperacionalDoNumeroDias,
+  limiteDiarioEfetivoDaFila,
+} from "./ritmo-da-esteira-fria";
 import {
   completeTurnForEnrollment,
   createPgAdminClient,
@@ -758,22 +762,67 @@ export async function avancarCadenciaAposEnvio(
  * campanha. Atingido o teto, o item volta para pending e tenta amanhã — o
  * teto NÃO falha o item: faltar envio por teto não é defeito do lead.
  *
- * Para subir o volume, muda-se o `daily_limit` na campanha (tela do CRM) —
- * nenhum número novo foi inventado aqui.
+ * O limite EFETIVO acompanha a escala de aquecimento do número
+ * (`limiteDiarioEfetivoDaFila`): a escala fria é piso que sobe com a idade,
+ * o teto do canal continua teto e valor maior posto na mão continua valendo.
  */
 export async function tetoDiarioAtingido(
   pool: pg.Pool,
   organizationId: string,
   campaignId: string,
 ): Promise<{ atingido: boolean; limite: number; enviados: number }> {
-  const limiteRes = await pool.query<{ daily_limit: string | null }>(
-    `SELECT config->>'daily_limit' AS daily_limit
-       FROM public.prospecting_campaigns
-      WHERE organization_id = $1 AND id = $2`,
+  const limiteRes = await pool.query<{
+    daily_limit: string | null;
+    channel_session_id: string | null;
+    daily_message_limit: number | null;
+    primeiro_envio_da_fila: string | null;
+  }>(
+    `SELECT pc.config->>'daily_limit' AS daily_limit,
+            pc.channel_session_id,
+            cs.daily_message_limit,
+            (SELECT min(q.sent_at)::text
+               FROM public.prospecting_queue_items q
+              WHERE q.organization_id = pc.organization_id
+                AND q.channel_session_id = pc.channel_session_id
+                AND q.sent_at IS NOT NULL) AS primeiro_envio_da_fila
+       FROM public.prospecting_campaigns pc
+       LEFT JOIN public.channel_sessions cs
+         ON cs.id = pc.channel_session_id AND cs.organization_id = pc.organization_id
+        AND cs.archived_at IS NULL
+      WHERE pc.organization_id = $1 AND pc.id = $2`,
     [organizationId, campaignId],
   );
   const bruto = Number(limiteRes.rows[0]?.daily_limit ?? 10);
-  const limite = Number.isFinite(bruto) && bruto > 0 ? Math.floor(bruto) : 10;
+  const dailyLimitCampanha = Number.isFinite(bruto) && bruto > 0 ? Math.floor(bruto) : 10;
+  // O LIMITE ACOMPANHA A ESCALA DE AQUECIMENTO (dono, 14/dez/2026): o
+  // daily_limit nasce 10 e nunca sobe sozinho; a escala fria (5/13/25/50)
+  // vira piso que sobe com a idade do número, sem passar do teto do canal
+  // e sem rebaixar valor maior que o operador pôs na mão. A idade é a da
+  // OPERAÇÃO, não a do provisionamento (`idadeOperacionalDoNumeroDias`):
+  // number_activated_at nasce no cadastro e o QR pode ser escaneado dias
+  // depois — contar dali daria piso de número velho a número recém-ligado.
+  // Sem sessão na campanha, vale o daily_limit como antes.
+  let limite = dailyLimitCampanha;
+  const sessaoId = limiteRes.rows[0]?.channel_session_id ?? null;
+  if (sessaoId) {
+    const { knobs, numberActivatedAt } = await loadChannelKnobs(pool, organizationId, sessaoId);
+    // `::text` na consulta: o valor é string por construção, sem ramificar
+    // por transporte (régua de data da lista única, #3849).
+    const brutoPrimeiroEnvio = limiteRes.rows[0]?.primeiro_envio_da_fila ?? null;
+    const primeiroEnvio = brutoPrimeiroEnvio ? new Date(brutoPrimeiroEnvio) : null;
+    const idadeDias = idadeOperacionalDoNumeroDias({
+      numberActivatedAt,
+      primeiroEnvioDaFila:
+        primeiroEnvio && Number.isFinite(primeiroEnvio.getTime()) ? primeiroEnvio : null,
+      agora: new Date(),
+    });
+    limite = limiteDiarioEfetivoDaFila({
+      dailyLimitCampanha,
+      tetoDoCanal: limiteRes.rows[0]?.daily_message_limit ?? null,
+      knobs,
+      idadeDoNumeroDias: idadeDias,
+    });
+  }
   const enviadosRes = await pool.query<{ total: string }>(
     `SELECT count(*)::text AS total
        FROM public.prospecting_queue_items
@@ -1035,7 +1084,13 @@ export async function reservarProximoItemFilaB2B(
                 AND outro.sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
                                      AT TIME ZONE 'America/Sao_Paulo'
            )
-         ORDER BY q.priority DESC, q.created_at ASC
+         -- PRIORIDADE É DOS NOVOS (dono, 14/dez/2026): abordagem inicial
+         -- sai ANTES do follow-up. O bônus +100 do follow-up (item 3 da fila
+         -- única) fazia o follow-up comer o teto diário inteiro e a
+         -- abordagem de site novo morrer de fome — medido: dia só de
+         -- follow-up com dezenas de abordagens vencidas esperando. Dentro
+         -- de cada finalidade, prioridade e antiguidade mandam como antes.
+         ORDER BY (q.finalidade = 'followup') ASC, q.priority DESC, q.created_at ASC
          FOR UPDATE OF q SKIP LOCKED
          LIMIT 1
        )
