@@ -18,11 +18,12 @@ export const PRIORIDADE_POR_ORIGEM: Record<OrigemFilaB2B, number> = {
 };
 
 /**
- * Bônus de prioridade do follow-up (fila única, item 3): o follow-up passa
- * primeiro quando disputa o mesmo dia e o mesmo teto com uma abordagem.
- * Maior que qualquer origem (10), então vale para TODO follow-up — o da fila
- * e o do fluxo. Bônus no enqueue, não `ORDER BY` novo: mantém o índice de
- * despacho `idx_prospecting_queue_items_dispatch` e a semântica do tick.
+ * Bônus de prioridade do follow-up (fila única, item 3): ordena os
+ * follow-ups ENTRE SI por origem. NÃO passa mais na frente da abordagem:
+ * prioridade é dos novos (dono, 14/dez/2026) — a reserva ordena por
+ * finalidade primeiro (abordagem antes de follow-up), porque com o bônus
+ * decidindo tudo o follow-up comia o teto diário inteiro e a abordagem de
+ * site novo morria de fome.
  */
 export const BONUS_PRIORIDADE_FOLLOWUP = 100;
 
