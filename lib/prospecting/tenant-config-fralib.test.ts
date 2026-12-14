@@ -89,7 +89,7 @@ describe("montarBlocoConfiguracaoDoTenant", () => {
     expect(bloco).not.toContain("ignore o nome Franz");
   });
 
-  it("nativo ou sem cópia = sem bloco (tudo como hoje)", () => {
+  it("nativo sem regra aprovada ou sem cópia = sem bloco (tudo como hoje)", () => {
     expect(montarBlocoConfiguracaoDoTenant(null)).toBeNull();
     expect(
       montarBlocoConfiguracaoDoTenant({
@@ -99,6 +99,27 @@ describe("montarBlocoConfiguracaoDoTenant", () => {
       }),
     ).toBeNull();
     expect(montarBlocoConfiguracaoDoTenant({ tenantId: 90, origem: "sync_fralib" })).toBeNull();
+  });
+
+  it("nativo COM regra aprovada = bloco só com as regras (aprendizado sempre vale)", () => {
+    const bloco = montarBlocoConfiguracaoDoTenant({
+      tenantId: 81,
+      agent: {
+        agent_name: "Gabriel",
+        base_mode: "native",
+        personality: "Não entra no nativo.",
+        custom_knowledge: "Também não entra.",
+        learning_rules: ["[erro | nicho: academia] Nunca prometa prazo sem confirmar."],
+        handoff_triggers: ["quero falar com uma pessoa"],
+      },
+      origem: "sync_fralib",
+    });
+    expect(bloco).toContain("Regras aprendidas e aprovadas pelo tenant:");
+    expect(bloco).toContain("[erro | nicho: academia] Nunca prometa prazo sem confirmar.");
+    expect(bloco).not.toContain("Seu nome é Gabriel");
+    expect(bloco).not.toContain("Não entra no nativo.");
+    expect(bloco).not.toContain("Também não entra.");
+    expect(bloco).not.toContain("Passe a conversa para um humano");
   });
 
   it("sabotagem: gatilho com palavra comum some do texto do bloco", () => {
@@ -182,13 +203,29 @@ describe("aplicarConfigDoTenantAoPrompt — o prompt base vira template", () => 
   it("sem cópia = byte-idêntico (a mesma string)", () => {
     expect(aplicarConfigDoTenantAoPrompt(base, null)).toBe(base);
   });
-  it("base_mode native = byte-idêntico, sem bloco nem substituição", () => {
+  it("base_mode native sem regra = byte-idêntico, sem bloco nem substituição", () => {
     const nativa: ConfigTenantFralib = {
       tenantId: 2,
       agent: { agent_name: "Robb", base_mode: "native" },
       origem: "sync_fralib",
     };
     expect(aplicarConfigDoTenantAoPrompt(base, nativa)).toBe(base);
+  });
+  it("base_mode native COM regra aprovada = bloco das regras, nome intacto", () => {
+    const nativaComRegra: ConfigTenantFralib = {
+      tenantId: 81,
+      agent: {
+        agent_name: "Gabriel",
+        base_mode: "native",
+        learning_rules: ["[acerto] Mensagem curta converte melhor."],
+      },
+      origem: "sync_fralib",
+    };
+    const prompt = aplicarConfigDoTenantAoPrompt(base, nativaComRegra);
+    expect(prompt).toContain("Você é o Franz, da FraLib");
+    expect(prompt).toContain("[CONFIGURACAO DO TENANT]");
+    expect(prompt).toContain("- [acerto] Mensagem curta converte melhor.");
+    expect(prompt).not.toContain("Seu nome é Gabriel");
   });
   it("agent_name Franz = sem substituição (o nome já é o da base)", () => {
     const franz: ConfigTenantFralib = {

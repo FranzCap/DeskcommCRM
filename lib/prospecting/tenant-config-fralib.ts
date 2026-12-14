@@ -5,8 +5,9 @@
  * tenant; o CRM guarda UMA CÓPIA por tenant (`fralib_tenant_settings`, escrita
  * pelo endpoint de sync autenticado ou pelo evento `sdr_config_updated` do
  * webhook de entrada) e lê a cópia — nunca o banco da FraLib direto. Sem
- * cópia, com a flag `ativo` desligada ou com `base_mode native`, o
- * comportamento é o NATIVO (tudo como hoje).
+ * cópia ou com a flag `ativo` desligada, o comportamento é o NATIVO
+ * (tudo como hoje). Com `base_mode native` também é nativo, EXCETO o
+ * aprendizado aprovado pelo tenant, que sempre entra no prompt.
  *
  * O que vive aqui:
  *  - o schema do payload de sync (Zod) e a cópia normalizada por tenant;
@@ -154,19 +155,28 @@ export const MARCADOR_BLOCO_DO_TENANT = "CONFIGURACAO DO TENANT";
  * palavra comum some do texto do bloco (não só da keyword) — um gatilho
  * "para" no texto mandaria o modelo passar a conversa para humano em
  * qualquer frase com "para", que é exatamente o defeito que a denylist
- * existe para impedir. Nativo (`base_mode native`) ou tenant sem cópia →
- * `null` (tudo como hoje).
+ * existe para impedir.
+ *
+ * Nativo (`base_mode native`, o padrão de todo tenant) NÃO apaga o
+ * aprendizado: erro/acerto/regra APROVADOS pelo tenant no admin são
+ * ordem explícita dele e entram no bloco mesmo no nativo — é o que o
+ * simulador da FraLib já fazia, e o agente real divergia em silêncio
+ * (tenant aprovava, simulador obedecia, WhatsApp ignorava). O resto da
+ * personalização (nome, objetivo, personalidade, conhecimento, handoff,
+ * horário) continua só no `custom`. Nativo sem regra aprovada ou tenant
+ * sem cópia → `null` (tudo como hoje).
  */
 export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | null): string | null {
   if (config === null) return null;
   const agente = config.agent;
-  if (agente === undefined || agente.base_mode === "native") return null;
+  if (agente === undefined) return null;
+  const nativo = agente.base_mode === "native";
   const linhas: string[] = [`[${MARCADOR_BLOCO_DO_TENANT}]`];
-  const nome = agente.agent_name?.trim();
+  const nome = nativo ? undefined : agente.agent_name?.trim();
   if (nome) {
     linhas.push(`Seu nome é ${nome}. Apresente-se como ${nome} e assine como ${nome}.`);
   }
-  if (agente.objective) {
+  if (!nativo && agente.objective) {
     const objetivo: Record<string, string> = {
       qualify_only: "Qualificar o lead e passar para o humano — não tente fechar a venda.",
       sell_until_close: "Vender até fechar: conduzir o lead até a compra.",
@@ -174,8 +184,10 @@ export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | nul
     };
     linhas.push(`Objetivo: ${objetivo[agente.objective] ?? agente.objective}.`);
   }
-  if (agente.personality?.trim()) linhas.push(`Personalidade: ${agente.personality.trim()}`);
-  if (agente.custom_knowledge?.trim()) {
+  if (!nativo && agente.personality?.trim()) {
+    linhas.push(`Personalidade: ${agente.personality.trim()}`);
+  }
+  if (!nativo && agente.custom_knowledge?.trim()) {
     linhas.push(
       `Conhecimento próprio do tenant (use para responder dúvidas): ${agente.custom_knowledge.trim()}`,
     );
@@ -185,13 +197,13 @@ export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | nul
     linhas.push("Regras aprendidas e aprovadas pelo tenant:");
     for (const regra of regras) linhas.push(`- ${regra}`);
   }
-  const gatilhos = gatilhosUteisDeHandoffDoTenant(config);
+  const gatilhos = nativo ? [] : gatilhosUteisDeHandoffDoTenant(config);
   if (gatilhos.length > 0) {
     linhas.push(
       `Passe a conversa para um humano quando o lead: ${gatilhos.join("; ")}. Estes gatilhos SOMAM-SE às guardas do CRM — a denylist e a guarda de robô continuam valendo e nunca são afrouxadas por esta config.`,
     );
   }
-  const horario = linhaDoHorarioDoTenant(config.schedule);
+  const horario = nativo ? null : linhaDoHorarioDoTenant(config.schedule);
   if (horario !== null) linhas.push(horario);
   if (linhas.length === 1) return null;
   return linhas.join("\n");
@@ -257,8 +269,10 @@ export function gatilhosUteisDeHandoffDoTenant(config: ConfigTenantFralib | null
  *
  * Idempotente: com o marcador do bloco já no prompt, devolve o prompt como
  * está — a segunda aplicação não duplica o bloco nem re-substitui o nome.
- * Sem cópia ou com `base_mode native` → devolve o prompt BYTE-IDÊNTICO (a
- * mesma string).
+ * Sem cópia → devolve o prompt BYTE-IDÊNTICO (a mesma string). No nativo
+ * (`base_mode native`) o nome NÃO é substituído, mas o bloco com as
+ * regras aprovadas pelo tenant é anexado (ver
+ * `montarBlocoConfiguracaoDoTenant`); nativo sem regra → byte-idêntico.
  */
 export function aplicarConfigDoTenantAoPrompt(
   systemPrompt: string,
@@ -267,9 +281,9 @@ export function aplicarConfigDoTenantAoPrompt(
   if (copia === null) return systemPrompt;
   if (systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) return systemPrompt;
   const agente = copia.agent;
-  if (agente === undefined || agente.base_mode === "native") return systemPrompt;
+  if (agente === undefined) return systemPrompt;
   let prompt = systemPrompt;
-  const nome = agente.agent_name?.trim();
+  const nome = agente.base_mode === "native" ? undefined : agente.agent_name?.trim();
   if (nome && nome !== "Franz" && prompt.includes("Franz")) {
     prompt = prompt.replace(/\bFranz\b/g, nome);
   }
