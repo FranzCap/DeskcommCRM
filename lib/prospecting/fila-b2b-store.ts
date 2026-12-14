@@ -30,6 +30,7 @@ import {
   type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+import { gravarEstadoAngulo } from "./angulo-sdr";
 import { recordSend } from "@/lib/agent-engine/pacing/store";
 import {
   completeTurnForEnrollment,
@@ -1599,6 +1600,24 @@ export async function processarItemFilaB2BNoTick(
         // (foi assim que o 82 tentou 14 vezes sem erro gravado). O item
         // FALHA visível (status + evento com o motivo + log de erro) e pode
         // ser reenfileirado depois que a org ganhar um agente publicado.
+        // VALIDADOR DO ÂNGULO / SEM NOME: a mensagem NÃO sai (reescreveu uma
+        // vez e falhou de novo, ou tenant sem nome configurado). Item falha
+        // visível com o motivo — adiar 15 min regeneraria o mesmo defeito.
+        if (abordagem.reason === "validacao" || abordagem.reason === "sem_nome_agente") {
+          const erro =
+            abordagem.reason === "validacao"
+              ? `validacao_angulo:${(abordagem.motivos ?? []).map((m) => m.codigo).join(",")}`
+              : "sem_nome_agente";
+          await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, { erro });
+          logger.error("[fila-b2b] abordagem barrada pelo validador do ângulo; item marcado failed", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            campanha_id: item.campaign_id,
+            erro,
+          });
+          await retornarAoFluxo(pool, item, { kind: "skipped", reason: erro }, requestId);
+          return { processed: true, queueItemId: item.id, status: "failed", reason: erro };
+        }
         if (abordagem.reason === "sem_agente_publicado") {
           await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
             erro: "sem_agente_publicado",
@@ -1738,6 +1757,10 @@ export async function processarItemFilaB2BNoTick(
       const externalId = msg.external_id ?? msg.id ?? `sent-${randomUUID()}`;
       await registrarEnvioAceitoFilaB2B(pool, organizationId, item.id, externalId, requestId);
       envioAceito = true;
+      // Estado por desfecho do ângulo: só agora, com o envio aceito no canal.
+      if (!textoFixo && abordagem.ok && abordagem.anguloPatch) {
+        await gravarEstadoAngulo(pool, organizationId, item.lead_id, abordagem.anguloPatch);
+      }
 
       // PACING_LEDGER (fila única, item 2): o envio da fila passa a contar
       // no livro do número — sem isto os tetos do agente/fluxo seguiam cegos
