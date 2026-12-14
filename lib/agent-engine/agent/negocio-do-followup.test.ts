@@ -107,6 +107,7 @@ describe('blocoDoNegocio: o card do negócio chega ao turno de IA do fluxo', () 
         comentarios_resumo: 'pão sempre fresquinho',
         endereco: 'Rua das Flores, 100',
         concorrente: 'Padaria do Bairro',
+        concorrente_conferido: true,
         logo_real: 'nao',
         dados_reais: 'nota, avaliações, endereço',
         dados_genericos: 'logo, fotos',

@@ -19,7 +19,11 @@
  */
 import type pg from "pg";
 
-import { canonicalPhoneBR, phoneLookupVariants } from "@/lib/channels/phone-variants";
+import {
+  canonicalPhoneBR,
+  normalizePhoneBR,
+  phoneLookupVariants,
+} from "@/lib/channels/phone-variants";
 import { nomeDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { ehNumeroInternoDeAviso } from "@/lib/escalacao/numero-interno-de-aviso";
 import { logger } from "@/lib/logger";
@@ -237,13 +241,18 @@ export async function iniciarAbordagemIndicado(
     conversation_id: conversationId,
   };
 
-  // 1. Normaliza o telefone. Inválido → erro de ensino ao modelo.
-  const discavel = parseDialablePhone(input.telefone);
+  // 1. Normaliza o telefone. Número brasileiro digitado na conversa vem sem
+  // DDI e muitas vezes sem o nono dígito ("41 8744 8929") — a régua BR
+  // devolve o 9 e o +55. Sem ela, o parse genérico lia "41" como DDI e o
+  // indicado nascia num número de outro país. Inválido → erro de ensino.
+  const telefoneBR = normalizePhoneBR(input.telefone);
+  const discavel = telefoneBR ?? parseDialablePhone(input.telefone);
   if (!discavel) {
     return {
       ok: false,
       reason: "telefone_invalido",
-      message: "esse telefone não parece um número válido — pede o número novamente na conversa.",
+      message:
+        "esse telefone não parece um número válido — confirma só o dígito que faltou, sem pedir o número todo de novo.",
     };
   }
   const telefone = canonicalPhoneBR(discavel);
@@ -371,12 +380,47 @@ export async function iniciarAbordagemIndicado(
   // original; o tick envia na janela e no teto da campanha.
   const agora = new Date();
   const indicadoPorNome = remetente.nome ?? "quem passou o contato";
+  const referencia = `Indicado por ${indicadoPorNome} em ${agora.toISOString()} na conversa ${conversationId} — contato passado pela própria pessoa no WhatsApp`;
+
+  // A guarda do tick lê a base legal do CONTATO (`consent.legitimate_interest`),
+  // não da linha em prospecting_legal_bases: sem carimbar aqui, todo indicado
+  // morria no envio com "Sem base legal (LGPD)" (medido 14/12, Inbox Vidros).
+  // Merge no nível superior, preservando o consent que já existir.
+  const { data: contatoAtual } = await admin
+    .from("contacts")
+    .select("consent")
+    .eq("organization_id", organizationId)
+    .eq("id", contatoId as string)
+    .maybeSingle();
+  const consentAtual = ((contatoAtual as { consent?: unknown } | null)?.consent ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const { error: erroConsent } = await admin
+    .from("contacts")
+    .update({
+      consent: { ...consentAtual, legitimate_interest: { ref: referencia } },
+    })
+    .eq("organization_id", organizationId)
+    .eq("id", contatoId as string);
+  if (erroConsent) {
+    logger.error("[contato-indicado] base legal nao carimbada no contato", {
+      ...logBase,
+      contato_id: contatoId,
+      detail: erroConsent.message,
+    });
+    return {
+      ok: false,
+      reason: "falha_interna",
+      message: "não consegui registrar a indicação agora — continua o atendimento por aqui.",
+    };
+  }
   const enfileirado = await enfileirarItemFilaB2B(pool, {
     organizationId,
     tenantId: origem.tenantId,
     leadId: origem.leadId,
     origin: "contato_indicado",
-    reference: `Indicado por ${indicadoPorNome} em ${agora.toISOString()} na conversa ${conversationId} — contato passado pela própria pessoa no WhatsApp`,
+    reference: referencia,
     requestId,
     campaignId: origem.campaignId,
     channelSessionId: origem.channelSessionId,

@@ -10,6 +10,7 @@ import {
   linhaDoHorarioDoTenant,
   montarBlocoConfiguracaoDoTenant,
   resolverJanelaDeResposta,
+  semApresentacaoDaFraLib,
   schemaSyncFralib,
   type ConfigTenantFralib,
 } from "./tenant-config-fralib";
@@ -66,7 +67,7 @@ describe("montarBlocoConfiguracaoDoTenant", () => {
   it("nome customizado, objetivo, personalidade, conhecimento, regras, gatilhos e horário", () => {
     const bloco = montarBlocoConfiguracaoDoTenant(copiaRobb);
     expect(bloco).toContain("CONFIGURACAO DO TENANT");
-    expect(bloco).toContain("Seu nome é Robb. Apresente-se como Robb e assine como Robb.");
+    expect(bloco).toContain("Seu nome é Robb. Apresente-se só como Robb, sem nome de empresa depois do nome, e assine como Robb.");
     expect(bloco).not.toContain("Ignore o nome Franz");
     expect(bloco).toContain("Objetivo: Qualificar o lead e passar para o humano");
     expect(bloco).toContain("Personalidade: Direto, sem rodeio.");
@@ -85,11 +86,11 @@ describe("montarBlocoConfiguracaoDoTenant", () => {
       agent: { agent_name: "Franz", base_mode: "custom" },
       origem: "sync_fralib",
     });
-    expect(bloco).toContain("Seu nome é Franz. Apresente-se como Franz e assine como Franz.");
+    expect(bloco).toContain("Seu nome é Franz. Apresente-se só como Franz, sem nome de empresa depois do nome, e assine como Franz.");
     expect(bloco).not.toContain("ignore o nome Franz");
   });
 
-  it("nativo ou sem cópia = sem bloco (tudo como hoje)", () => {
+  it("nativo sem regra aprovada ou sem cópia = sem bloco (tudo como hoje)", () => {
     expect(montarBlocoConfiguracaoDoTenant(null)).toBeNull();
     expect(
       montarBlocoConfiguracaoDoTenant({
@@ -99,6 +100,27 @@ describe("montarBlocoConfiguracaoDoTenant", () => {
       }),
     ).toBeNull();
     expect(montarBlocoConfiguracaoDoTenant({ tenantId: 90, origem: "sync_fralib" })).toBeNull();
+  });
+
+  it("nativo COM regra aprovada = bloco só com as regras (aprendizado sempre vale)", () => {
+    const bloco = montarBlocoConfiguracaoDoTenant({
+      tenantId: 81,
+      agent: {
+        agent_name: "Gabriel",
+        base_mode: "native",
+        personality: "Não entra no nativo.",
+        custom_knowledge: "Também não entra.",
+        learning_rules: ["[erro | nicho: academia] Nunca prometa prazo sem confirmar."],
+        handoff_triggers: ["quero falar com uma pessoa"],
+      },
+      origem: "sync_fralib",
+    });
+    expect(bloco).toContain("Regras aprendidas e aprovadas pelo tenant:");
+    expect(bloco).toContain("[erro | nicho: academia] Nunca prometa prazo sem confirmar.");
+    expect(bloco).not.toContain("Seu nome é Gabriel");
+    expect(bloco).not.toContain("Não entra no nativo.");
+    expect(bloco).not.toContain("Também não entra.");
+    expect(bloco).not.toContain("Passe a conversa para um humano");
   });
 
   it("sabotagem: gatilho com palavra comum some do texto do bloco", () => {
@@ -168,7 +190,8 @@ describe("aplicarConfigDoTenantAoPrompt — o prompt base vira template", () => 
   const base = "Você é o Franz, da FraLib (e somente Franz; responda sempre em português).";
   it("substitui o Franz fixo pelo agent_name e anexa o bloco", () => {
     const prompt = aplicarConfigDoTenantAoPrompt(base, copiaRobb);
-    expect(prompt).toContain("Você é o Robb, da FraLib (e somente Robb;");
+    expect(prompt).toContain("Você é o Robb (e somente Robb;");
+    expect(prompt).not.toContain("da FraLib");
     expect(prompt).not.toContain("Franz");
     expect(prompt).toContain("[CONFIGURACAO DO TENANT]");
     expect(prompt).toContain("Seu nome é Robb.");
@@ -179,16 +202,37 @@ describe("aplicarConfigDoTenantAoPrompt — o prompt base vira template", () => 
     expect(duas).toBe(uma);
     expect(duas.split("CONFIGURACAO DO TENANT")).toHaveLength(2);
   });
-  it("sem cópia = byte-idêntico (a mesma string)", () => {
-    expect(aplicarConfigDoTenantAoPrompt(base, null)).toBe(base);
+  it("sem cópia = só sai a apresentação da FraLib (regra do dono 14/dez)", () => {
+    expect(aplicarConfigDoTenantAoPrompt(base, null)).toBe(
+      "Você é o Franz (e somente Franz; responda sempre em português).",
+    );
   });
-  it("base_mode native = byte-idêntico, sem bloco nem substituição", () => {
+  it("base_mode native sem regra = sem bloco nem substituição, apresentação limpa", () => {
     const nativa: ConfigTenantFralib = {
       tenantId: 2,
       agent: { agent_name: "Robb", base_mode: "native" },
       origem: "sync_fralib",
     };
-    expect(aplicarConfigDoTenantAoPrompt(base, nativa)).toBe(base);
+    expect(aplicarConfigDoTenantAoPrompt(base, nativa)).toBe(
+      "Você é o Franz (e somente Franz; responda sempre em português).",
+    );
+  });
+  it("base_mode native COM regra aprovada = bloco das regras, nome intacto", () => {
+    const nativaComRegra: ConfigTenantFralib = {
+      tenantId: 81,
+      agent: {
+        agent_name: "Gabriel",
+        base_mode: "native",
+        learning_rules: ["[acerto] Mensagem curta converte melhor."],
+      },
+      origem: "sync_fralib",
+    };
+    const prompt = aplicarConfigDoTenantAoPrompt(base, nativaComRegra);
+    expect(prompt).toContain("Você é o Franz (e somente Franz;");
+    expect(prompt).not.toContain("da FraLib");
+    expect(prompt).toContain("[CONFIGURACAO DO TENANT]");
+    expect(prompt).toContain("- [acerto] Mensagem curta converte melhor.");
+    expect(prompt).not.toContain("Seu nome é Gabriel");
   });
   it("agent_name Franz = sem substituição (o nome já é o da base)", () => {
     const franz: ConfigTenantFralib = {
@@ -196,13 +240,30 @@ describe("aplicarConfigDoTenantAoPrompt — o prompt base vira template", () => 
       agent: { agent_name: "Franz", base_mode: "custom" },
       origem: "sync_fralib",
     };
-    expect(aplicarConfigDoTenantAoPrompt(base, franz)).toContain("Você é o Franz, da FraLib");
+    expect(aplicarConfigDoTenantAoPrompt(base, franz)).toContain("Você é o Franz (e somente Franz;");
   });
   it("prompt sem Franz: o nome chega só pelo bloco", () => {
     const semFranz = "Você é o SDR da FraLib.";
     const prompt = aplicarConfigDoTenantAoPrompt(semFranz, copiaRobb);
     expect(prompt).toContain("Você é o SDR da FraLib.");
     expect(prompt).toContain("Seu nome é Robb.");
+  });
+});
+
+describe("semApresentacaoDaFraLib — regra do dono 14/dez", () => {
+  it("tira a empresa depois do nome, respeitando o nome configurado", () => {
+    expect(semApresentacaoDaFraLib("Aqui é o Franz da FraLib.")).toBe("Aqui é o Franz.");
+    expect(semApresentacaoDaFraLib("Você é o Gabriel, da FraLib.")).toBe("Você é o Gabriel.");
+    expect(semApresentacaoDaFraLib("Sou o Carlos Roberto aqui da FraLib.")).toBe(
+      "Sou o Carlos Roberto.",
+    );
+    expect(semApresentacaoDaFraLib("Franz por aqui, da equipe da FraLib.")).toBe(
+      "Franz por aqui.",
+    );
+  });
+  it("não mexe no que não é apresentação", () => {
+    expect(semApresentacaoDaFraLib("Você é o SDR da FraLib.")).toBe("Você é o SDR da FraLib.");
+    expect(semApresentacaoDaFraLib("Seja bem-vindo à FraLib!")).toBe("Seja bem-vindo à FraLib!");
   });
 });
 

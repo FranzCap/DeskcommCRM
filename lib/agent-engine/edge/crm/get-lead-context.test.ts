@@ -161,3 +161,39 @@ describe("getLeadContext — remetente do grupo (#2729)", () => {
     expect(r.context.messages[0]).not.toHaveProperty("sender");
   });
 });
+
+describe("getLeadContext — cartão de contato passado (decisor indicado)", () => {
+  it("vCard vira nome + telefone legíveis com a instrução de abordar, sem vCard cru", async () => {
+    const vcard = [
+      "BEGIN:VCARD",
+      "VERSION:3.0",
+      "FN:Lucas Sanroman",
+      "TEL;type=CELL;type=VOICE;waid=5541987448929:+5541987448929",
+      "END:VCARD",
+    ].join("\n");
+    const { db } = montarDb({
+      propostas: [],
+      historico: [
+        {
+          direction: "inbound",
+          type: "contact",
+          body: vcard,
+          media_url: null,
+          media_storage_path: null,
+          media_mime: null,
+          media_derived_text: null,
+          sent_at: new Date("2026-12-14T19:52:00Z"),
+          metadata: null,
+        },
+      ],
+    });
+    const r = await getLeadContext(db as never, {} as never, INPUT, KNOBS);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const corpo = r.context.messages[0]?.body ?? "";
+    expect(corpo).toContain("Lucas Sanroman");
+    expect(corpo).toContain("+5541987448929");
+    expect(corpo).toContain("iniciar_abordagem_indicado");
+    expect(corpo).not.toContain("BEGIN:VCARD");
+  });
+});

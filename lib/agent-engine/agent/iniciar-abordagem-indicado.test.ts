@@ -34,6 +34,8 @@ const h = vi.hoisted(() => ({
   insertsBaseLegal: [] as unknown[][],
   /** Updates em contatos_indicados: patch. */
   updatesIndicacao: [] as Record<string, unknown>[],
+  /** Updates em contacts (carimbo da base legal no indicado). */
+  updatesContato: [] as Record<string, unknown>[],
   /** RPCs chamadas: nome + args. */
   rpcs: [] as Array<{ fn: string; args: Record<string, unknown> }>,
 }));
@@ -96,6 +98,15 @@ function fakeAdmin(): unknown {
         return {
           update: (patch: Record<string, unknown>) => {
             h.updatesIndicacao.push(patch);
+            return { eq: () => ({ eq: () => Promise.resolve({ data: null, error: null }) }) };
+          },
+        };
+      }
+      if (tabela === "contacts") {
+        return {
+          select: () => consulta(tabela),
+          update: (patch: Record<string, unknown>) => {
+            h.updatesContato.push(patch);
             return { eq: () => ({ eq: () => Promise.resolve({ data: null, error: null }) }) };
           },
         };
@@ -185,6 +196,7 @@ beforeEach(() => {
   h.insertsNaFila = [];
   h.insertsBaseLegal = [];
   h.updatesIndicacao = [];
+  h.updatesContato = [];
   h.rpcs = [];
 });
 
@@ -239,11 +251,31 @@ describe("iniciar_abordagem_indicado", () => {
     expect(base[4]).toContain("Maria da Cross");
     expect(base[4]).toContain("conv-origem");
 
+    // A base legal carimbada no contato do indicado (a guarda do tick lê daí).
+    expect(h.updatesContato).toHaveLength(1);
+    const consent = h.updatesContato[0]!.consent as Record<string, { ref: string }>;
+    expect(consent.legitimate_interest.ref).toContain("Maria da Cross");
+
     // A indicação virou em_andamento com o item.
     expect(h.updatesIndicacao).toHaveLength(1);
     expect(h.updatesIndicacao[0]).toEqual(
       expect.objectContaining({ status: "em_andamento", queue_item_id: "q-novo" }),
     );
+  });
+
+  it("8c. número digitado sem DDI e sem o nono dígito → normaliza para +55 com o 9 (caso Inbox Vidros 14/12)", async () => {
+    const res = await iniciarAbordagemIndicado(deps(), {
+      telefone: "41 8744 8929",
+      nome: "Lucas",
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(h.rpcs).toContainEqual({
+      fn: "fn_upsert_wa_contact",
+      args: expect.objectContaining({ p_phone: "+5541987448929", p_notify: "Lucas" }),
+    });
+    const item = h.insertsNaFila[0]!;
+    expect(item[14]).toBe("indicacao:2:lead-1:+5541987448929");
   });
 
   it("8b. sem item na conversa → resolve o lead por contato + campanha rodando", async () => {
