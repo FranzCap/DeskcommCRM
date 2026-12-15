@@ -532,3 +532,48 @@ describe("F4, Task 1 — teto de respostas da IA para visitante anônimo", () =>
     expect(d).toEqual({ permite: true, motivo: "autorizado", bloqueioPorAllowlist: false });
   });
 });
+
+describe("pertencimento + número compartilhado", () => {
+  const central = {
+    ...base,
+    modo: "allowlist" as const,
+    pertencimentoAtivo: true,
+  };
+
+  it("só no banco central: central responde, tenant 6 ignora (sem carimbo lá)", () => {
+    expect(
+      decidirElegibilidade({ ...central, aiAuthorizedAt: new Date(AGORA.getTime() - DIA) })
+        .permite,
+    ).toBe(true);
+    const tenant6 = decidirElegibilidade({ ...central, aiAuthorizedAt: null });
+    expect(tenant6.permite).toBe(false);
+    expect(tenant6.motivo).toBe("sem_autorizacao");
+  });
+
+  it("só no banco de vendas do tenant 6: tenant 6 responde, central ignora", () => {
+    expect(
+      decidirElegibilidade({ ...central, aiAuthorizedAt: new Date(AGORA.getTime() - DIA) })
+        .permite,
+    ).toBe(true);
+    expect(decidirElegibilidade({ ...central, aiAuthorizedAt: null }).permite).toBe(false);
+  });
+
+  it("pertencimento não expira: carimbo antigo continua valendo", () => {
+    const d = decidirElegibilidade({
+      ...central,
+      aiAuthorizedAt: new Date(AGORA.getTime() - 365 * DIA),
+    });
+    expect(d.permite).toBe(true);
+    expect(d.motivo).toBe("autorizado");
+  });
+
+  it("nos dois bancos: quem não é dono da conversa de origem ignora", () => {
+    const d = decidirElegibilidade({
+      ...central,
+      aiAuthorizedAt: new Date(AGORA.getTime() - DIA),
+      numeroCompartilhadoOutraOrg: true,
+    });
+    expect(d.permite).toBe(false);
+    expect(d.motivo).toBe("numero_compartilhado_outra_org");
+  });
+});

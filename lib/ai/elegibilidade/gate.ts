@@ -115,6 +115,19 @@ export interface EstadoDeElegibilidade {
   /** O allowlist representa o período de teste deste canal. */
   preGoLiveAtivo: boolean;
   /**
+   * `ai_gate_mode='pertencimento'`: o carimbo vale enquanto a pessoa pertencer
+   * ao banco desta organização — sem prazo de validade. É o modo de canais que
+   * dividem o mesmo número entre organizações: cada uma só responde quem já
+   * está no banco dela.
+   */
+  pertencimentoAtivo?: boolean;
+  /**
+   * Número compartilhado: outra organização do mesmo número também tem esta
+   * pessoa no banco dela E é a dona da conversa de origem (última abordagem
+   * registrada). Esta organização ignora para nunca responder duas vezes.
+   */
+  numeroCompartilhadoOutraOrg?: boolean;
+  /**
    * Teto de respostas da IA para visitante anônimo (F4, Task 1). `null` = não se
    * aplica (canal sem teto ou contato não anônimo). Quando presente, `limite` é o
    * teto configurado no canal e `respostasDaIa` é a contagem já gravada em
@@ -147,6 +160,7 @@ export type MotivoDeElegibilidade =
   | "numero_de_teste"
   | "sem_autorizacao"
   | "autorizacao_expirada"
+  | "numero_compartilhado_outra_org"
   | "autorizado";
 
 export interface DecisaoDeElegibilidade {
@@ -247,9 +261,18 @@ export function decidirElegibilidade(e: EstadoDeElegibilidade): DecisaoDeElegibi
   if (e.aiAuthorizedAt === null) {
     return { permite: false, motivo: "sem_autorizacao", bloqueioPorAllowlist: true };
   }
-  const idadeMs = e.agora.getTime() - e.aiAuthorizedAt.getTime();
-  if (idadeMs > e.ttlMs) {
-    return { permite: false, motivo: "autorizacao_expirada", bloqueioPorAllowlist: true };
+  if (e.pertencimentoAtivo !== true) {
+    const idadeMs = e.agora.getTime() - e.aiAuthorizedAt.getTime();
+    if (idadeMs > e.ttlMs) {
+      return { permite: false, motivo: "autorizacao_expirada", bloqueioPorAllowlist: true };
+    }
+  }
+  if (e.numeroCompartilhadoOutraOrg === true) {
+    return {
+      permite: false,
+      motivo: "numero_compartilhado_outra_org",
+      bloqueioPorAllowlist: true,
+    };
   }
   return { permite: true, motivo: "autorizado", bloqueioPorAllowlist: false };
 }
@@ -329,6 +352,8 @@ export function montarEstadoDeElegibilidade(raw: {
   ttlMs: number;
   /** Teto do anônimo já lido pelos loaders (F4). Ausente = não se aplica. */
   tetoDoAnonimo?: EstadoDeElegibilidade["tetoDoAnonimo"];
+  /** Desempate de número compartilhado já resolvido pelo loader. */
+  numeroCompartilhadoOutraOrg?: boolean;
 }): EstadoDeElegibilidade {
   const autorizadoEm = normalizarInstante(raw.aiAuthorizedAt);
   const modo = lerModoDoGate(raw.aiGate);
@@ -350,6 +375,8 @@ export function montarEstadoDeElegibilidade(raw: {
     iaComDono: lerModoIaComDono(raw.metadataDaConversa),
     aiAuthorizedAt: autorizadoEm instanceof Date ? autorizadoEm : null,
     preGoLiveAtivo: preGoLive,
+    pertencimentoAtivo: modo === "allowlist" && raw.aiGateMode === "pertencimento",
+    numeroCompartilhadoOutraOrg: raw.numeroCompartilhadoOutraOrg === true,
     numeroDeTesteAutorizado:
       preGoLive &&
       contatoPodeTestar(

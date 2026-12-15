@@ -32,6 +32,10 @@ import {
   montarEstadoDeElegibilidade,
   type DecisaoDaConversa,
 } from "./gate";
+import {
+  canalNumeroCompartilhado,
+  outraOrgDonaDaConversaSupabase,
+} from "./numero-compartilhado";
 
 interface ConversaEmbed {
   bot_silenced_until: string | null;
@@ -54,6 +58,7 @@ interface ConversaEmbed {
     metadata: Record<string, unknown> | null;
     /** `channel_sessions.provider` — o seam de canais decide o teto do anônimo. */
     provider: string | null;
+    phone_number: string | null;
   } | null;
   organizations: { status: string | null; settings?: unknown } | null;
 }
@@ -76,7 +81,7 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "bot_silenced_until, assignee_kind, metadata, organizations:organization_id(status, settings), contacts:contact_id(force_human, ai_opt_out, ai_authorized_at, phone_number, email, social_identity, tags), channel_sessions:channel_session_id(metadata, provider)",
+      "bot_silenced_until, assignee_kind, metadata, organizations:organization_id(status, settings), contacts:contact_id(force_human, ai_opt_out, ai_authorized_at, phone_number, email, social_identity, tags), channel_sessions:channel_session_id(metadata, provider, phone_number)",
     )
     .eq("organization_id", input.organizationId)
     .eq("id", input.conversationId)
@@ -115,7 +120,21 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
     }
   }
 
+  let numeroCompartilhadoOutraOrg = false;
+  if (
+    canalNumeroCompartilhado(row.channel_sessions?.metadata) &&
+    row.channel_sessions?.phone_number &&
+    row.contacts?.phone_number
+  ) {
+    numeroCompartilhadoOutraOrg = await outraOrgDonaDaConversaSupabase(admin, {
+      organizationId: input.organizationId,
+      channelPhone: row.channel_sessions.phone_number,
+      contactPhone: row.contacts.phone_number,
+    });
+  }
+
   const estado = montarEstadoDeElegibilidade({
+    numeroCompartilhadoOutraOrg,
     orgStatus: row.organizations?.status ?? null,
     canalDesativado: row.channel_sessions?.metadata?.["disabled"] ?? null,
     aiGate: row.channel_sessions?.metadata?.["ai_gate"] ?? null,
