@@ -122,6 +122,24 @@ export function tetoDeEnviosDoTurno(
   return Math.min(knobDaInstalacao, Math.floor(tetoDoTurno));
 }
 
+/**
+ * O desempate do número compartilhado barra este turno? Na abordagem inicial
+ * NÃO: quem enfileirou foi a central, de forma explícita e com trava por
+ * cadastro/telefone — a pessoa acabou de criar conta e a boas-vindas é dela,
+ * mesmo que ela também esteja no banco da outra organização do mesmo número.
+ * O desempate continua valendo para o inbound (quem responde a mensagem que
+ * chegou), que é onde duas respostas à mesma mensagem nasceriam. Provado no
+ * teste de 15/12/2026: sem esta exceção, o job da abordagem inicial era
+ * consumido com `numero_compartilhado_outra_org` e nenhuma mensagem saía.
+ */
+export function desempateBarraEsteTurno(
+  motivo: string,
+  abordagemInicialCentral: boolean | undefined,
+): boolean {
+  if (motivo !== 'numero_compartilhado_outra_org') return true;
+  return abordagemInicialCentral !== true;
+}
+
 /** A instrução que acompanha as travas físicas na abertura do turno central. */
 export const INSTRUCAO_DA_ABORDAGEM_INICIAL =
   'Abordagem inicial: envie UMA única mensagem curta neste turno e encerre. ' +

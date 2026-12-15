@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  desempateBarraEsteTurno,
   deveConsumirPorPausaDeBoasVindas,
   ehAbordagemInicialCentral,
   linhasDoEstadoReal,
@@ -195,5 +196,19 @@ describe('handler: pausa consome sem enviar e sem erro', () => {
     // Sem a marca, o turno segue para o núcleo (que aqui falha por deps
     // vazias) — o ponto é que ele não some em silêncio na pausa.
     await expect(handler(jobCom({}), pool as never, { workerId: 'w1' })).rejects.toThrow();
+  });
+});
+
+describe('desempate do número compartilhado não barra a abordagem inicial', () => {
+  it('abordagem inicial segue mesmo com a pessoa no banco da outra org', () => {
+    expect(desempateBarraEsteTurno('numero_compartilhado_outra_org', true)).toBe(false);
+  });
+  it('inbound e outros turnos continuam barrados pelo desempate', () => {
+    expect(desempateBarraEsteTurno('numero_compartilhado_outra_org', undefined)).toBe(true);
+    expect(desempateBarraEsteTurno('numero_compartilhado_outra_org', false)).toBe(true);
+  });
+  it('outros motivos barram sempre, abordagem inicial ou não', () => {
+    expect(desempateBarraEsteTurno('sem_autorizacao', true)).toBe(true);
+    expect(desempateBarraEsteTurno('autorizacao_expirada', true)).toBe(true);
   });
 });

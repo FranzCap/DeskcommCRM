@@ -820,7 +820,7 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       // foto contam no mesmo teto) e nenhum retorno agendado a partir dele.
       // Fora dela, nada muda — o teto global e o schedule_followup seguem como
       // estavam para todos os outros agentes.
-      ...(abordagemInicialCentral ? { maxSendsPerTurn: 1, semAgendarFollowup: true } : {}),
+      ...(abordagemInicialCentral ? { maxSendsPerTurn: 1, semAgendarFollowup: true, abordagemInicialCentral: true } : {}),
       buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta }) => {
         const temporalBlock = buildTemporalBlock({
           now: clock(),
@@ -1301,7 +1301,7 @@ async function runFlowDrivenTurn(
     await runAgentTurn(deps, job, pool, ctx, {
       channelSessionId: target.channelSessionId,
       conversationId: target.conversationId,
-      ...(input.abordagemInicialCentral ? { maxSendsPerTurn: 1, semAgendarFollowup: true } : {}),
+      ...(input.abordagemInicialCentral ? { maxSendsPerTurn: 1, semAgendarFollowup: true, abordagemInicialCentral: true } : {}),
       historicoDoFollowup: {
         jobId: job.id,
         async registrar(fase, candidata) {

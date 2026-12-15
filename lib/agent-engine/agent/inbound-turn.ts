@@ -325,7 +325,7 @@ import { capabilitiesOf } from '@/lib/channels/capabilities';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { esperarComoHumano, manterDigitando } from './atraso-humano';
 import { instrucaoDeBolhas, OK_KINDS, sendInBubbles, splitForSend } from './split-message';
-import { tetoDeEnviosDoTurno } from './abordagem-inicial-central';
+import { desempateBarraEsteTurno, tetoDeEnviosDoTurno } from './abordagem-inicial-central';
 import { semConteudoVisivel } from './conteudo-visivel';
 import { formatarParaWhatsApp } from './formato-whatsapp';
 import type { DisclosureMode } from '../guardrails/disclosure/template';
@@ -2269,6 +2269,12 @@ export interface AgentTurnInput {
    * instrução de prompt — o modelo não agenda o que não enxerga.
    */
   semAgendarFollowup?: boolean;
+  /**
+   * Abordagem inicial da central de boas-vindas: o desempate do número
+   * compartilhado não barra este turno (ver `desempateBarraEsteTurno` em
+   * `abordagem-inicial-central.ts`). Inbound nunca passa isto.
+   */
+  abordagemInicialCentral?: boolean;
   /** Id da mensagem que criou o job inbound; não é usado por follow-ups. */
   inboundMessageId?: string;
   /**
@@ -3192,6 +3198,14 @@ async function executarTurnoDoAgente(
         // falha dela não seguir o turno até o modelo.
         if (elegib.motivo === 'teto_do_visitante_anonimo' && liveJob().kind === 'inbound_turn') {
           escoltarTetoDoAnonimo = true;
+        } else if (!desempateBarraEsteTurno(elegib.motivo, input.abordagemInicialCentral)) {
+          // Abordagem inicial da central: o desempate do número compartilhado
+          // decide quem RESPONDE o inbound, não quem manda a boas-vindas de
+          // quem acabou de cadastrar. O turno segue com teto de 1 mensagem.
+          runLog.info('abordagem inicial segue apesar do desempate do número compartilhado', {
+            kind: liveJob().kind,
+            motivo: elegib.motivo,
+          });
         } else {
           runLog.info('turno pulado — conversa não elegível para IA', {
             kind: liveJob().kind,
