@@ -39,6 +39,7 @@ import {
 
 interface ConversaEmbed {
   bot_silenced_until: string | null;
+  last_outbound_at: string | null;
   assignee_kind: string | null;
   /** `conversations.metadata` — o modo "IA com o dono" (#3967) mora aqui. */
   metadata: unknown;
@@ -81,7 +82,7 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "bot_silenced_until, assignee_kind, metadata, organizations:organization_id(status, settings), contacts:contact_id(force_human, ai_opt_out, ai_authorized_at, phone_number, email, social_identity, tags), channel_sessions:channel_session_id(metadata, provider, phone_number)",
+      "bot_silenced_until, last_outbound_at, assignee_kind, metadata, organizations:organization_id(status, settings), contacts:contact_id(force_human, ai_opt_out, ai_authorized_at, phone_number, email, social_identity, tags), channel_sessions:channel_session_id(metadata, provider, phone_number)",
     )
     .eq("organization_id", input.organizationId)
     .eq("id", input.conversationId)
@@ -151,6 +152,7 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
     metadataDaConversa: row.metadata,
     botSilencedUntil: row.bot_silenced_until,
     aiAuthorizedAt: row.contacts?.ai_authorized_at ?? null,
+    conversaUltimaSaida: row.last_outbound_at ?? null,
     agora: input.agora,
     ttlMs: input.ttlMs,
     tetoDoAnonimo: teto === null ? null : { limite: teto, respostasDaIa },

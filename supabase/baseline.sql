@@ -93566,3 +93566,26 @@ ALTER TABLE public.prospecting_queue_items
 CREATE INDEX IF NOT EXISTS idx_prospecting_queue_items_followup_enrollment
   ON public.prospecting_queue_items (followup_enrollment_id, status)
   WHERE followup_enrollment_id IS NOT NULL AND status IN ('pending', 'reserved');
+
+-- 9530: Backfill do carimbo de pertencimento da fila B2B
+-- ---------------------------------------------------------------------------
+-- Espelho idempotente da migration 9530: contato já abordado pela fila
+-- (item `sent`) e sem `ai_authorized_at` ganha o carimbo da campanha do
+-- envio mais recente. `ai_opt_out = true` nunca é carimbado.
+UPDATE public.contacts ct
+   SET ai_authorized_at = envio.sent_at,
+       ai_authorized_reason = 'campanha:' || envio.campaign_id::text,
+       updated_at = now()
+  FROM (
+    SELECT DISTINCT ON (q.organization_id, q.contact_id)
+           q.organization_id, q.contact_id, q.campaign_id, q.sent_at
+      FROM public.prospecting_queue_items q
+     WHERE q.status = 'sent'
+       AND q.contact_id IS NOT NULL
+       AND q.campaign_id IS NOT NULL
+     ORDER BY q.organization_id, q.contact_id, q.sent_at DESC
+  ) envio
+ WHERE ct.organization_id = envio.organization_id
+   AND ct.id = envio.contact_id
+   AND ct.ai_authorized_at IS NULL
+   AND ct.ai_opt_out = false;

@@ -1829,14 +1829,6 @@
    "licao": "achando-um-negocio",
    "passo": "p1",
    "campo": "destaque",
-   "indice": 1,
-   "tipo": "role-nome"
-  },
-  {
-   "modulo": "funis",
-   "licao": "achando-um-negocio",
-   "passo": "p1",
-   "campo": "destaque",
    "indice": 2,
    "tipo": "role-nome"
   },
@@ -1851,33 +1843,9 @@
   {
    "modulo": "funis",
    "licao": "achando-um-negocio",
-   "passo": "p3",
-   "campo": "antes",
-   "indice": 2,
-   "tipo": "role-nome"
-  },
-  {
-   "modulo": "funis",
-   "licao": "achando-um-negocio",
-   "passo": "p4",
-   "campo": "destaque",
-   "indice": 0,
-   "tipo": "role-nome"
-  },
-  {
-   "modulo": "funis",
-   "licao": "achando-um-negocio",
    "passo": "p4",
    "campo": "destaque",
    "indice": 1,
-   "tipo": "role-nome"
-  },
-  {
-   "modulo": "funis",
-   "licao": "achando-um-negocio",
-   "passo": "p5",
-   "campo": "antes",
-   "indice": 0,
    "tipo": "role-nome"
   },
   {

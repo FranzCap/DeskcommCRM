@@ -254,7 +254,7 @@ describe("iniciar_abordagem_indicado", () => {
     // A base legal carimbada no contato do indicado (a guarda do tick lê daí).
     expect(h.updatesContato).toHaveLength(1);
     const consent = h.updatesContato[0]!.consent as Record<string, { ref: string }>;
-    expect(consent.legitimate_interest.ref).toContain("Maria da Cross");
+    expect(consent.legitimate_interest!.ref).toContain("Maria da Cross");
 
     // A indicação virou em_andamento com o item.
     expect(h.updatesIndicacao).toHaveLength(1);

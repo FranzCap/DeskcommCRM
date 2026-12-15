@@ -69,6 +69,8 @@ const mocks = vi.hoisted(() => ({
   sessaoDaFonte: "chan-1" as string | null,
   /** O `recordSend` no `pacing_ledger` falha (best-effort não pode derrubar o tick). */
   ledgerFalha: false,
+  /** Carimbo de pertencimento recusado (ai_opt_out): UPDATE casa 0 linhas. */
+  carimboRecusado: false,
   conversation: {
     status: "open",
     last_inbound_at: null as string | null,
@@ -307,6 +309,9 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("from channel_sessions") && s.includes("provider = any"))
     return { rows: [{ id: "chan-1", provider: "canal-pareado", ref: "sessao-1" }] };
   if (s.includes("prospecting_queue_events")) return { rows: [] };
+  // Carimbo de pertencimento antes do envio (conserto 15/dez).
+  if (s.includes("UPDATE public.contacts") && s.includes("ai_authorized_at"))
+    return { rows: mocks.carimboRecusado ? [] : [{ id: "contact-1" }] };
   // O livro do número: o tick contabiliza o envio aceito (fila única, item 2).
   if (s.includes("into pacing_ledger")) {
     if (mocks.ledgerFalha) throw new Error("pacing_ledger fora do ar");
@@ -356,6 +361,7 @@ beforeEach(() => {
   mocks.atividades = [];
   mocks.sessaoDaFonte = "chan-1";
   mocks.ledgerFalha = false;
+  mocks.carimboRecusado = false;
   mocks.conversation = {
     status: "open",
     last_inbound_at: null,
@@ -377,6 +383,11 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     const envio = vi.mocked(sendMessageHandler).mock.calls[0];
     expect(envio?.[1]).toMatchObject({ actor: { type: "ai_agent", id: B2B, role: "ai_operator" } });
     expect(envio?.[2]).toMatchObject({ conversation_id: "conv-1", body: mocks.abordagemTexto });
+    // Carimbo de pertencimento antes do envio (conserto 15/dez): sem ele, a
+    // resposta do lead caía em sem_autorizacao no canal compartilhado.
+    const carimbo = chamadasCom("ai_authorized_at");
+    expect(carimbo).toHaveLength(1);
+    expect(carimbo[0]?.values?.[2]).toMatch(/^campanha:/);
     // A conversa nasce grudada no B2B (degrau de origem do turno).
     const sticky = chamadasCom("active_ai_agent_id");
     expect(sticky).toHaveLength(1);
@@ -404,6 +415,14 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     ]);
     expect((envios[0]?.[1] as { internalMessageId?: string }).internalMessageId).toBe("q-1");
     expect((envios[1]?.[1] as { internalMessageId?: string }).internalMessageId).toBeUndefined();
+  });
+
+  it("carimbo recusado (ai_opt_out): não envia e o item falha como candidato", async () => {
+    mocks.carimboRecusado = true;
+    await expect(
+      processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA),
+    ).rejects.toThrow("A IA não pode atender este contato.");
+    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
   });
 
   it("sent × failed (H2O): o canal falhou, o item falha — não vira sent nem avança a cadência", async () => {
