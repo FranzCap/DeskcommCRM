@@ -105,6 +105,7 @@ import {
   deveConsumirPorPausaDeBoasVindas,
   ehAbordagemInicialCentral,
   linhasDoEstadoReal,
+  mensagemFixaDaAbordagemInicial,
 } from './abordagem-inicial-central';
 
 
@@ -809,6 +810,34 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
         leadId,
         channelSessionId: target.channelSessionId,
         conversationId: target.conversationId,
+      });
+      return;
+    }
+
+    // Abordagem inicial com mensagem pronta (`fixed_body`): envio
+    // determinístico pela MESMA cadeia de guardrails do texto fixo de fluxo
+    // (handoff, opt-out, janela anti-ban, veto do before-send), sem modelo.
+    // A bolha já nasceu do estado real de quem enfileirou; o LLM aqui só
+    // reescrevia — e quando o combo recusou o turno com ferramentas, a
+    // boas-vindas ficou em retry com 0 envios (15/12/2026). Sem fixed_body,
+    // o turno do agente abaixo segue como sempre foi.
+    const mensagemFixa = mensagemFixaDaAbordagemInicial(payload);
+    if (mensagemFixa !== null) {
+      const desfecho = await sendFixedOutbound(
+        deps,
+        job,
+        pool,
+        ctx,
+        clock,
+        target,
+        mensagemFixa,
+        false,
+      );
+      deps.log?.info('abordagem inicial enviada sem modelo (mensagem pronta do payload)', {
+        job_id: job.id,
+        tenant_id: tenantId,
+        lead_id: leadId,
+        desfecho: desfecho.kind,
       });
       return;
     }

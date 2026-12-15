@@ -20,6 +20,7 @@ import {
   deveConsumirPorPausaDeBoasVindas,
   ehAbordagemInicialCentral,
   linhasDoEstadoReal,
+  mensagemFixaDaAbordagemInicial,
   tetoDeEnviosDoTurno,
   textoDoContextSnapshot,
 } from './abordagem-inicial-central';
@@ -199,6 +200,37 @@ describe('handler: pausa consome sem enviar e sem erro', () => {
     // Sem a marca, o turno segue para o núcleo (que aqui falha por deps
     // vazias) — o ponto é que ele não some em silêncio na pausa.
     await expect(handler(jobCom({}), pool as never, { workerId: 'w1' })).rejects.toThrow();
+  });
+});
+
+describe('mensagem pronta da abordagem inicial sai sem modelo', () => {
+  it('fixed_body da abordagem marcada é a bolha determinística', () => {
+    expect(
+      mensagemFixaDaAbordagemInicial({
+        central_92: true,
+        boas_vindas_inicial: true,
+        fixed_body: '  Oi! Sua conta está criada. Painel: https://exemplo.test/login  ',
+      }),
+    ).toBe('Oi! Sua conta está criada. Painel: https://exemplo.test/login');
+  });
+
+  it('sem marca, sem texto ou classify: segue pelo agente, como sempre', () => {
+    expect(mensagemFixaDaAbordagemInicial({ fixed_body: 'oi' })).toBeNull();
+    expect(mensagemFixaDaAbordagemInicial({ central_92: true })).toBeNull();
+    expect(mensagemFixaDaAbordagemInicial({ central_92: true, fixed_body: '  ' })).toBeNull();
+    expect(
+      mensagemFixaDaAbordagemInicial({
+        central_92: true,
+        purpose: 'classify',
+        fixed_body: 'oi',
+      }),
+    ).toBeNull();
+  });
+
+  it('o handler legado envia a mensagem pronta pela cadeia de guardrails', () => {
+    const fonte = readFileSync(join(__dirname, 'followup-turn.ts'), 'utf8');
+    expect(fonte).toContain('const mensagemFixa = mensagemFixaDaAbordagemInicial(payload);');
+    expect(fonte).toContain('abordagem inicial enviada sem modelo (mensagem pronta do payload)');
   });
 });
 
