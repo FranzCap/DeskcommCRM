@@ -577,3 +577,45 @@ describe("pertencimento + número compartilhado", () => {
     expect(d.motivo).toBe("numero_compartilhado_outra_org");
   });
 });
+
+describe("pertencimento: saída registrada é prova de pertencimento (conserto 15/dez)", () => {
+  const cru = {
+    orgStatus: "active",
+    aiGate: "allowlist",
+    aiGateMode: "pertencimento",
+    forceHuman: false,
+    aiOptOut: false,
+    assigneeKind: "ai",
+    metadataDaConversa: null,
+    botSilencedUntil: null,
+    aiAuthorizedAt: null,
+    agora: AGORA,
+    ttlMs: 21 * DIA,
+  };
+
+  it("sem carimbo mas com saída desta organização: permite (lead abordado pela fila)", () => {
+    const estado = montarEstadoDeElegibilidade({
+      ...cru,
+      conversaUltimaSaida: new Date(AGORA.getTime() - 60_000),
+    });
+    const d = decidirElegibilidade(estado);
+    expect(d.permite).toBe(true);
+    expect(d.motivo).toBe("autorizado");
+  });
+
+  it("sem carimbo e sem saída: continua sem_autorizacao (spam não passa)", () => {
+    const estado = montarEstadoDeElegibilidade({ ...cru, conversaUltimaSaida: null });
+    const d = decidirElegibilidade(estado);
+    expect(d.permite).toBe(false);
+    expect(d.motivo).toBe("sem_autorizacao");
+  });
+
+  it("fora do pertencimento, saída não vira autorização", () => {
+    const estado = montarEstadoDeElegibilidade({
+      ...cru,
+      aiGateMode: undefined,
+      conversaUltimaSaida: new Date(AGORA.getTime() - 60_000),
+    });
+    expect(decidirElegibilidade(estado).permite).toBe(false);
+  });
+});

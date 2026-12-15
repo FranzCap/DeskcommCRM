@@ -1718,6 +1718,25 @@ export async function processarItemFilaB2BNoTick(
         return { processed: false, queueItemId: item.id, reason: "modelo_indisponivel" };
       }
 
+      // CARIMBO DE PERTENCIMENTO (conserto 15/dez): o worker clássico carimba
+      // `ai_authorized_at` antes de abordar; a fila única não carimbava. Em
+      // canal allowlist/pertencimento (número compartilhado), a resposta do
+      // lead caía em `sem_autorizacao` e ninguém respondia — medido na The
+      // Vidros (tenant 6): abordada 12:57, respondeu 12:59, silêncio.
+      // Carimba ANTES do envio (a resposta pode chegar em segundos) e
+      // respeita a marca permanente: `ai_opt_out` casa 0 linhas e o item
+      // falha como candidato, sem enviar — mesma régua do worker clássico.
+      const carimbo = await pool.query<{ id: string }>(
+        `UPDATE public.contacts
+            SET ai_authorized_at = now(), ai_authorized_reason = $3, updated_at = now()
+          WHERE organization_id = $1 AND id = $2 AND ai_opt_out = false
+          RETURNING id`,
+        [organizationId, item.contact_id, `campanha:${item.campaign_id}`],
+      );
+      if (!carimbo.rows[0]) {
+        throw new ProspectingError("A IA não pode atender este contato.", 409, "candidato");
+      }
+
       // BOLHAS FÍSICAS (conserto 15/dez): a abertura do híbrido são 3 bolhas
       // curtas no mesmo minuto, mas a fila mandava o corpo inteiro num envio
       // só e o handler não fatia — saiu 1 bolha para Gabriel e Rudinei. No

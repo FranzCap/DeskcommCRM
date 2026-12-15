@@ -139,7 +139,7 @@ export async function drainTick(pool: pg.Pool, knobs: DrainKnobs, log: Logger): 
   for (const event of events) {
     try {
       const desfecho = await processEvent(pool, event, knobs, log);
-      if (desfecho === 'adiar') {
+      if (desfecho !== 'processado') {
         // Adiar NÃO é falha: volta a pending com uma espera curta e não gasta
         // o orçamento de tentativas (que existe para erro de verdade).
         await pool.query(
@@ -147,7 +147,7 @@ export async function drainTick(pool: pg.Pool, knobs: DrainKnobs, log: Logger): 
            set status = 'pending', attempts = greatest(attempts - 1, 0),
                next_attempt_at = now() + make_interval(secs => $2 / 1000.0), updated_at = now()
            where id = $1`,
-          [event.id, ESPERA_DERIVACAO_MS],
+          [event.id, desfecho.esperaMs],
         );
         continue;
       }
@@ -223,7 +223,7 @@ async function avisarDespachoMorto(
 /** Quanto esperar entre uma checagem e outra da derivação de mídia. */
 const ESPERA_DERIVACAO_MS = 4_000;
 
-type DesfechoEvento = 'processado' | 'adiar';
+type DesfechoEvento = 'processado' | { adiar: true; esperaMs: number };
 
 /**
  * O agente desta conversa, para as afinações do dreno: a janela de rajada
@@ -414,6 +414,27 @@ async function processEvent(
     return 'processado';
   }
 
+  // JÁ RESPONDIDA: saída depois deste inbound = alguém (humano ou a própria
+  // IA) já respondeu. Sem isto, o evento adiado pelo silêncio acordaria e a
+  // IA responderia por cima do humano que já atendeu. Evento superado, sem
+  // job, sem gasto — mesma família do anti-backlog acima.
+  const { rows: jaRespondida } = await pool.query<{ respondida: boolean }>(
+    `select exists(
+       select 1 from messages m
+        where m.organization_id = $1 and m.conversation_id = $2
+          and m.direction = 'outbound' and m.status <> 'failed'
+          and m.created_at > (select created_at from messages where id = $3)
+     ) as respondida`,
+    [event.organization_id, p.conversation_id, p.inbound_message_id],
+  );
+  if (jaRespondida[0]?.respondida === true) {
+    log.info('drain: conversa já respondida depois do inbound — turno pulado (sem gasto)', {
+      event_id: event.id,
+      conversation_id: p.conversation_id,
+    });
+    return 'processado';
+  }
+
   // UMA VOZ: se o gatilho "cliente voltou" enrollaria neste inbound, o LLM
   // não responde por cima. Fail-open dentro do helper — consulta falha = turno segue.
   if (
@@ -473,6 +494,33 @@ async function processEvent(
       !elegib.permite &&
       elegib.motivo !== 'teto_do_visitante_anonimo'
     ) {
+      // SILÊNCIO NÃO É DESCARTE (conserto 15/dez): humano falando manual
+      // silencia o robô por um tempo; o inbound que chega nesse tempo era
+      // consumido e ninguém retomava quando o silêncio vencia — o cliente
+      // só era respondido se mandasse outra mensagem. Adia o evento até o
+      // silêncio vencer (+5s); na volta, a elegibilidade é relida e, se um
+      // humano já respondeu, a checagem de "já respondida" abaixo encerra
+      // sem turno. Teto de 2h por adiamento: silêncio 'infinity' não prende
+      // o evento para sempre numa espera só — ele volta, relê e adia de novo
+      // sem gastar tentativa.
+      if (elegib.motivo === 'conversa_silenciada') {
+        const { rows: silencio } = await pool.query<{ bot_silenced_until: string | null }>(
+          'select bot_silenced_until from conversations where organization_id = $1 and id = $2',
+          [event.organization_id, p.conversation_id],
+        );
+        const ate = silencio[0]?.bot_silenced_until
+          ? new Date(silencio[0].bot_silenced_until).getTime()
+          : NaN;
+        const esperaMs = Number.isFinite(ate)
+          ? Math.min(Math.max(ate - Date.now() + 5_000, 5_000), 2 * 60 * 60 * 1000)
+          : 5 * 60 * 1000;
+        log.info('drain: conversa silenciada — turno adiado até o silêncio vencer', {
+          event_id: event.id,
+          conversation_id: p.conversation_id,
+          espera_ms: esperaMs,
+        });
+        return { adiar: true, esperaMs };
+      }
       log.info('drain: conversa não elegível para IA — turno pulado (sem gasto)', {
         event_id: event.id,
         conversation_id: p.conversation_id,
@@ -585,7 +633,7 @@ async function processEvent(
       // turno; com teto maior passa, e o cliente ouve "não consegui ouvir seu
       // áudio", o defeito que fez o teto subir de 45s para 120s.
       acordarLacoDeEventLog();
-      return 'adiar';
+      return { adiar: true, esperaMs: ESPERA_DERIVACAO_MS };
     }
     log.warn('drain: derivação não concluiu no teto — seguindo sem o texto', {
       event_id: event.id,

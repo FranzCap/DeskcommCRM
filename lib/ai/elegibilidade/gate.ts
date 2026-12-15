@@ -348,6 +348,14 @@ export function montarEstadoDeElegibilidade(raw: {
   metadataDaConversa: unknown;
   botSilencedUntil: Date | string | number | null | undefined;
   aiAuthorizedAt: Date | string | null | undefined;
+  /**
+   * `conversations.last_outbound_at` cru. No modo pertencimento, saída já
+   * registrada NESTA organização é prova de pertencimento mesmo sem o
+   * carimbo no contato (conserto 15/dez: a fila única abordava sem carimbar
+   * e a resposta do lead caía em `sem_autorizacao`). Quem nunca recebeu
+   * saída desta organização continua sem autorização — spam não passa.
+   */
+  conversaUltimaSaida?: Date | string | null | undefined;
   agora: Date;
   ttlMs: number;
   /** Teto do anônimo já lido pelos loaders (F4). Ausente = não se aplica. */
@@ -356,6 +364,8 @@ export function montarEstadoDeElegibilidade(raw: {
   numeroCompartilhadoOutraOrg?: boolean;
 }): EstadoDeElegibilidade {
   const autorizadoEm = normalizarInstante(raw.aiAuthorizedAt);
+  const ultimaSaida = normalizarInstante(raw.conversaUltimaSaida);
+  const pertencimento = raw.aiGateMode === "pertencimento";
   const modo = lerModoDoGate(raw.aiGate);
   const preGoLive = modo === "allowlist" && raw.aiGateMode === AI_GATE_PRE_GO_LIVE;
   const listasDeTeste = {
@@ -373,7 +383,12 @@ export function montarEstadoDeElegibilidade(raw: {
     botSilencedUntil: normalizarInstante(raw.botSilencedUntil),
     assigneeKind: raw.assigneeKind,
     iaComDono: lerModoIaComDono(raw.metadataDaConversa),
-    aiAuthorizedAt: autorizadoEm instanceof Date ? autorizadoEm : null,
+    aiAuthorizedAt:
+      autorizadoEm instanceof Date
+        ? autorizadoEm
+        : pertencimento && ultimaSaida instanceof Date
+          ? ultimaSaida
+          : null,
     preGoLiveAtivo: preGoLive,
     pertencimentoAtivo: modo === "allowlist" && raw.aiGateMode === "pertencimento",
     numeroCompartilhadoOutraOrg: raw.numeroCompartilhadoOutraOrg === true,

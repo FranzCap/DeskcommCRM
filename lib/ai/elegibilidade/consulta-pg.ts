@@ -31,6 +31,7 @@ interface LinhaDeElegibilidade {
   conversation_metadata: unknown;
   bot_silenced_until: Date | string | null;
   ai_authorized_at: Date | string | null;
+  last_outbound_at: Date | string | null;
   phone_number: string | null;
   email: string | null;
   /** `contacts.social_identity` — o testador de Instagram/Facebook casa por aqui. */
@@ -76,6 +77,7 @@ export async function decidirElegibilidadeDaConversa(
         cv.metadata                  as conversation_metadata,
         cv.bot_silenced_until        as bot_silenced_until,
         ct.ai_authorized_at          as ai_authorized_at,
+        cv.last_outbound_at          as last_outbound_at,
         ct.social_identity           as social_identity,
         ct.tags                      as contact_tags,
         o.status                     as org_status,
@@ -134,6 +136,7 @@ export async function decidirElegibilidadeDaConversa(
     metadataDaConversa: r.conversation_metadata,
     botSilencedUntil: r.bot_silenced_until,
     aiAuthorizedAt: r.ai_authorized_at,
+    conversaUltimaSaida: r.last_outbound_at,
     agora: input.agora,
     ttlMs: input.ttlMs,
     tetoDoAnonimo:
