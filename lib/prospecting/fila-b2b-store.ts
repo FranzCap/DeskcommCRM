@@ -1728,6 +1728,8 @@ export async function processarItemFilaB2BNoTick(
         !textoFixo && abordagem.ok && abordagem.anguloPatch
           ? abordagem.texto.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean)
           : [abordagem.texto];
+      const itemIdEnvio = item.id;
+      const conversaEnvio = item.conversation_id;
       const enviarBolha = (body: string, primeira: boolean) =>
         sendMessageHandler(
           admin,
@@ -1736,10 +1738,10 @@ export async function processarItemFilaB2BNoTick(
             actor: { type: "ai_agent", id: agentId, role: "ai_operator" },
             requestId,
             serviceBoundary: boundary ?? undefined,
-            ...(primeira ? { internalMessageId: item.id } : {}),
+            ...(primeira ? { internalMessageId: itemIdEnvio } : {}),
           },
           {
-            conversation_id: item.conversation_id,
+            conversation_id: conversaEnvio,
             type: "text",
             body,
           },
