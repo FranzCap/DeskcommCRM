@@ -42,6 +42,7 @@ import { decidirElegibilidadeDaConversa } from '@/lib/ai/elegibilidade/consulta-
 import { deveCederTurnoAoRetorno } from '@/lib/followup/ceder-turno-ao-retorno';
 import { grupoLiberaIa } from '@/lib/grupos/ia-no-grupo';
 import { ehOperante } from '@/lib/organizacao/operante';
+import { varrerResiduoDoSilencioSeDevido } from './residuo-do-silencio';
 
 const DRAIN_CONSUMER = 'agent-engine';
 
@@ -117,6 +118,13 @@ export async function drainTick(pool: pg.Pool, knobs: DrainKnobs, log: Logger): 
        and updated_at < now() - make_interval(secs => $2 / 1000.0)`,
     [DRAIN_CONSUMER, knobs.reapTimeoutMs],
   );
+
+  // RESÍDUO DO SILÊNCIO: conversa cujo dispatch foi consumido durante o
+  // silêncio (antes do adiamento) e nunca acordou quando ele venceu. A
+  // varredura reemite UM dispatch por conversa nessas condições — antes do
+  // claim, para o despertar já entrar neste tick. Freio de 1/min por processo
+  // e falha sem derrubar o tick moram no módulo (`residuo-do-silencio.ts`).
+  await varrerResiduoDoSilencioSeDevido(pool, log, knobs.clock?.() ?? new Date());
 
   const { rows: events } = await pool.query<EventRow>(
     `update event_log e
