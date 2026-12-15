@@ -100,6 +100,12 @@ import { enviarComSaidaConfiguravel } from "@/lib/prospecting/saida-configuravel
 import { redacaoQuePassaNaJanela } from "@/lib/followup/variacoes-do-passo";
 import { loadRecentCopies, loadSpinningKnobs } from "../spinning/store";
 import { carregarBlocoDoNegocio } from './negocio-do-followup';
+import {
+  INSTRUCAO_DA_ABORDAGEM_INICIAL,
+  deveConsumirPorPausaDeBoasVindas,
+  ehAbordagemInicialCentral,
+  linhasDoEstadoReal,
+} from './abordagem-inicial-central';
 
 
 const DAY_MS = 86_400_000;
@@ -133,7 +139,19 @@ export const followupTurnPayloadSchema = z
     reason: z.string().optional(),
     promise: z.string().optional(),
     promised_at: z.string().optional(),
-    context_snapshot: z.string().nullable().optional(),
+    // Estado real de quem enfileirou (ex.: central de boas-vindas). String é a
+    // forma do schedule_followup; objeto/lista de quem enfileira de fora também
+    // entra — recusar por formato derrubaria o turno e o estado seguiria fora
+    // do prompt (ver abordagem-inicial-central.ts).
+    context_snapshot: z
+      .union([z.string(), z.record(z.string(), z.unknown()), z.array(z.unknown())])
+      .nullable()
+      .optional(),
+    // Abordagem inicial da central de boas-vindas: teto físico de 1 mensagem,
+    // sem agendar retorno neste turno, e consumida se o canal pausou as
+    // boas-vindas. Boolean ou 'true' — jsonb escrito à mão chega nas duas.
+    central_92: z.union([z.boolean(), z.string()]).optional(),
+    boas_vindas_inicial: z.union([z.boolean(), z.string()]).optional(),
     // F3-04: 'template' = re-entrada DETERMINÍSTICA — envia a variante versionada
     // direto pela cadeia de guardrails, sem LLM (custo $0, blueprint). Ausente/'agent'
     // = run normal do agente (comportamento F3-03 intocado).
@@ -242,6 +260,8 @@ export function buildTemporalBlock(input: {
   reason?: string | undefined;
   promise?: string | undefined;
   promisedAt?: string | undefined;
+  /** Estado real do payload (`context_snapshot`) — entra no bloco, não fica no job. */
+  contextSnapshot?: unknown;
   lastInbound: { body: string; sentAt: string } | null;
 }): string {
   const parts: string[] = [];
@@ -269,6 +289,12 @@ export function buildTemporalBlock(input: {
     parts.push(`Motivo do follow-up: ${reason}.`);
   }
 
+  // O estado real DEPOIS do motivo e ANTES da última fala: é ele que diz o
+  // próximo passo (confirmar e-mail, perfil, QR) e qual link vale. Sem isto o
+  // modelo só tinha reason/promise e preenchia o resto com bolha genérica e
+  // link inventado.
+  parts.push(...linhasDoEstadoReal(input.contextSnapshot));
+
   if (input.lastInbound !== null) {
     parts.push(`A última coisa que o lead disse foi: "${input.lastInbound.body}".`);
   }
@@ -284,6 +310,7 @@ function buildFollowupOpeningMessage(
   context: LeadContext,
   notesIndexBlock: string,
   projeta = false,
+  abordagemInicialCentral = false,
 ): string {
   return [
     'Follow-up agendado: você havia combinado retornar a este lead — NÃO houve nova mensagem dele desde então.',
@@ -291,6 +318,7 @@ function buildFollowupOpeningMessage(
     '## Contexto temporal do follow-up',
     temporalBlock,
     '',
+    ...(abordagemInicialCentral ? [INSTRUCAO_DA_ABORDAGEM_INICIAL, ''] : []),
     ...ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
     '',
     'Retome a conversa com naturalidade usando a tool send_message — NUNCA escreva a resposta como texto direto',
@@ -318,6 +346,7 @@ export function buildFlowStepOpeningMessage(
   ritual: string[],
   negocioBlock: string,
   promptHint: string | undefined,
+  abordagemInicialCentral = false,
 ): string {
   const partes = [
     'Passo de um fluxo de follow-up: a equipe configurou esta mensagem para sair agora. Não presuma',
@@ -330,6 +359,7 @@ export function buildFlowStepOpeningMessage(
     '',
   ];
   if (negocioBlock !== '') partes.push(negocioBlock, '');
+  if (abordagemInicialCentral) partes.push(INSTRUCAO_DA_ABORDAGEM_INICIAL, '');
   partes.push(
     'Escreva a mensagem usando a tool send_message — NUNCA escreva a resposta como texto direto',
     '(texto fora de tool é descartado pelo runtime). Use get_lead_context se precisar reler o contexto.',
@@ -459,8 +489,8 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
 
     const boundary = parseServiceBoundary(job.payload.service_boundary);
     await requireCurrentServiceBoundary(pool, boundary);
-    const { rows: targetRows } = await pool.query<{ channel_session_id: string; archived_at: string | null; canal_desativado: string | null }>(
-      `select c.channel_session_id, to_jsonb(cs)->>'archived_at' as archived_at, to_jsonb(cs)->'metadata'->>'disabled' as canal_desativado from conversations c
+    const { rows: targetRows } = await pool.query<{ channel_session_id: string; archived_at: string | null; canal_desativado: string | null; boas_vindas_pausada: string | null }>(
+      `select c.channel_session_id, to_jsonb(cs)->>'archived_at' as archived_at, to_jsonb(cs)->'metadata'->>'disabled' as canal_desativado, to_jsonb(cs)->'metadata'->>'boas_vindas_pausada' as boas_vindas_pausada from conversations c
        join channel_sessions cs on cs.id=c.channel_session_id and cs.organization_id=c.organization_id
        where c.organization_id=$1 and c.id=$2 and c.contact_id=$3`,
       [tenantId, boundary!.conversation_id, leadId]);
@@ -490,6 +520,39 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       return;
     }
     const target: ReentrySendTarget = { tenantId, leadId, conversationId: boundary!.conversation_id, channelSessionId: targetRows[0]!.channel_session_id };
+
+    // BOAS-VINDAS PAUSADAS NO CANAL (`metadata.boas_vindas_pausada`): a
+    // abordagem inicial da central é CONSUMIDA sem enviar e sem erro — mesmo
+    // desfecho do canal desativado acima, pelo mesmo motivo (throw = retry até
+    // `dead` com alerta crítico por uma mensagem que não pode sair). Só a
+    // abordagem inicial: o suporte inbound é outro job, não passa por aqui, e
+    // quem escreveu para a central continua sendo atendido. Num passo de
+    // fluxo, o enrollment é fechado como `skipped` para não ficar esperando um
+    // turno que já terminou.
+    const abordagemInicialCentral = ehAbordagemInicialCentral(payload);
+    if (deveConsumirPorPausaDeBoasVindas(payload, targetRows[0].boas_vindas_pausada)) {
+      deps.log?.info('followup_turn: boas-vindas pausadas no canal — abordagem inicial consumida sem enviar', {
+        job_id: job.id,
+        tenant_id: tenantId,
+        lead_id: leadId,
+        motivo: 'boas_vindas_pausada',
+      });
+      if (
+        payload.followup_enrollment_id !== undefined &&
+        payload.node_id !== undefined &&
+        deps.completeFollowupTurn
+      ) {
+        await deps.completeFollowupTurn(pool, {
+          jobId: job.id,
+          jobClaim: claimOfJob(job),
+          organizationId: tenantId,
+          enrollmentId: payload.followup_enrollment_id,
+          nodeId: payload.node_id,
+          result: { kind: 'skipped', reason: 'boas_vindas_pausada' },
+        });
+      }
+      return;
+    }
 
     // A INSCRIÇÃO PRECISA ESTAR VIVA ANTES DE QUALQUER EFEITO. O turno já
     // enfileirado sobrevive ao fluxo: apagar o fluxo pela rota apaga as
@@ -707,6 +770,8 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
           templateId: payload.template_id,
           templateValues: payload.template_values,
           fallbackTemplateId: payload.fallback_template_id,
+          abordagemInicialCentral,
+          contextSnapshot: payload.context_snapshot,
           voltaIndex: payload.volta_index,
           voltaTotal: payload.volta_total,
           classes: payload.classes,
@@ -751,15 +816,29 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
     await runAgentTurn(deps, job, pool, ctx, {
       channelSessionId: target.channelSessionId,
       conversationId: target.conversationId,
+      // Abordagem inicial da central: UMA mensagem física neste turno (bolha e
+      // foto contam no mesmo teto) e nenhum retorno agendado a partir dele.
+      // Fora dela, nada muda — o teto global e o schedule_followup seguem como
+      // estavam para todos os outros agentes.
+      ...(abordagemInicialCentral ? { maxSendsPerTurn: 1, semAgendarFollowup: true } : {}),
       buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta }) => {
         const temporalBlock = buildTemporalBlock({
           now: clock(),
           reason: payload.reason,
           promise: payload.promise,
           promisedAt: payload.promised_at,
+          contextSnapshot: payload.context_snapshot,
           lastInbound: lastInboundOf(context),
         });
-        return buildFollowupOpeningMessage(temporalBlock, previous, leadState, context, notesIndexBlock, projeta);
+        return buildFollowupOpeningMessage(
+          temporalBlock,
+          previous,
+          leadState,
+          context,
+          notesIndexBlock,
+          projeta,
+          abordagemInicialCentral,
+        );
       },
     });
   };
@@ -924,6 +1003,10 @@ async function runFlowDrivenTurn(
     classes: string[] | undefined;
     hint: string | undefined;
     waits: EsperaParaPlanejar[] | undefined;
+    /** Abordagem inicial da central marcada no payload — mesmas travas do legado. */
+    abordagemInicialCentral?: boolean;
+    /** Estado real do payload (`context_snapshot`), para o bloco de abertura. */
+    contextSnapshot?: unknown;
   },
 ): Promise<void> {
   if (input.nodeId === undefined || input.purpose === undefined) {
@@ -1218,6 +1301,7 @@ async function runFlowDrivenTurn(
     await runAgentTurn(deps, job, pool, ctx, {
       channelSessionId: target.channelSessionId,
       conversationId: target.conversationId,
+      ...(input.abordagemInicialCentral ? { maxSendsPerTurn: 1, semAgendarFollowup: true } : {}),
       historicoDoFollowup: {
         jobId: job.id,
         async registrar(fase, candidata) {
@@ -1235,12 +1319,17 @@ async function runFlowDrivenTurn(
         },
       },
       buildOpening: ({ previous, leadState, context, notesIndexBlock, projeta }) => {
-        const temporalBlock = buildTemporalBlock({ now: clock(), lastInbound: lastInboundOf(context) });
+        const temporalBlock = buildTemporalBlock({
+          now: clock(),
+          contextSnapshot: input.contextSnapshot,
+          lastInbound: lastInboundOf(context),
+        });
         return buildFlowStepOpeningMessage(
           temporalBlock,
           ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
           negocioBlock,
           input.promptHint,
+          input.abordagemInicialCentral ?? false,
         );
       },
     });

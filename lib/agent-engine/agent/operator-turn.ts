@@ -73,6 +73,8 @@ export const operatorTurnPayloadSchema = z
     /** job do turno do Conversador que originou este — correlação no trace. */
     origin_job_id: z.string().uuid(),
     agent_id: z.string().uuid().nullable().default(null),
+    /** Turno de origem proibiu agendar retorno (abordagem inicial da central). */
+    sem_agendar_followup: z.boolean().optional(),
   })
   .passthrough();
 
@@ -497,7 +499,12 @@ export function createOperatorTurnHandler(deps: InboundTurnDeps) {
     // registra a promessa em aberto. Chamar o modelo para descobrir que ele não
     // tem mão nenhuma seria gastar a chave do self-hoster para nada.
     let mcp: Awaited<ReturnType<typeof buildMcpTurnTools>> = null;
-    const mao = maoDoOperador(agentConfig);
+    const maoBase = maoDoOperador(agentConfig);
+    // Sem agendar retorno: a ferramenta sai da mão do Operador neste job —
+    // ausência, não instrução (mesma régua do `send_message` que ele não tem).
+    const mao = payload.sem_agendar_followup
+      ? { ...maoBase, toolIds: maoBase.toolIds.filter((t) => t !== 'crm_schedule_followup') }
+      : maoBase;
     if (mao.toolIds.length > 0) {
       try {
         mcp = await buildMcpTurnTools(

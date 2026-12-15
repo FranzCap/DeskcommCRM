@@ -325,6 +325,7 @@ import { capabilitiesOf } from '@/lib/channels/capabilities';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { esperarComoHumano, manterDigitando } from './atraso-humano';
 import { instrucaoDeBolhas, OK_KINDS, sendInBubbles, splitForSend } from './split-message';
+import { tetoDeEnviosDoTurno } from './abordagem-inicial-central';
 import { semConteudoVisivel } from './conteudo-visivel';
 import { formatarParaWhatsApp } from './formato-whatsapp';
 import type { DisclosureMode } from '../guardrails/disclosure/template';
@@ -2255,6 +2256,19 @@ export interface AgentTurnInput {
   channelSessionId: string;
   /** conversa do CRM — destino do send_message. */
   conversationId: string;
+  /**
+   * Teto de mensagens FÍSICAS só DESTE turno (abordagem inicial da central: 1).
+   * Só aperta o knob da instalação, nunca afrouxa — ver `tetoDeEnviosDoTurno`.
+   * Ausente = o knob global, como sempre.
+   */
+  maxSendsPerTurn?: number;
+  /**
+   * Este turno NÃO agenda retorno: `schedule_followup` (nativa e
+   * `crm_schedule_followup` do catálogo) sai do toolset, e a trava atravessa
+   * para o Operador enfileirado ao fim do turno. É ausência de ferramenta, não
+   * instrução de prompt — o modelo não agenda o que não enxerga.
+   */
+  semAgendarFollowup?: boolean;
   /** Id da mensagem que criou o job inbound; não é usado por follow-ups. */
   inboundMessageId?: string;
   /**
@@ -4752,7 +4766,10 @@ async function executarTurnoDoAgente(
   // avança quando o envio de fato sai pro canal (send_message + send_template, bolhas
   // incluídas), nunca em veto de gate. Checar `seq` antes de tentar o próximo envio
   // barra o modelo sem gastar uma chamada de before-send à toa.
-  const maxSendsPerTurn = deps.knobs.maxSendsPerTurn ?? DEFAULT_MAX_SENDS_PER_TURN;
+  const maxSendsPerTurn = tetoDeEnviosDoTurno(
+    deps.knobs.maxSendsPerTurn ?? DEFAULT_MAX_SENDS_PER_TURN,
+    input.maxSendsPerTurn,
+  );
   // F3-11: estágio que o MODELO confirmou via update_lead_state neste turno (a máquina
   // F2-10 é a única porta). Comparado com a sugestão do classificador no fim → divergência.
   let confirmedStage: LeadStage | null = null;
@@ -6898,7 +6915,7 @@ async function executarTurnoDoAgente(
   // payload do modelo. É MUTANTE (cria cron_job), por isso fica fora de
   // READ_ONLY_TOOLS.
   const followupKnobs = deps.knobs.followup;
-  if (podeExporScheduleFollowup(agentConfig?.followup, followupKnobs)) {
+  if (!input.semAgendarFollowup && podeExporScheduleFollowup(agentConfig?.followup, followupKnobs)) {
     rawTools.schedule_followup = tool({
       // Com `crm_schedule_followup` ligada, a nativa leva o que só ela tinha (o
       // negócio e a frase de compromisso) — a do catálogo sai do turno. O
@@ -7412,6 +7429,12 @@ async function executarTurnoDoAgente(
     // A remoção é CONDICIONAL a o novo dono existir (ver entrega-de-capacidade):
     // tirar de um lado sem garantir o outro não separa papéis, perde capacidade.
     for (const nome of entregues) delete rawTools[nome];
+    // Sem agendar retorno neste turno: a do catálogo sai aqui, depois da ponte
+    // MCP que a montou — tirar só a nativa deixaria a porta dos fundos aberta.
+    if (input.semAgendarFollowup) {
+      delete rawTools.schedule_followup;
+      delete rawTools.crm_schedule_followup;
+    }
     if (entregues.length > 0) {
       runLog.info('capacidades entregues ao operador — fora do turno do conversador', {
         entregues,
@@ -8741,6 +8764,9 @@ async function executarTurnoDoAgente(
             conversation_id: input.conversationId,
             origin_job_id: liveJob().id,
             agent_id: agentConfig?.agentId ?? null,
+            // A trava de não agendar atravessa: o Operador roda depois e tem a
+            // mão que agenda — sem isto, o retorno em minutos nascia nele.
+            ...(input.semAgendarFollowup ? { sem_agendar_followup: true } : {}),
           },
         });
         runLog.info('turno do operador enfileirado', { deduped });
