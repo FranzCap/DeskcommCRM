@@ -46,6 +46,7 @@ import {
 } from "@/lib/agent-engine/edge/llm/run-model-call";
 import type { FinalidadeFilaB2B } from "./fila-b2b-regras";
 import {
+  aberturaSdr,
   blocoDoAngulo,
   dividirEmBolhas,
   fatosDoBrief,
@@ -389,6 +390,22 @@ export async function gerarAbordagemDaFila(
     return { ok: false, reason: "sem_nome_agente" };
   }
 
+  // ABERTURA DO ROTEIRO (dono 15/dez): uma bolha só, texto do código, sem
+  // modelo — "Olá, tudo bem? Falo com o responsável pela {empresa}?" (indicado
+  // cita quem indicou). Pitch/fato/link/preço só depois que o dono entrar.
+  if (ehSdr && input.finalidade !== "followup") {
+    const empresa = input.indicacao?.empresa ?? dados.nomeEmpresa;
+    return {
+      ok: true,
+      texto: aberturaSdr(empresa, input.indicacao?.indicado_por_nome),
+      anguloPatch: {
+        estado: 0,
+        abertura_em: new Date().toISOString(),
+        ...(input.indicacao ? { indicado_por: input.indicacao.indicado_por_nome } : {}),
+      },
+    };
+  }
+
   // O bloco "CONFIGURACAO DO TENANT" e o nome template já vêm aplicados pelo
   // `loadPublishedAgentConfigById` — aqui só entra quando o loader não os
   // trouxe, pela MESMA função; o marcador impede duplicar.
@@ -469,6 +486,8 @@ export async function gerarAbordagemDaFila(
     precoPedido: Boolean(estadoAtual?.preco_pedido_em),
     precoInsistido: Boolean(estadoAtual?.preco_insistido_em),
     recusou: Boolean(estadoAtual?.recusou_em),
+    aberturaFria: input.finalidade !== "followup",
+    valorCliente: estadoAtual?.valor_cliente ?? null,
     recadoRoboDeixado: Boolean(estadoAtual?.recado_robo_em),
   };
   const limpar = (t: string): string => {

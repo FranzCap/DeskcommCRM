@@ -224,20 +224,15 @@ describe("lerDadosDoLeadParaAbordagem", () => {
 });
 
 describe("gerarAbordagemDaFila", () => {
-  it("escreve com o system_prompt publicado e o brief do lead", async () => {
+  it("abertura do roteiro: uma bolha só, texto do código, sem modelo/link/pitch", async () => {
     const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
     expect(res.ok).toBe(true);
-    if (res.ok) expect(res.texto).toContain("Energia Solar");
-    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
-    expect(chamada.system).toContain("Você é o Gabriel.");
-    expect(chamada.system).toContain("Link só se o estado do brief liberar");
-    expect(chamada.model).toBe("auto/best-chat");
-    expect((chamada.llmOverride as Record<string, unknown>).provider).toBe("openrouter");
-    expect(chamada.maxOutputTokens).toBe(300);
-    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
-    expect(brief).toContain("Empresa: Energia Solar");
-    expect(brief).toContain("Campina Grande do Sul/PR");
-    expect(brief).toContain("Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM)");
+    if (res.ok) {
+      expect(res.texto).toBe("Olá, tudo bem? Falo com o responsável pela Energia Solar Ltda?");
+      expect(res.anguloPatch?.estado).toBe(0);
+      expect(res.anguloPatch?.abertura_em).toBeTruthy();
+    }
+    expect(vi.mocked(runModelCall)).not.toHaveBeenCalled();
   });
 
   it("follow-up: o brief traz a primeira mensagem para não repetir", async () => {
@@ -294,7 +289,7 @@ describe("gerarAbordagemDaFila", () => {
     expect(brief).not.toContain("Avaliação:");
   });
 
-  it("17. contato_indicado: o brief traz quem indicou, a empresa e o indicado; o link continua proibido", async () => {
+  it("contato_indicado: abertura cita quem indicou, sem link nem modelo", async () => {
     const res = await gerarAbordagemDaFila(fakePool() as never, {
       ...entradaBase,
       indicacao: {
@@ -304,24 +299,18 @@ describe("gerarAbordagemDaFila", () => {
       },
     });
     expect(res.ok).toBe(true);
-    const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
-    const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
-    expect(brief).toContain("Empresa: Cross Experience");
-    expect(brief).toContain(
-      "Origem: contato_indicado — Maria da Cross da Cross Experience passou o contato de João Cx e disse que é ele quem decide.",
-    );
-    expect(brief).toContain("Origem: site_gerado — o site desta empresa já está pronto e publicado.");
-    expect(brief).toContain("Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM)");
-    expect(brief).toContain("apresentando-se como quem foi indicado por essa pessoa");
-    // O texto gerado não contém o link do site (validarTextoDaAbordagem).
-    expect(validarTextoDaAbordagem(`Olá, João! Veja ${entradaBase.siteUrl} que ficou pronto`, entradaBase.siteUrl)).not.toContain(
-      "app.seunegociofralib.site",
-    );
+    if (res.ok) {
+      expect(res.texto).toContain("Maria da Cross me passou seu contato");
+      expect(res.texto).toContain("responsável pela Cross Experience?");
+      expect(res.texto).not.toContain("http");
+      expect(res.anguloPatch?.indicado_por).toBe("Maria da Cross");
+    }
+    expect(vi.mocked(runModelCall)).not.toHaveBeenCalled();
   });
 
   it("modelo fora do ar: sem texto, nunca fallback fixo", async () => {
     mocks.modelThrows = new Error("503 do provedor");
-    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
     expect(res).toEqual({ ok: false, reason: "modelo_indisponivel" });
   });
 
@@ -334,7 +323,7 @@ describe("gerarAbordagemDaFila", () => {
 
   it("modelo devolve só o link no Estado 0: reescreve uma vez e barra", async () => {
     mocks.modelText = "https://app.seunegociofralib.site/sites/2/demo/";
-    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.reason).toBe("validacao");
@@ -358,7 +347,7 @@ describe("gerarAbordagemDaFila", () => {
       tenantId: 89,
       agent: { agent_name: "Robb", base_mode: "custom", personality: "Direto, sem rodeio." },
     };
-    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
     expect(String(chamada.system)).toContain("Você é o Robb.");
@@ -371,7 +360,7 @@ describe("gerarAbordagemDaFila", () => {
   });
 
   it("bloco do tenant: sem cópia, o prompt segue como hoje", async () => {
-    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
     expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
@@ -384,7 +373,7 @@ describe("gerarAbordagemDaFila", () => {
       agent: { agent_name: "Robb", base_mode: "custom", personality: "Direto, sem rodeio." },
     };
     mocks.tenantAtivo = false;
-    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
     expect(String(chamada.system)).toContain("Você é o Franz.");
@@ -402,7 +391,7 @@ describe("gerarAbordagemDaFila", () => {
       tenantId: 89,
       agent: { agent_name: "Robb", base_mode: "custom" },
     };
-    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
+    const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
     expect(String(chamada.system).split("CONFIGURACAO DO TENANT")).toHaveLength(2);

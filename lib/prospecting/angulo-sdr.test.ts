@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  aberturaSdr,
   blocoDoAngulo,
   classificarInboundAngulo,
   dividirEmBolhas,
@@ -106,20 +107,16 @@ describe("validador por estado", () => {
     expect(topo.motivos.map((m) => m.codigo)).toContain("promessa_de_topo");
   });
 
-  it("híbrido seção 6: recado ao robô/atendente aceita 'criei um para ele ver sem custo' sem link, se o link existe no brief", () => {
-    const recado =
-      "Olá! Sou o Gabriel. Recado para o responsável, por favor:\n\nNota 4,8 com 132 avaliações no Google, mas não achei o site de vocês. Criei um para ele ver sem custo. É de propósito ficar sem site?";
-    // Com link no brief: passa sem link junto (o link vai só para o dono).
+  it("recado robô/atendente: só responsável/contato, sem pitch/link/preço", () => {
+    const recado = "Entendi, obrigado. Você consegue me passar o contato do responsável, ou deixar um recado para ele me chamar por aqui?";
     expect(validarMensagemAngulo(recado, ctx({ recadoParaResponsavel: true })).ok).toBe(true);
-    // Sem link daquele lead no brief: barra — não afirma o que não existe.
-    const semLink = validarMensagemAngulo(
-      recado,
-      ctx({ recadoParaResponsavel: true, fatos: { ...fatosDoBrief(custom81), siteUrl: null } }),
+    const comPitch = validarMensagemAngulo(
+      "Recado para o responsável: criei um site para ele ver sem custo.",
+      ctx({ recadoParaResponsavel: true }),
     );
-    expect(semLink.motivos.map((m) => m.codigo)).toContain("site_sem_link");
-    // Link junto no recado continua barrado: link só para o dono.
+    expect(comPitch.motivos.map((m) => m.codigo)).toContain("recado_com_pitch");
     const comLink = validarMensagemAngulo(`${recado} ${site}`, ctx({ recadoParaResponsavel: true }));
-    expect(comLink.motivos.map((m) => m.codigo)).toContain("link_fora_de_estado");
+    expect(comLink.ok).toBe(false);
   });
 
   it("preço: escala antes do link barra; insistiu passa; escada inteira barra", () => {
@@ -168,11 +165,9 @@ describe("validador por estado", () => {
     ).toContain("segundo_recado_robo");
   });
 
-  it("bolha longa e duas perguntas barram sem barrar conversa boa", () => {
-    const longa = validarMensagemAngulo("a".repeat(230), ctx({ estado: 1 }));
-    expect(longa.motivos.map((m) => m.codigo)).toContain("bolha_longa");
-    const duas = validarMensagemAngulo("Vocês têm site? E quem cuida disso?", ctx({ estado: 1 }));
-    expect(duas.motivos.map((m) => m.codigo)).toContain("duas_perguntas");
+  it("forma não mata: bolha longa/duas perguntas passam (quem divide é o código)", () => {
+    expect(validarMensagemAngulo("a".repeat(230), ctx({ estado: 1 })).ok).toBe(true);
+    expect(validarMensagemAngulo("Vocês têm site? E quem cuida disso?", ctx({ estado: 1 })).ok).toBe(true);
   });
 });
 
@@ -218,50 +213,127 @@ describe("divisor de bolhas (conserto 15/dez)", () => {
   });
 });
 
-describe("porta do Estado 2 (link zero em 14/15/dez)", () => {
+describe("roteiro do dono (15/dez)", () => {
   const agora = "2026-12-15T14:00:00.000Z";
-  it("classifica confirmação sem site e pedido para ver", () => {
-    expect(classificarInboundAngulo("Não tenho site mesmo")).toBe("confirmou_sem_site");
-    expect(classificarInboundAngulo("Pode mandar, quero ver")).toBe("quer_ver");
-    expect(classificarInboundAngulo("Sou eu mesmo, pode mandar")).toBe("dono_quer_ver");
-    expect(classificarInboundAngulo("Sou eu mesmo")).toBe("dono");
-    expect(classificarInboundAngulo("Já tenho site, obrigado")).toBe("ja_tem_site");
+  const fatos = fatosDoBrief(custom81);
+
+  it("abertura só pede o responsável pela empresa; indicado cita quem indicou", () => {
+    expect(aberturaSdr("Vidraçaria Exemplo")).toBe(
+      "Olá, tudo bem? Falo com o responsável pela Vidraçaria Exemplo?",
+    );
+    expect(aberturaSdr("Vidraçaria Exemplo", "Maria")).toContain("Maria me passou seu contato");
+    expect(aberturaSdr(null)).toBe("Olá, tudo bem? Falo com o responsável?");
+    expect(validarMensagemAngulo(aberturaSdr("Vidraçaria Exemplo"), ctx({ aberturaFria: true })).ok).toBe(true);
+    expect(validarMensagemAngulo(`Olha: ${site}`, ctx({ aberturaFria: true })).ok).toBe(false);
   });
 
-  it("dono dentro + confirmou/pediu = Estado 2; sem dono confirmado, link não libera", () => {
-    const donoDentro = { estado: 1 as const, dono_confirmado_em: agora };
-    expect(patchDoDesfecho("confirmou_sem_site", donoDentro, agora)?.estado).toBe(2);
-    expect(patchDoDesfecho("quer_ver", donoDentro, agora)?.estado).toBe(2);
-    expect(patchDoDesfecho("confirmou_sem_site", null, agora)?.estado).toBe(1);
-    expect(patchDoDesfecho("dono_quer_ver", null, agora)?.estado).toBe(2);
-    // Dor confirmada antes + dono agora = Estado 2 sem repetir pergunta.
-    expect(
-      patchDoDesfecho("dono", { estado: 1, dor_mostrada_em: agora }, agora)?.estado,
-    ).toBe(2);
+  it("sou eu -> pergunta o nome; nome -> pesquisa com fato real, sem link", () => {
+    const patch = patchDoDesfecho("dono", { estado: 0 }, agora);
+    expect(patch?.nome_perguntado_em).toBe(agora);
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 1, ...patch }, fatos });
+    expect(bloco).toContain("prazer, sou Gabriel");
+    expect(bloco).toContain("como é o nome dele");
+    const comNome = { estado: 1 as const, dono_confirmado_em: agora, nome_perguntado_em: agora };
+    expect(classificarInboundAngulo("Carlos", comNome)).toBe("nome_dono");
+    expect(classificarInboundAngulo("Meu nome é Carlos Silva", comNome)).toBe("nome_dono");
+    expect(classificarInboundAngulo("Pode falar", comNome)).not.toBe("nome_dono");
+    const patchNome = patchDoDesfecho("nome_dono", comNome, agora, "Carlos");
+    expect(patchNome?.dono_nome).toBe("Carlos");
+    const blocoPesquisa = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { ...comNome, ...patchNome }, fatos });
+    expect(blocoPesquisa).toContain("pesquisando vidraçaria em Curitiba");
+    expect(blocoPesquisa).toContain("nota 4,8");
+    expect(blocoPesquisa).toContain("não achei site");
   });
 
-  it("'criei site' sem link barra em qualquer estado, com a reescrita certa", () => {
-    const estado1 = validarMensagemAngulo("Criei um site para vocês verem sem custo.", ctx({ estado: 1 }));
-    expect(estado1.motivos.map((m) => m.codigo)).toContain("site_sem_link_junto");
-    const estado2 = validarMensagemAngulo("Criei um site para vocês verem sem custo.", ctx({ estado: 2 }));
-    expect(estado2.motivos[0]?.mensagem).toContain(site);
-    const abertura = validarMensagemAngulo("Criei um site para vocês.", ctx());
-    expect(abertura.motivos.map((m) => m.codigo)).toContain("site_na_abertura");
+  it("confirmou -> dor; reconheceu -> solução com balão sem garantia; pede ver -> link", () => {
+    const base = { estado: 1 as const, dono_confirmado_em: agora, dono_nome: "Carlos", pesquisa_mostrada_em: agora };
+    expect(classificarInboundAngulo("Não tenho site mesmo", base)).toBe("confirmou_sem_site");
+    expect(classificarInboundAngulo("Sim", base)).toBe("confirmou_sem_site");
+    const confirmou = { ...base, ...patchDoDesfecho("confirmou_sem_site", base, agora) };
+    const blocoDor = blocoDoAngulo({ nomeAgente: "Gabriel", estado: confirmou, fatos });
+    expect(blocoDor).toContain("dor antes da solução");
+    expect(blocoDor).toContain("concorrente");
+    const comDor = { ...confirmou, dor_mostrada_em: agora };
+    expect(classificarInboundAngulo("Faz sentido", comDor)).toBe("reconheceu_dor");
+    const reconheceu = { ...comDor, ...patchDoDesfecho("reconheceu_dor", comDor, agora) };
+    const blocoSolucao = blocoDoAngulo({ nomeAgente: "Gabriel", estado: reconheceu, fatos });
+    expect(blocoSolucao).toContain("já criou um site com os dados públicos");
+    expect(blocoSolucao).toContain("palavras-chave locais");
+    expect(blocoSolucao).toContain("NUNCA garanta posição, nota ou cliente");
+    // Anunciar a base sem link nesta etapa é o roteiro; garantia barra.
+    expect(validarMensagemAngulo("Já criei um site com os dados públicos de vocês, base sem custo para apresentar.", ctx({ estado: 1 })).ok).toBe(true);
+    expect(validarMensagemAngulo("Garanto mais clientes para você.", ctx({ estado: 1 })).ok).toBe(false);
+    expect(classificarInboundAngulo("Quero ver, pode mandar", reconheceu)).toBe("quer_ver");
+    const querVer = { ...reconheceu, ...patchDoDesfecho("quer_ver", reconheceu, agora) };
+    expect(querVer.estado).toBe(2);
+    const blocoLink = blocoDoAngulo({ nomeAgente: "Gabriel", estado: querVer, fatos });
+    expect(blocoLink).toContain(site);
+    expect(blocoLink).toContain("feedback sincero");
+    expect(blocoLink).toContain("Sem preço junto do link");
   });
 
-  it("bloco do Estado 1 manda fazer a dúvida, não pedir o responsável de novo", () => {
-    const bloco = blocoDoAngulo({
-      nomeAgente: "Gabriel",
-      estado: { estado: 1, dono_confirmado_em: agora },
-      fatos: fatosDoBrief(custom81),
-    });
-    expect(bloco).toContain("NÃO peça o responsável de novo");
-    const bloco2 = blocoDoAngulo({
-      nomeAgente: "Gabriel",
-      estado: { estado: 2, dono_confirmado_em: agora, dor_mostrada_em: agora },
-      fatos: fatosDoBrief(custom81),
-    });
-    expect(bloco2).toContain(site);
-    expect(bloco2).toContain("Sem preço junto do link");
+  it("gostou/preço depois do link: âncora, 1497 12x ou 5% Pix, só paga depois", () => {
+    const viu = { estado: 2 as const, link_enviado_em: agora };
+    expect(classificarInboundAngulo("Gostei, ficou bom", viu)).toBe("gostou");
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { ...viu, gostou_em: agora, estado: 3 }, fatos });
+    expect(bloco).toContain("R$ 2.000 a R$ 2.500");
+    expect(bloco).toContain("R$ 1.497 em até 12x sem juros ou 5% no Pix");
+    expect(bloco).toContain("domínio e hospedagem de 1 ano");
+    expect(validarMensagemAngulo("No Pix com 5% sai R$ 1.422,15.", ctx({ estado: 3, linkJaEnviado: true })).ok).toBe(true);
+  });
+
+  it("objeção: quanto justo; >=497 fecha na forma, <497 não fecha (piso)", () => {
+    const viu = { estado: 3 as const, link_enviado_em: agora, objecao_preco_em: agora };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: viu, fatos });
+    expect(bloco).toContain("quanto ele considera justo");
+    expect(classificarInboundAngulo("Consigo 800", viu)).toBe("valor_cliente");
+    const aceito = patchDoDesfecho("valor_cliente", viu, agora, "Consigo 800");
+    expect(aceito?.valor_cliente).toBe(800);
+    expect(validarMensagemAngulo("Fechamos em R$ 800. Parcelado ou à vista?", ctx({ estado: 3, linkJaEnviado: true, valorCliente: 800 })).ok).toBe(true);
+    const blocoFecha = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { ...viu, ...aceito }, fatos });
+    expect(blocoFecha).toContain("parcelado ou à vista");
+    const abaixo = patchDoDesfecho("valor_cliente", viu, agora, "Consigo 300");
+    expect(abaixo?.valor_abaixo_piso_em).toBe(agora);
+    expect(validarMensagemAngulo("Fechamos em R$ 300.", ctx({ estado: 3, linkJaEnviado: true, valorCliente: 300 })).motivos.map((m) => m.codigo)).toContain("preco_abaixo_piso");
+    const blocoPiso = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { ...viu, ...abaixo }, fatos });
+    expect(blocoPiso).toContain("NÃO feche abaixo do piso");
+  });
+
+  it("aceitou: coleta mudanças/dados, alterado aprovado, só aí pagamento", () => {
+    expect(classificarInboundAngulo("Fechado, pode fazer")).toBe("aceitou");
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 3, fechamento_em: agora }, fatos });
+    expect(bloco).toContain("logo, cores, fotos, seções, textos e telefone");
+    expect(bloco).toContain("dados para o contrato");
+    expect(bloco).toContain("SÓ depois de ele aprovar o alterado");
+    expect(classificarInboundAngulo("Quero mudar tudo, troca a cor e o logo")).toBe("quer_mudar");
+  });
+
+  it("preço antes de ver: dor/link antes; insistiu, link antes do preço", () => {
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 1, preco_pedido_em: agora }, fatos });
+    expect(bloco).toContain("dor antes do preço");
+    const insistiu = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 1, preco_pedido_em: agora, preco_insistido_em: agora }, fatos });
+    expect(insistiu).toContain("link ANTES do preço");
+    expect(insistiu).toContain(site);
+  });
+
+  it("recusa parada única, robô/atendente sem pitch, já tem site não discute", () => {
+    expect(classificarInboundAngulo("Não quero, para de mandar")).toBe("recusa");
+    expect(patchDoDesfecho("recusa", { estado: 1 }, agora)).toEqual({ estado: 4, recusou_em: agora });
+    expect(classificarInboundAngulo("Digite 1 para falar com atendente")).toBe("robo");
+    expect(classificarInboundAngulo("Não sou o responsável, sou a recepcionista")).toBe("atendente");
+    expect(classificarInboundAngulo("Fala com o Carlos, o número dele é 41 99999-0000")).toBe("indicado");
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 4, ja_tem_site_em: agora }, fatos });
+    expect(bloco).toContain("não discuta");
+  });
+
+  it("golpe prova sem adiantado; pensar fecha dia; humano genérico avança", () => {
+    expect(classificarInboundAngulo("Isso é golpe? É confiável?")).toBe("golpe");
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 2, golpe_suspeita_em: agora }, fatos });
+    expect(bloco).toContain("não paga nada adiantado");
+    expect(classificarInboundAngulo("Vou pensar e te falo")).toBe("quer_pensar");
+    const blocoPensar = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 2, quer_pensar_em: agora }, fatos });
+    expect(blocoPensar).toContain("próximo passo com dia certo");
+    expect(classificarInboundAngulo("Bom dia")).toBe("humano");
+    expect(classificarInboundAngulo("Pois não")).toBe("humano");
   });
 });

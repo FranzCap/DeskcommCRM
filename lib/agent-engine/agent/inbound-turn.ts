@@ -4634,9 +4634,10 @@ async function executarTurnoDoAgente(
               // sempre, logo abaixo do trilho.
               const patchPrevio = mensagemDoJob
                 ? patchDoDesfecho(
-                    classificarInboundAngulo(mensagemDoJob),
+                    classificarInboundAngulo(mensagemDoJob, contexto.estado),
                     contexto.estado,
                     new Date().toISOString(),
+                    mensagemDoJob,
                   )
                 : null;
               const bloco = blocoDoAngulo({
@@ -4694,8 +4695,8 @@ async function executarTurnoDoAgente(
   let desfechoAngulo: ReturnType<typeof classificarInboundAngulo> = null;
   let vetosAnguloNoTurno = 0;
   if (!preview && contextoAngulo && mensagemDoJob) {
-    desfechoAngulo = classificarInboundAngulo(mensagemDoJob);
-    const patch = patchDoDesfecho(desfechoAngulo, contextoAngulo.estado, new Date().toISOString());
+    desfechoAngulo = classificarInboundAngulo(mensagemDoJob, contextoAngulo.estado);
+    const patch = patchDoDesfecho(desfechoAngulo, contextoAngulo.estado, new Date().toISOString(), mensagemDoJob);
     if (patch) {
       await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, patch);
       contextoAngulo = {
@@ -5625,6 +5626,8 @@ async function executarTurnoDoAgente(
             recadoRoboDeixado: Boolean(estadoAng?.recado_robo_em) && inboundEhRobo,
             recadoParaResponsavel: inboundEhRobo || desfechoAngulo === 'atendente',
             humanoRespondeuDepoisDoRecado: !inboundEhRobo,
+            aberturaFria: false,
+            valorCliente: estadoAng?.valor_cliente ?? null,
           });
           if (!veredito.ok) {
             vetosAnguloNoTurno += 1;
@@ -6608,8 +6611,14 @@ async function executarTurnoDoAgente(
               ...(linkSaiu
                 ? { link_enviado_em: agoraIso, estado: Math.max(contextoAngulo.estado?.estado ?? 0, 2) as 0 | 1 | 2 | 3 | 4 }
                 : {}),
-              ...((contextoAngulo.estado?.estado ?? 0) === 1 && !contextoAngulo.estado?.dor_mostrada_em
+              ...(desfechoAngulo === 'nome_dono' && !contextoAngulo.estado?.pesquisa_mostrada_em
+                ? { pesquisa_mostrada_em: agoraIso }
+                : {}),
+              ...(desfechoAngulo === 'confirmou_sem_site' && !contextoAngulo.estado?.dor_mostrada_em
                 ? { dor_mostrada_em: agoraIso }
+                : {}),
+              ...(desfechoAngulo === 'reconheceu_dor' && !contextoAngulo.estado?.solucao_apresentada_em
+                ? { solucao_apresentada_em: agoraIso }
                 : {}),
               ...(inboundEhRobo && !contextoAngulo.estado?.recado_robo_em
                 ? { recado_robo_em: agoraIso }

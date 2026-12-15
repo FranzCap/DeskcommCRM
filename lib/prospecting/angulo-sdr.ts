@@ -1,10 +1,17 @@
 /**
- * ÂNGULO HÍBRIDO DO SDR (aprovado pelo dono em 14/dez/2026): abertura pedindo
- * o responsável com curiosidade, recado com fato para robô/atendente e
- * explicação completa só com o dono dentro. Este módulo é a parte de CÓDIGO
- * do pacote (peças 6, 7 e 8): brief de dados reais igual na abertura e no
- * turno de resposta, nome do agente do tenant, concorrente só conferido,
- * validador por estado com reescrita única e estado por desfecho por lead.
+ * ROTEIRO DO SDR (dono, 15/dez/2026): abertura só pedindo o responsável pela
+ * empresa; dono entra, agente se apresenta e pergunta o nome; pesquisa do
+ * nicho/cidade com fato real e "não achei site"; cliente confirma, dor do
+ * concorrente antes da solução; reconhece, solução instantânea (site já
+ * criado com dados públicos, base sem custo para apresentar); pede para ver,
+ * link real + feedback; gostou/preço, âncora e oficial; objeção, "quanto
+ * considera justo?" com piso de R$ 497; aceitou, coleta mudanças/dados e só
+ * depois do alterado aprovado vem pagamento. Estado é GUIA, não porta:
+ * qualquer humano que não recusa avança (quem pula etapa é atendido na etapa
+ * dele) e o validador só barra mentira provada (link de outro lead, fato
+ * fora do brief, preço fora da régua/piso, promessa garantida, nome errado,
+ * pitch/link para robô/atendente, mensagem após recusa). Link nunca na
+ * abertura fria nem para robô/atendente.
  *
  * Genérico para todos os tenants: nenhum tenant (nem o 2) tem ajuste manual
  * aqui — o nome certo é o configurado pelo tenant e "Franz" só passa quando
@@ -37,6 +44,23 @@ export interface EstadoDesfechoAngulo {
   despedida_enviada_em?: string;
   dor_mostrada_em?: string;
   link_enviado_em?: string;
+  abertura_em?: string;
+  indicado_por?: string;
+  nome_perguntado_em?: string;
+  pesquisa_mostrada_em?: string;
+  confirmou_sem_site_em?: string;
+  dor_confirmada_em?: string;
+  solucao_apresentada_em?: string;
+  quer_ver_em?: string;
+  gostou_em?: string;
+  objecao_preco_em?: string;
+  /** Valor que o cliente disse considerar justo (fecha só se >= 497). */
+  valor_cliente?: number;
+  valor_abaixo_piso_em?: string;
+  fechamento_em?: string;
+  mudancas_pedidas_em?: string;
+  quer_pensar_em?: string;
+  golpe_suspeita_em?: string;
   followups?: string[];
   fato_usado?: string;
   /** Motivos do validador já registrados (medição, nunca texto do lead). */
@@ -52,6 +76,8 @@ export interface FatosDoBrief {
   concorrenteNaoConferido: string | null;
   siteUrl: string | null;
   temSite: boolean | null;
+  segmento: string | null;
+  cidade: string | null;
 }
 
 function texto(v: unknown): string | null {
@@ -80,6 +106,8 @@ export function fatosDoBrief(
     concorrenteConferido: conferido,
     concorrenteNaoConferido: conferido ? null : texto(c.concorrente),
     siteUrl: texto(c.site_url) ?? siteUrlFallback ?? null,
+    segmento: texto(c.segmento),
+    cidade: texto(c.cidade),
     // `tem_site` chutado (texto livre) não é fato: só booleano ou sim/não exato.
     temSite:
       typeof temSiteBruto === "boolean"
@@ -144,64 +172,116 @@ export function ehContextoSdr(custom: Record<string, unknown> | null | undefined
   return texto(c.site_url) !== null || lerEstadoAngulo(c) !== null;
 }
 
+/** Abertura fria do roteiro: SÓ isto, uma bolha, sem pitch/link/preço/nome. */
+export function aberturaSdr(empresa: string | null, indicadoPor?: string | null): string {
+  const alvo = empresa?.trim() ? `o responsável pela ${empresa.trim()}` : "o responsável";
+  const origem = indicadoPor?.trim()
+    ? `${indicadoPor.trim()} me passou seu contato e disse que é você quem decide. `
+    : "";
+  return `Olá, tudo bem? ${origem}Falo com ${alvo}?`;
+}
+
 /** Bloco do ângulo para o brief (abertura e turno): nome, estado e a regra do link. */
 export function blocoDoAngulo(input: {
   nomeAgente: string | null;
   estado: EstadoDesfechoAngulo | null;
   fatos: FatosDoBrief;
 }): string {
-  const linhas = ["[ÂNGULO DO DONO — ESTADO DA CONVERSA]"];
+  const e = input.estado;
+  const link = input.fatos.siteUrl;
+  const linhas = ["[ROTEIRO DO DONO — ETAPA DA CONVERSA (guia, não porta)]"];
   if (input.nomeAgente)
     linhas.push(
       `Nome do agente (configurado pelo tenant): ${input.nomeAgente}. Apresente-se só com esse nome, sem "da FraLib" depois, nunca outro nome.`,
     );
-  const e = input.estado;
-  linhas.push(`Estado atual: ${e?.estado ?? 0} (0 pedir o responsável · 1 dono entrou/dor · 2 site+link · 3 venda · 4 encerramento). Não pule estado.`);
-  if (e?.dono_nome) linhas.push(`Responsável: ${e.dono_nome} (nome que ele/atendente disse).`);
-  if (e?.recado_robo_em) linhas.push("Recado ao robô/menu já deixado: silêncio até um humano responder.");
-  if (e?.recusou_em) linhas.push("O lead RECUSOU: parada única, nenhuma mensagem nova nesta abordagem.");
-  if (e?.ja_tem_site_em) linhas.push("Já confirmou que tem site: encerrado com respeito, fora do follow-up.");
-  if (e?.preco_insistido_em) linhas.push("Ele insistiu no preço: responda o valor direto, sem enrolar.");
-  else if (e?.preco_pedido_em) linhas.push("Ele pediu preço uma vez: âncora + link; se insistir, preço direto.");
-  if (e?.followups?.length) linhas.push(`Follow-ups já enviados: ${e.followups.join(", ")}. Fato já usado não repete.`);
-  if (!input.fatos.concorrenteConferido)
-    linhas.push("Sem concorrente conferido no brief: nunca cite nome de concorrente; diga só \"concorrente aqui da região\".");
-  // Diretiva do estado JÁ atualizado com a resposta atual do lead (quem monta
-  // o bloco classifica o inbound antes): sem isto o modelo lia "Estado 0"
-  // no turno em que o dono disse "sou eu mesmo" e repetia o pedido do
-  // responsável em vez de fazer a dúvida do Estado 1.
-  const estado = e?.estado ?? 0;
-  const link = input.fatos.siteUrl;
-  if (e?.preco_insistido_em && link && !e?.link_enviado_em)
-    linhas.push(
-      `Ele insistiu no preço: responda direto, link ANTES do preço, em bolhas separadas — primeiro "criei um site para vocês verem sem custo, já no ar: ${link}", depois o oficial R$ 1.497 em até 12x sem juros, sem entrada. Sem âncora.`,
-    );
-  else if (e?.preco_pedido_em && !e?.link_enviado_em && link)
-    linhas.push(
-      `Ele pediu preço: âncora curta (mercado R$ 2.000 a R$ 2.500) e o link na bolha seguinte — "olha o que eu já criei para vocês, sem custo para ver: ${link}" — e pergunte o que achou. Preço da escala só se ele insistir.`,
-    );
-  else if (estado === 1 && !e?.dor_mostrada_em)
-    linhas.push(
-      "O responsável JÁ entrou nesta conversa: NÃO peça o responsável de novo. Faça a dúvida do Estado 1 em 3 bolhas curtas (prazer + seu nome; perfil forte com o fato real, mas não achei o site; \"vocês não têm site mesmo, ou eu que não achei?\") e ESPERE. Sem link e sem preço neste turno, e não diga que criou site ainda.",
-    );
-  else if (estado === 1 && e?.dor_mostrada_em && !e?.dono_confirmado_em)
-    linhas.push(
-      "Ele já confirmou que não tem site (ou pediu para ver), mas ainda não confirmou ser o responsável: confirme isso numa bolha curta. Confirmando, o próximo passo é o link — nunca repita a pergunta já respondida.",
-    );
-  else if (estado === 1 && e?.dor_mostrada_em && e?.dono_confirmado_em)
-    linhas.push(
-      "A dúvida do Estado 1 já foi feita ao dono: não repita a dúvida nem peça o responsável. Responda ao que ele disse; confirmando que não tem site ou pedindo para ver, o link sai na resposta seguinte do Estado 2.",
-    );
-  else if (estado >= 2 && link && !e?.link_enviado_em)
-    linhas.push(
-      `O dono confirmou que não tem site ou pediu para ver: mande o link NESTA resposta, em bolha própria — potencial, concorrente só se conferido, "criei um site para vocês verem sem custo, já no ar: ${link}", risco zero (só paga depois de aprovado, domínio próprio e hospedagem de 1 ano) e pergunte o que achou. Sem preço junto do link.`,
-    );
-  else if (e?.link_enviado_em)
-    linhas.push(
-      "O link já foi enviado: não repita o link. Preço só depois que ele olhar ou pedir, um degrau por vez, começando pelo oficial R$ 1.497 em até 12x sem juros, sem entrada, primeira parcela só depois de aprovado com domínio próprio e hospedagem de 1 ano.",
-    );
   linhas.push(
-    "Link do site só depois da dor (Estado 2), no preço pedido/insistido ou no follow-up de quem já viu a dor/D+7 — e só o link deste lead. Bolha curta separada por linha em branco, uma pergunta por vez, sem promessa de topo do Google.",
+    "Estado é guia: qualquer humano que não recusa avança. Se ele pular etapa (pedir para ver, preço, dizer que gostou), atenda na etapa dele sem voltar atrás nem repetir pergunta já respondida. Bolha curta separada por linha em branco, uma pergunta por vez.",
+  );
+  if (e?.dono_nome) linhas.push(`Responsável: ${e.dono_nome} (nome que ele disse). Use o nome dele.`);
+  if (e?.indicado_por) linhas.push(`Contato indicado por ${e.indicado_por}: cite quem indicou, nunca peça de novo o que já foi dado.`);
+  if (e?.followups?.length) linhas.push(`Follow-ups já enviados: ${e.followups.join(", ")}. Fato já usado não repete; follow-up traz fato novo, sem repetir a abertura.`);
+  if (!input.fatos.concorrenteConferido)
+    linhas.push("Sem concorrente conferido no brief: nunca cite nome de concorrente; diga só \"concorrente aqui de perto\" e só afirme que ele tem site se isso estiver no brief.");
+
+  const fatoReal = [
+    input.fatos.nota ? `nota ${input.fatos.nota}` : null,
+    input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
+  ].filter(Boolean).join(", ");
+  const pesquisa = `pesquisando ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, o perfil dele está bem avaliado${fatoReal ? ` (${fatoReal} — fato real do card, cite só o que está aqui)` : " (sem número conferido: não invente nota nem avaliação)"}, mas não achei site`;
+
+  if (e?.recusou_em) {
+    linhas.push("Ele RECUSOU: parada única. Uma despedida curta e respeitosa, sem pitch, sem link, sem preço — e nenhuma mensagem nova depois. Fora do follow-up.");
+  } else if (e?.ja_tem_site_em) {
+    linhas.push("Ele já tem site: não discuta nem repita que não achou. Agradeça, reconheça e encerre com respeito, fora do follow-up. Só mostre algo se ele pedir.");
+  } else if (e?.recado_robo_em && !e?.dono_confirmado_em) {
+    linhas.push("Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu.");
+  } else if (e?.fechamento_em) {
+    linhas.push(
+      "FECHOU (valor aceito): peça as observações para deixar do jeito dele — mudanças, logo, cores, fotos, seções, textos e telefone (pode mandar em áudio e anexos) — e os dados para o contrato. Apresente o site alterado e SÓ depois de ele aprovar o alterado é que vem o pagamento. Nunca peça pagamento antes disso.",
+    );
+  } else if (e?.mudancas_pedidas_em && !e?.fechamento_em) {
+    linhas.push("Ele quer mudar (até tudo): colete as mudanças uma a uma (logo, cores, fotos, seções, textos, telefone; áudio e anexos valem), confirme o que entendeu e diga o próximo passo com dia. Sem discutir gosto, sem preço novo.");
+  } else if (e?.valor_cliente !== undefined && e.valor_cliente >= 497) {
+    linhas.push(
+      `Ele disse R$ ${e.valor_cliente} como justo (acima do piso): aceite esse valor sem voltar para a tabela e pergunte a forma: parcelado ou à vista? Escolhendo, feche pedindo observações/dados do contrato/mudanças/logo/seções/textos/telefone (áudio e anexos valem), apresente o alterado e só aí pagamento.`,
+    );
+  } else if (e?.valor_abaixo_piso_em) {
+    linhas.push(
+      "O valor que ele disse ficou abaixo do piso de R$ 497: NÃO feche abaixo do piso e não invente desconto. Reforce o ganho (autoridade, cliente que busca e cai no concorrente) e o risco zero (só paga depois de aprovado, no ar, domínio e hospedagem de 1 ano). Se não chegar ao piso, próximo passo com dia e encerre com respeito.",
+    );
+  } else if (e?.golpe_suspeita_em) {
+    linhas.push(
+      `Ele suspeitou de golpe: responda com prova, sem discutir — o site já está no ar para ele ver${link ? ` (${link})` : ""}, ele não paga nada adiantado e só paga depois de aprovar, do jeito dele, com domínio e hospedagem de 1 ano. Pergunte o que achou do site.`,
+    );
+  } else if (e?.quer_pensar_em) {
+    linhas.push("Ele quer pensar: não pressione. Feche um próximo passo com dia certo (ex.: \"posso te chamar quinta para saber o que achou?\") e confirme o dia. Sem desconto para destravar.");
+  } else if (e?.objecao_preco_em && e?.link_enviado_em) {
+    linhas.push(
+      "Objeção de preço depois de ver: pergunte quanto ele considera justo, ligando ao ganho e ao momento (época em que cliente procura e cai em quem aparece). Não baixe sozinho nem ofereça a escada. Valor dele a partir de R$ 497 fecha; abaixo disso é o piso. Sem cartão: Pix recorrente. Entrada + mensalidade só como última cartada no follow-up, com objeção de preço e falta de cartão/dinheiro.",
+    );
+  } else if (e?.preco_insistido_em && link && !e?.link_enviado_em) {
+    linhas.push(
+      `Ele insistiu no preço antes de ver: responda direto, link ANTES do preço, em bolhas separadas — primeiro o link real ${link} para ele ver sem custo, depois âncora curta (mercado R$ 2.000 a R$ 2.500) e o oficial R$ 1.497 em até 12x sem juros ou 5% no Pix, só paga depois de aprovado do jeito dele, com domínio e hospedagem de 1 ano.`,
+    );
+  } else if (e?.preco_pedido_em && !e?.link_enviado_em) {
+    linhas.push(
+      "Ele pediu preço antes de ver: dor antes do preço, em bolhas curtas — concorrente próximo tem site e quem busca pode cair nele; você já resolveu isso e criou o site com dados públicos, base sem custo para apresentar. Pergunte se quer ver. Se ele insistir no preço, aí sim link real antes do preço, na mesma resposta.",
+    );
+  } else if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em) {
+    linhas.push(
+      "Ele viu e gostou ou pediu preço: âncora curta (mercado R$ 2.000 a R$ 2.500) e o oficial R$ 1.497 em até 12x sem juros ou 5% no Pix. Só paga depois de deixar do jeito dele e aprovar, com domínio e hospedagem de 1 ano e o site no ar. Sem cartão: Pix recorrente. Pergunte a forma que prefere.",
+    );
+  } else if (e?.quer_ver_em && link && !e?.link_enviado_em) {
+    linhas.push(
+      `Ele pediu para ver: mande o link real NESTA resposta, em bolha própria — ${link} — e peça feedback sincero (o que achou, o que mudaria). Sem preço junto do link.`,
+    );
+  } else if (e?.solucao_apresentada_em && !e?.link_enviado_em) {
+    linhas.push("A solução já foi apresentada: responda ao que ele disse e convide para ver o site (\"quer que eu te mande para você ver?\"). Pedindo para ver, o link real sai na mesma resposta. Sem preço antes de ele ver.");
+  } else if (e?.dor_confirmada_em && !e?.solucao_apresentada_em) {
+    linhas.push(
+      "Ele reconheceu a dor: resolva na hora, em bolhas curtas — você já criou um site com os dados públicos e serviços dele, dá para melhorar logo, cores e fotos, e a base é sem custo para apresentar. Balão do ganho: palavras-chave locais e intenção de busca, perfil e autoridade, tráfego que hoje pode ir para o concorrente, mais clientes, ajustes do jeito dele e domínio + hospedagem hoje. NUNCA garanta posição, nota ou cliente. Termine perguntando se quer ver.",
+    );
+  } else if (e?.confirmou_sem_site_em && !e?.dor_confirmada_em) {
+    linhas.push(
+      "Ele confirmou que não tem site (ou respondeu à pesquisa): dor antes da solução, em bolhas curtas — concorrente próximo/conferido tem site, sem site ele pode ficar atrás em autoridade e o aluno/cliente que busca pode cair no concorrente. Pergunte se faz sentido. Sem link e sem preço ainda; quem pula e pede para ver/preço é atendido na hora.",
+    );
+  } else if (e?.pesquisa_mostrada_em && !e?.confirmou_sem_site_em) {
+    linhas.push("A pesquisa já foi contada: responda ao que ele disse sem repetir. Confirmando que não tem site, a próxima etapa é a dor do concorrente. Quem pede para ver ou preço é atendido na hora.");
+  } else if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
+    linhas.push(
+      `Ele disse o nome: responda usando o nome dele e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link, sem preço e sem dizer que criou site ainda.`,
+    );
+  } else if (e?.dono_confirmado_em && !e?.dono_nome) {
+    linhas.push(
+      `O responsável JÁ entrou ("sou eu"): NÃO peça o responsável de novo. Responda só: prazer, sou ${input.nomeAgente ?? "o agente configurado"}, e pergunte como é o nome dele. Uma bolha curta, sem pitch, sem link, sem preço.`,
+    );
+  } else {
+    linhas.push(
+      "Abertura já enviada pedindo o responsável. Se um humano responder sem se confirmar dono, responda curto e confirme se fala com o responsável, sem pitch e sem link. Robô/menu: um recado curto pedindo o responsável ou o contato dele, sem pitch e sem link, e silêncio depois. Atendente que não é o responsável: peça o responsável ou o contato dele, sem pitch e sem link; se passar contato de quem decide, registre e aborde citando quem indicou.",
+    );
+  }
+  linhas.push(
+    "Nunca garanta posição no Google, nota ou cliente. Link só o real deste lead, nunca na abertura fria nem para robô/atendente. Preço só depois de ver (ou insistência, com link antes).",
   );
   return linhas.join("\n");
 }
@@ -234,6 +314,10 @@ export interface ContextoValidacao {
   humanoRespondeuDepoisDoRecado?: boolean;
   /** O link deste lead já saiu em mensagem anterior (preço pode vir sem link junto). */
   linkJaEnviado?: boolean;
+  /** Abertura fria (fila, sem resposta humana): link/preço/pitch barrados. */
+  aberturaFria?: boolean;
+  /** Valor que o cliente considerou justo: fecha só se >= 497 (piso). */
+  valorCliente?: number | null;
 }
 
 export interface MotivoValidacao {
@@ -243,7 +327,7 @@ export interface MotivoValidacao {
 
 const ESCALA_SITE = [1497, 1197, 997, 497];
 const VALORES_PERMITIDOS = new Set([
-  ...ESCALA_SITE, 2000, 2500, 99.75, 83.08, 41.41, 250, 49.9,
+  ...ESCALA_SITE, 2000, 2500, 1422.15, 124.75, 99.75, 83.08, 41.41, 250, 49.9,
 ]);
 
 function normalizarNumero(s: string): number {
@@ -342,19 +426,8 @@ export function validarMensagemAngulo(
   if (t === "") return { ok: false, motivos: [{ codigo: "vazio", mensagem: "Mensagem vazia." }] };
   const bs = bolhas(t);
 
-  // 1. Bolha curta: ~220 caracteres, máx. 2 frases, máx. 1 pergunta por bolha.
-  for (const b of bs) {
-    if (b.length > 220) add("bolha_longa", `Bolha com ${b.length} caracteres (máx. ~220): encurte, uma ideia por bolha.`);
-    // Ponto entre dígitos é milhar (R$ 2.000), não fim de frase.
-    const semUrl = b.replace(/https?:\/\/\S+/gi, "").replace(/(\d)\.(\d)/g, "$1$2");
-    const frases = semUrl.split(/[.!?]+/).filter((f) => f.trim() !== "").length;
-    // Despedida, recado e a bolha de saudação do híbrido ("Boa tarde, tudo
-    // bem? Sou o X. Gostaria de falar com o responsável.") têm 3 frases
-    // curtas numa bolha por desenho aprovado.
-    if (frases > 2 && !ctx.despedida && !ctx.recadoParaResponsavel && !SAUDACAO.test(b))
-      add("bolha_muitas_frases", "Bolha com mais de 2 frases: separe em bolhas curtas.");
-    if ((b.match(/\?/g) ?? []).length > 1) add("duas_perguntas", "Mais de uma pergunta na mesma bolha: uma pergunta por vez.");
-  }
+  // Forma não mata (diagnóstico 15/dez): quem divide em bolhas curtas é o
+  // código (`dividirEmBolhas`); o validador só barra mentira provada/dano.
   if (ctx.despedida && bs.length > 1)
     add("despedida_longa", "Despedida pós-recusa é uma bolha só.");
 
@@ -366,13 +439,18 @@ export function validarMensagemAngulo(
 
   // 2. Link só após a dor / preço insistido / follow-up certo, e só o do lead.
   const urls = t.match(/https?:\/\/\S+/gi) ?? [];
+  const aberturaFria =
+    ctx.aberturaFria ??
+    (ctx.estado === 0 && ctx.followup == null && !ctx.precoPedido && !ctx.precoInsistido);
   const linkLiberado =
-    ctx.permiteLink === true ||
-    ctx.estado >= 2 ||
-    ctx.precoPedido === true ||
-    ctx.precoInsistido === true ||
-    (ctx.followup === "d7") ||
-    (ctx.followup != null && ctx.dorJaMostrada === true);
+    !ctx.recadoParaResponsavel &&
+    !aberturaFria &&
+    (ctx.permiteLink === true ||
+      ctx.estado >= 1 ||
+      ctx.precoPedido === true ||
+      ctx.precoInsistido === true ||
+      ctx.followup === "d7" ||
+      (ctx.followup != null && (ctx.dorJaMostrada === true || ctx.linkJaEnviado === true)));
   for (const url of urls) {
     const limpa = url.replace(/[).,;]+$/, "");
     if (!linkLiberado)
@@ -381,38 +459,29 @@ export function validarMensagemAngulo(
       add("link_de_outro_lead", "Só o link do site deste lead pode sair; qualquer outra URL é proibida.");
   }
 
-  // 3. Site criado só com link daquele lead (junto quando já é Estado 2+).
+  // 3. Site criado: mentira é afirmar sem site deste lead no brief, citar na
+  // abertura fria/recado, ou anunciar no Estado 2+ sem o link junto. Na etapa
+  // da solução (dono dentro, dor reconhecida) anunciar a base sem custo ANTES
+  // do link é o roteiro: o link sai quando ele pede para ver.
   const afirmaSite =
     /\b(criei|montei|preparei|fiz)\b[^.!?\n]{0,40}\b(site|pr[ée]via)\b/i.test(t) ||
-    (ctx.recadoParaResponsavel === true &&
-      /\b(criei|montei|preparei)\s+um\b[^.!?\n]{0,40}\bpara ele ver\b/i.test(t));
+    /\b(criei|montei|preparei)\s+um\b[^.!?\n]{0,40}\bpara ele ver\b/i.test(t);
   if (afirmaSite && !ctx.fatos.siteUrl)
     add("site_sem_link", "Não afirme que criou site: não há link deste lead no brief.");
-  else if (afirmaSite && !ctx.recadoParaResponsavel && urls.length === 0 && !ctx.linkJaEnviado) {
-    // Era o defeito de 14/15/dez: "criei o site" saía sem link porque a
-    // regra só valia no Estado 2 — estado que nenhum desfecho alcançava.
-    // Agora vale sempre, e o motivo ensina a reescrita certa por estado.
-    const perguntaDeFollowup = ctx.followup != null && /\?\s*$/.test(t);
-    if (linkLiberado && ctx.fatos.siteUrl)
-      add(
-        "site_sem_link_junto",
-        `Ao dizer que criou o site, mande o link junto, em bolha própria: ${ctx.fatos.siteUrl}`,
-      );
-    else if (!perguntaDeFollowup && ctx.estado === 0 && ctx.followup == null)
-      add(
-        "site_na_abertura",
-        "Na abertura não cite site criado: peça o responsável com o fato real e a dúvida. O site e o link vão só para o dono.",
-      );
-    else if (!perguntaDeFollowup && ctx.estado === 1)
-      add(
-        "site_sem_link_junto",
-        "Não diga que criou o site sem mandar o link: neste estado faça a dúvida (perfil forte, não achei o site, é de propósito?) e espere ele confirmar que não tem site ou pedir para ver.",
-      );
-  }
+  else if (afirmaSite && ctx.recadoParaResponsavel)
+    add("recado_com_pitch", "Recado para robô/atendente é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço.");
+  else if (afirmaSite && aberturaFria)
+    add("site_na_abertura", "Na abertura só peça o responsável pela empresa: sem pitch, sem site, sem link, sem preço.");
+  else if (afirmaSite && urls.length === 0 && !ctx.linkJaEnviado && ctx.estado >= 2 && ctx.fatos.siteUrl)
+    add("site_sem_link_junto", `Ele já pediu para ver: mande o link real junto, em bolha própria: ${ctx.fatos.siteUrl} — e peça feedback sincero.`);
+
+  // Recado sem pitch também sem afirmar site: link/preço/palavra "site" vazam pitch.
+  if (ctx.recadoParaResponsavel && !afirmaSite && (urls.length > 0 || /\bsite\b|R\$/i.test(t)))
+    add("recado_com_pitch", "Recado para robô/atendente é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço.");
 
   // 4. Sem promessa de topo.
-  if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,30}(google|topo|primeiro|ranking)|ranking[^.!?\n]{0,20}garant/i.test(t))
-    add("promessa_de_topo", "Nunca prometa topo/primeiro lugar no Google; fale em ganhar autoridade com o tempo.");
+  if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,40}(google|topo|primeiro|ranking|posi[çc][ãa]o|nota|cliente|venda|resultado|aluno)|ranking[^.!?\n]{0,20}garant/i.test(t))
+    add("promessa_de_topo", "Nunca garanta posição, nota, cliente ou resultado; fale em autoridade e chance com o tempo.");
 
   // 5. Fato bate com o brief: nota, avaliações, posição, concorrente.
   const notaCitada = t.match(/nota\s*(\d+[.,]\d)|\b(\d+[.,]\d)\s*(?:no google|de nota|★|\*)/i);
@@ -456,8 +525,10 @@ export function validarMensagemAngulo(
   if (new Set(daEscala).size >= 3)
     add("escada_inteira", "Nunca ofereça a escada de preços inteira: um degrau por vez.");
   for (const v of valores) {
-    if (!VALORES_PERMITIDOS.has(v))
-      add("preco_fora_da_escala", `Valor R$ ${v} fora da escala do site (1.497/1.197/997/497): corrija.`);
+    if (v > 0 && v < 497 && v !== 250 && v !== 49.9)
+      add("preco_abaixo_piso", `R$ ${v} está abaixo do piso de R$ 497: não feche abaixo do piso.`);
+    else if (!VALORES_PERMITIDOS.has(v) && !(ctx.valorCliente != null && ctx.valorCliente >= 497 && v === ctx.valorCliente))
+      add("preco_fora_da_escala", `Valor R$ ${v} fora da régua do site (âncora 2.000–2.500; oficial 1.497, degraus 1.197/997, piso 497; ou o valor justo que ele disse, se >= 497): corrija.`);
   }
   if (/\b(97|197)\b[^.!?\n]{0,30}(12x|parcel)/i.test(t) || /12x[^.!?\n]{0,30}\b(97|197)\b/i.test(t))
     add("plano_parcelado", "Preço de plano é por mês, nunca parcelado; parcelamento é só do site.");
@@ -497,10 +568,6 @@ export function validarMensagemAngulo(
       "preco_antes_do_link",
       `Depois da âncora vai o link, em bolha própria: ${ctx.fatos.siteUrl} — e pergunte o que achou.`,
     );
-
-  // 10. Estado 0 sem pergunta de qualificação.
-  if (ctx.estado === 0 && /de onde (?:v[êe]m|vem) (?:os )?clientes|como (?:voc[êe]s )?captam|quem cuida (?:disso|dessa parte)/i.test(t))
-    add("qualificacao_estado0", "Na abertura não faça pergunta de qualificação: peça o responsável com curiosidade.");
 
   return { ok: motivos.length === 0, motivos };
 }
@@ -567,84 +634,164 @@ export async function gravarEstadoAngulo(
 
 export type DesfechoInbound =
   | "recusa" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
-  | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco" | null;
+  | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco"
+  | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
+  | "aceitou" | "quer_pensar" | "golpe" | "quer_mudar" | "indicado" | "humano"
+  | null;
+
+const NAO_E_NOME = new Set([
+  "sim", "não", "nao", "oi", "olá", "ola", "bom", "dia", "tarde", "noite",
+  "pode", "falar", "fala", "comigo", "sou", "eu", "mesmo", "pois", "obrigado",
+  "obrigada", "ok", "certo", "entendi", "manda", "quero", "ver", "preço", "preco",
+]);
+
+/** Nome que o dono disse ("meu nome é X", "sou o X", ou só "X" após a pergunta). */
+export function extrairNomeDono(textoInbound: string): string | null {
+  const t = textoInbound.trim().replace(/[.!]+$/, "");
+  const declarado = t.match(/(?:meu nome [ée]|me chamo|sou o|sou a|aqui [ée] o|aqui [ée] a)\s+([A-ZÀ-Þ][\wÀ-ÿ]+(?:\s+[A-ZÀ-Þ][\wÀ-ÿ]+)?)/i);
+  if (declarado?.[1] && !NAO_E_NOME.has(declarado[1].toLowerCase())) return declarado[1];
+  if (/^[A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2}$/.test(t)) {
+    const palavras = t.split(/\s+/);
+    if (palavras.every((w) => !NAO_E_NOME.has(w.toLowerCase())))
+      return palavras.map((w) => w[0]?.toUpperCase() + w.slice(1)).join(" ");
+  }
+  return null;
+}
+
+/** Valor que o cliente disse considerar justo ("consigo 800", "R$ 1.000"). */
+export function extrairValorCliente(textoInbound: string): number | null {
+  const comMoeda = textoInbound.match(/R\$\s*([\d.]+(?:,\d{2})?)/i);
+  if (comMoeda?.[1]) return normalizarNumero(comMoeda[1]);
+  const solto = textoInbound.match(/\b(?:consigo|pago|posso|justo|vale|por|até|ate)\s+(?:uns?\s+)?(\d[\d.]{2,})\b/i);
+  if (solto?.[1]) return normalizarNumero(solto[1]);
+  const soNumero = textoInbound.trim().match(/^(\d[\d.]{2,})$/);
+  if (soNumero?.[1]) return normalizarNumero(soNumero[1]);
+  return null;
+}
 
 /**
- * Classificação conservadora do inbound para gravar o estado (nunca adivinha
- * venda). Os desfechos `confirmou_sem_site`/`quer_ver` são a porta do
- * Estado 2: sem eles nenhum caminho chegava ao link (link pela IA = 0 em
- * 14 e 15/dez) — "não tenho site" e "pode mandar" caíam em `null` e a
- * conversa parava na dúvida.
+ * Classificação do inbound para gravar a etapa (guia, não porta). Conservadora
+ * nas paradas (recusa/robô/já tem site) e aberta no avanço: qualquer humano
+ * que não recusa avança — quem pula etapa (quer ver, preço, gostou, valor) é
+ * classificado na etapa dele, sem precisar passar pelas anteriores.
  */
-export function classificarInboundAngulo(textoInbound: string): DesfechoInbound {
+export function classificarInboundAngulo(
+  textoInbound: string,
+  atual?: EstadoDesfechoAngulo | null,
+): DesfechoInbound {
   const t = textoInbound.toLowerCase();
-  if (/n[ãa]o tenho interesse|n[ãa]o quero|para de (?:mandar|enviar)|n[ãa]o me (?:mande|chame)|remova meu|descadastr/.test(t)) return "recusa";
+  if (/n[ãa]o tenho interesse|n[ãa]o quero|para de (?:mandar|enviar)|n[ãa]o me (?:mande|chame)|remova meu|descadastr|sem interesse/.test(t)) return "recusa";
   if (/digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica|obrigado pelo contato!?\s*(?:digite|escolha)/.test(t)) return "robo";
+  if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site/.test(t)) return "ja_tem_site";
+  if (/golpe|[ée] confi[áa]vel|como (?:sei|garante)|isso [ée] verdade|n[ãa]o confio/.test(t)) return "golpe";
+  // Indicado: passou contato de quem decide (telefone ou "fala com o X").
+  if (/(?:fala|fale|chama|procura) com (?:o|a) \w+|o (?:dono|respons[áa]vel) [ée] (?:o|a) \w+|(?:whats|telefone|n[úu]mero)(?: dele| dela)? [ée]?\s*[:\-]?\s*\(?\d{2}\)?\s*9?\d{4}/.test(t)) return "indicado";
+  const ehAtendenteExplicito =
+    /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)/.test(t);
   const ehDono =
-    /sou eu|eu mesmo|eu sou o (?:dono|respons[áa]vel|propriet[áa]rio)|sou o (?:dono|respons[áa]vel|propriet[áa]rio)|aqui [ée] o (?:dono|respons[áa]vel)|pode falar comigo|fala comigo/.test(t);
+    !ehAtendenteExplicito &&
+    /sou eu|eu mesmo|eu sou o (?:dono|respons[áa]vel|propriet[áa]rio)|(?<!n[ãa]o )sou o (?:dono|respons[áa]vel|propriet[áa]rio)|aqui [ée] o (?:dono|respons[áa]vel)|pode falar comigo|fala comigo/.test(t);
   const confirmouSemSite =
-    /n[ãa]o (?:tenho|temos|tem|possui|possu[íi]mos) (?:um )?site|sem site mesmo|realmente n[ãa]o (?:tenho|temos)|[ée] de prop[óo]sito/.test(t);
+    /n[ãa]o (?:tenho|temos|tem|possui|possu[íi]mos) (?:um )?site|sem site mesmo|realmente n[ãa]o (?:tenho|temos)|[ée] de prop[óo]sito|n[ãa]o tenho mesmo|isso mesmo,? n[ãa]o/.test(t);
   const querVer =
-    /pode mandar|quero ver|manda a[íi]|me mostra|mostra a[íi]|pode enviar|deixa eu ver|quero conhecer/.test(t);
+    /pode mandar|quero ver|manda a[íi]|me mostra|mostra a[íi]|pode enviar|deixa eu ver|quero conhecer|manda o link|cad[êe] o link/.test(t);
   const pediuPreco = /quanto custa|qual (?:o )?valor|quanto (?:é|fica|sai)|pre[çc]o/.test(t);
+  if (/quero mudar|mudar tudo|n[ãa]o gostei|troca(?:r)? (?:a cor|o logo|a foto|tudo)|muda(?:r)? (?:a cor|o logo|a foto|tudo)/.test(t)) return "quer_mudar";
+  if (/vou pensar|preciso pensar|deixa eu pensar|penso e te falo|depois te falo/.test(t)) return "quer_pensar";
+  if (atual?.objecao_preco_em || atual?.link_enviado_em) {
+    const valor = extrairValorCliente(textoInbound);
+    if (valor !== null && valor >= 100 && !pediuPreco) return "valor_cliente";
+  }
+  if (/muito caro|t[áa] caro|caro demais|sem dinheiro|sem cart[ãa]o|n[ãa]o tenho cart[ãa]o|fora do (?:meu )?or[çc]amento|n[ãa]o consigo pagar/.test(t)) return "objecao_preco";
+  if (/fechado|pode fazer|quero fechar|vamos fechar|aceito|topo|pode come[çc]ar|quero esse/.test(t)) return "aceitou";
+  if (/gostei|ficou (?:bom|lindo|[óo]timo|legal)|muito bom|adorei|curti/.test(t)) return "gostou";
   if (ehDono && (confirmouSemSite || querVer)) return "dono_quer_ver";
   if (ehDono && pediuPreco) return "dono_preco";
-  if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site/.test(t)) return "ja_tem_site";
   if (confirmouSemSite) return "confirmou_sem_site";
   if (querVer) return "quer_ver";
   if (pediuPreco) return "preco";
   if (/agora n[ãa]o posso|estou ocupado|no meio do (?:servi[çc]o|atendimento)|depois eu (?:vejo|falo)/.test(t)) return "ocupado";
+  // Nome do dono: só depois de perguntado, e nunca palavra de conversa.
+  if (atual?.nome_perguntado_em && !atual?.dono_nome && extrairNomeDono(textoInbound)) return "nome_dono";
   if (ehDono) return "dono";
-  if (/vou (?:repassar|passar|chamar)|ele n[ãa]o est[áa]|o respons[áa]vel n[ãa]o|quem fala [ée] a|atendente/.test(t)) return "atendente";
+  if (/vou (?:repassar|passar|chamar)|ele n[ãa]o est[áa]|o respons[áa]vel n[ãa]o|quem fala [ée] a|atendente|n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)/.test(t)) return "atendente";
+  if (atual?.pesquisa_mostrada_em && !atual?.confirmou_sem_site_em &&
+      /^(sim|isso|verdade|pois [ée]|faz sentido|[ée] verdade|realmente|exatamente|pior que [ée])\b/.test(t.trim()))
+    return "confirmou_sem_site";
+  if (atual?.dor_mostrada_em && !atual?.solucao_apresentada_em &&
+      /^(sim|isso|verdade|pois [ée]|faz sentido|[ée] verdade|realmente|exatamente|pior que [ée])\b/.test(t.trim()))
+    return "reconheceu_dor";
+  // Humano genérico (oi/bom dia/pois não): avança, nunca cai em null mudo.
+  if (/^(oi|ol[áa]|bom dia|boa tarde|boa noite|pois n[ãa]o|sim|pode falar|fala|diga)\b/.test(t.trim())) return "humano";
   return null;
 }
 
-/** Patch de estado a partir do desfecho do inbound (null = nada a gravar). */
+/** Patch de etapa a partir do desfecho (null = nada a gravar). */
 export function patchDoDesfecho(
   desfecho: DesfechoInbound,
   atual: EstadoDesfechoAngulo | null,
   agoraIso: string,
+  textoInbound?: string,
 ): Partial<EstadoDesfechoAngulo> | null {
   const estado = atual?.estado ?? 0;
+  const max = (n: EstadoAngulo) => Math.max(estado, n) as EstadoAngulo;
   switch (desfecho) {
     case "recusa":
       return atual?.recusou_em ? null : { estado: 4, recusou_em: agoraIso };
     case "ja_tem_site":
       return { estado: 4, ja_tem_site_em: agoraIso };
     case "dono":
-      // Dor confirmada antes ("não tenho site", sem dono confirmado) + dono
-      // confirmando agora = Estado 2: o link sai nesta resposta. Se o dono
-      // já estava confirmado, `dor_mostrada_em` é só a dúvida enviada e
-      // repetir "sou eu" não pula a confirmação de que não tem site.
       return {
-        estado: (atual?.dor_mostrada_em && !atual?.dono_confirmado_em
-          ? Math.max(estado, 2)
-          : Math.max(estado, 1)) as EstadoAngulo,
+        estado: max(1),
         dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
+        ...(atual?.dono_nome ? {} : { nome_perguntado_em: atual?.nome_perguntado_em ?? agoraIso }),
+      };
+    case "nome_dono": {
+      const nome = textoInbound ? extrairNomeDono(textoInbound) : null;
+      return {
+        estado: max(1),
+        dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
+        ...(nome ? { dono_nome: nome } : {}),
+      };
+    }
+    case "confirmou_sem_site":
+      // Confirmou: próxima etapa é a dor (link só quando pedir para ver).
+      return { estado: max(1), confirmou_sem_site_em: atual?.confirmou_sem_site_em ?? agoraIso };
+    case "reconheceu_dor":
+      return {
+        estado: max(1),
+        dor_confirmada_em: atual?.dor_confirmada_em ?? agoraIso,
       };
     case "dono_quer_ver":
       return {
-        estado: Math.max(estado, 2) as EstadoAngulo,
+        estado: max(2),
         dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
-        dor_mostrada_em: atual?.dor_mostrada_em ?? agoraIso,
+        quer_ver_em: atual?.quer_ver_em ?? agoraIso,
       };
-    case "confirmou_sem_site":
     case "quer_ver":
-      // Com o dono já dentro, confirmação/pedido libera o link (Estado 2).
-      // Sem dono confirmado, registra a dor e avança para a dúvida — link
-      // continua só para o dono, nunca para atendente/robô.
-      return estado >= 1 && atual?.dono_confirmado_em
-        ? {
-            estado: Math.max(estado, 2) as EstadoAngulo,
-            dor_mostrada_em: atual?.dor_mostrada_em ?? agoraIso,
-          }
-        : {
-            estado: Math.max(estado, 1) as EstadoAngulo,
-            dor_mostrada_em: atual?.dor_mostrada_em ?? agoraIso,
-          };
+      return { estado: max(2), quer_ver_em: atual?.quer_ver_em ?? agoraIso };
+    case "gostou":
+      return { estado: max(3), gostou_em: atual?.gostou_em ?? agoraIso };
+    case "objecao_preco":
+      return { estado: max(3), objecao_preco_em: atual?.objecao_preco_em ?? agoraIso };
+    case "valor_cliente": {
+      const valor = textoInbound ? extrairValorCliente(textoInbound) : null;
+      if (valor === null) return null;
+      return valor >= 497
+        ? { estado: max(3), valor_cliente: valor }
+        : { estado: max(3), valor_cliente: valor, valor_abaixo_piso_em: agoraIso };
+    }
+    case "aceitou":
+      return { estado: max(3), fechamento_em: atual?.fechamento_em ?? agoraIso };
+    case "quer_mudar":
+      return { estado: max(3), mudancas_pedidas_em: atual?.mudancas_pedidas_em ?? agoraIso };
+    case "quer_pensar":
+      return { quer_pensar_em: agoraIso };
+    case "golpe":
+      return { golpe_suspeita_em: agoraIso };
     case "dono_preco":
       return {
-        estado: Math.max(estado, 1) as EstadoAngulo,
+        estado: max(1),
         dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
         ...(atual?.preco_pedido_em
           ? { preco_insistido_em: agoraIso }
