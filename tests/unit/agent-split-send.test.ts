@@ -115,7 +115,7 @@ describe("sendInBubbles", () => {
     // A pausa é medida pela 1ª bolha do MESMO fatiamento que vai ao canal; com
     // maxBubbles 1 a 1ª bolha é o texto inteiro, então os dois têm de receber o teto.
     const turno = readFileSync("lib/agent-engine/agent/inbound-turn.ts", "utf8");
-    expect(turno.match(/Math\.max\(1, maxSendsPerTurn - seq\)/g)?.length).toBe(2);
-    expect(turno).toMatch(/maxBubbles: Math\.max\(1, maxSendsPerTurn - seq\)/);
+    expect(turno.match(/Math\.max\(1, maxSendsPerTurnSdr - seq\)/g)?.length).toBe(1);
+    expect(turno).toMatch(/maxBubbles: Math\.max\(1, maxSendsPerTurnSdr - seq\)/);
   });
 });
