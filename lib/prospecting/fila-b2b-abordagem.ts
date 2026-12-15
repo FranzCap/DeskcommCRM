@@ -47,6 +47,7 @@ import {
 import type { FinalidadeFilaB2B } from "./fila-b2b-regras";
 import {
   blocoDoAngulo,
+  dividirEmBolhas,
   fatosDoBrief,
   gravarEstadoAngulo,
   lerEstadoAngulo,
@@ -464,6 +465,7 @@ export async function gerarAbordagemDaFila(
             : "d7"
         : null,
     dorJaMostrada: Boolean(estadoAtual?.dor_mostrada_em) || (estadoAtual?.estado ?? 0) >= 1,
+    linkJaEnviado: Boolean(estadoAtual?.link_enviado_em),
     precoPedido: Boolean(estadoAtual?.preco_pedido_em),
     precoInsistido: Boolean(estadoAtual?.preco_insistido_em),
     recusou: Boolean(estadoAtual?.recusou_em),
@@ -494,12 +496,12 @@ export async function gerarAbordagemDaFila(
     });
   };
 
-  let candidato = limpar(texto);
+  let candidato = dividirEmBolhas(limpar(texto));
   let veredito = validarMensagemAngulo(candidato, ctx);
   if (!veredito.ok) {
     await registrarValidacao(veredito.motivos, "reescreveu");
     try {
-      candidato = limpar(
+      candidato = dividirEmBolhas(limpar(
         await chamarModelo([
           { role: "user", content: brief },
           { role: "assistant", content: candidato },
@@ -511,7 +513,7 @@ export async function gerarAbordagemDaFila(
               " Reescreva a mensagem inteira corrigindo isso, no mesmo estado do brief. Só o texto da mensagem.",
           },
         ]),
-      );
+      ));
     } catch {
       return { ok: false, reason: "modelo_indisponivel" };
     }

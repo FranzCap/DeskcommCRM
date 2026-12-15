@@ -107,6 +107,7 @@ import {
 import {
   blocoDoAngulo,
   carregarContextoAnguloPorContato,
+  dividirEmBolhas,
   classificarInboundAngulo,
   ehContextoSdr,
   gravarEstadoAngulo,
@@ -4626,9 +4627,23 @@ async function executarTurnoDoAgente(
                   : null) ||
                 agentConfig?.agentName?.trim() ||
                 null;
+              // O bloco lê o estado JÁ atualizado com a resposta atual:
+              // classificar só depois (na gravação) fazia o modelo ler
+              // "Estado 0" no turno do "sou eu mesmo" e repetir o pedido
+              // do responsável. A gravação do patch segue no ponto de
+              // sempre, logo abaixo do trilho.
+              const patchPrevio = mensagemDoJob
+                ? patchDoDesfecho(
+                    classificarInboundAngulo(mensagemDoJob),
+                    contexto.estado,
+                    new Date().toISOString(),
+                  )
+                : null;
               const bloco = blocoDoAngulo({
                 nomeAgente,
-                estado: contexto.estado,
+                estado: patchPrevio
+                  ? { estado: 0, ...(contexto.estado ?? {}), ...patchPrevio }
+                  : contexto.estado,
                 fatos: contexto.fatos,
               });
               return [
@@ -4784,6 +4799,13 @@ async function executarTurnoDoAgente(
     deps.knobs.maxSendsPerTurn ?? DEFAULT_MAX_SENDS_PER_TURN,
     input.maxSendsPerTurn,
   );
+  // SDR híbrido: o Estado 2 são 4 bolhas curtas no mesmo turno; o teto
+  // genérico de 3 juntava a última. Teto explícito do chamador (central de
+  // boas-vindas, 1 bolha) continua vencendo.
+  const maxSendsPerTurnSdr =
+    contextoAngulo && input.maxSendsPerTurn === undefined
+      ? Math.max(maxSendsPerTurn, 4)
+      : maxSendsPerTurn;
   // F3-11: estágio que o MODELO confirmou via update_lead_state neste turno (a máquina
   // F2-10 é a única porta). Comparado com a sugestão do classificador no fim → divergência.
   let confirmedStage: LeadStage | null = null;
@@ -5305,13 +5327,13 @@ async function executarTurnoDoAgente(
       execute: async ({ template_name, language, values }) => {
         tentativasDeEnvio += 1;
         if (falhaPermanenteNoTurno) return { ok: false, error: ERRO_DA_FALHA_PERMANENTE };
-        if (seq >= maxSendsPerTurn) {
+        if (seq >= maxSendsPerTurnSdr) {
           return {
             ok: false,
             error: {
               code: 'max_sends_per_turn',
               message:
-                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurn}). ` +
+                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurnSdr}). ` +
                 'NÃO envie mais nada agora — encerre o turno e espere a resposta do lead.',
             },
           };
@@ -5541,7 +5563,15 @@ async function executarTurnoDoAgente(
         // `**negrito**` de Markdown na tela do cliente. Antes de qualquer gate,
         // para que o corpo vazio, as bolhas e a pausa humana meçam o que sai.
         // Ver `formato-whatsapp.ts`.
-        const body = formatarParaWhatsApp(corpoDoModelo);
+        // SDR: o código divide em bolhas curtas antes de validar/enviar —
+        // parágrafo único do modelo não morre no validador nem sai numa
+        // bolha só. Fora do SDR, corpo intacto.
+        const body =
+          !preview && contextoAngulo
+            ? dividirEmBolhas(formatarParaWhatsApp(corpoDoModelo), {
+                despedida: desfechoAngulo === 'recusa',
+              })
+            : formatarParaWhatsApp(corpoDoModelo);
         // O texto já existe mesmo se uma guarda barrar a candidata.
         if (input.historicoDoFollowup && !semConteudoVisivel(body)) {
           await input.historicoDoFollowup.registrar("gerada", numeroDaCandidata);
@@ -5587,6 +5617,7 @@ async function executarTurnoDoAgente(
             nomeAgente: nomeAgenteAngulo,
             fatos: contextoAngulo.fatos,
             dorJaMostrada: Boolean(estadoAng?.dor_mostrada_em) || (estadoAng?.estado ?? 0) >= 1,
+            linkJaEnviado: Boolean(estadoAng?.link_enviado_em),
             precoPedido: Boolean(estadoAng?.preco_pedido_em),
             precoInsistido: Boolean(estadoAng?.preco_insistido_em),
             recusou: Boolean(estadoAng?.recusou_em) && !despedida,
@@ -5718,13 +5749,13 @@ async function executarTurnoDoAgente(
             vetos: falseEmptyInboundVetoCount,
           });
         }
-        if (seq >= maxSendsPerTurn) {
+        if (seq >= maxSendsPerTurnSdr) {
           return {
             ok: false,
             error: {
               code: 'max_sends_per_turn',
               message:
-                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurn}). ` +
+                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurnSdr}). ` +
                 'NÃO envie mais nada agora — encerre o turno e espere a resposta do lead.',
             },
           };
@@ -6250,16 +6281,19 @@ async function executarTurnoDoAgente(
                     {
                       sleep,
                       jitter,
-                      restantes: () => maxSendsPerTurn - seq,
+                      restantes: () => maxSendsPerTurnSdr - seq,
                       enviarFoto: (foto, legenda) => enviar(legenda, foto).then(marcarFoto),
                       enviarTexto: (texto) =>
                         enviarVoz(texto, seqDoEnvio) ??
                         sendInBubbles(texto, {
-                          enabled: agentConfig?.splitMessages ?? false,
-                          maxChars: agentConfig?.splitMaxChars ?? 600,
+                          // SDR híbrido sai em bolhas por desenho, mesmo
+                          // com split_messages desligado na config do agente
+                          // (era 1 bolha só em 15/dez).
+                          enabled: (agentConfig?.splitMessages ?? false) || contextoAngulo !== null,
+                          maxChars: contextoAngulo ? 220 : (agentConfig?.splitMaxChars ?? 600),
                           // O teto do turno vale para as bolhas: o que passa dele vai
                           // junto na última.
-                          maxBubbles: Math.max(1, maxSendsPerTurn - seq),
+                          maxBubbles: Math.max(1, maxSendsPerTurnSdr - seq),
                           sleep,
                           jitter,
                           // A pausa humana do turno NÃO mora mais aqui: ela subiu para

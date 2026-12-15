@@ -47,6 +47,8 @@ const mocks = vi.hoisted(() => ({
   agenteDaCampanha: null as string | null,
   abordagemTexto:
     "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
+  /** Abordagem SDR gerada (anguloPatch presente) — sai em bolhas físicas. */
+  abordagemSdr: false,
   /** Linha de `channel_knobs` do canal (null = sem linha → defaults de hoje). */
   knobsRow: null as Record<string, unknown> | null,
   /** `config.followup_days` da campanha (string, como vem do banco). */
@@ -94,7 +96,11 @@ vi.mock("./fila-b2b-abordagem", async (importOriginal) => {
     ...real,
     gerarAbordagemDaFila: vi.fn(async () =>
       mocks.abordagemOk
-        ? { ok: true, texto: mocks.abordagemTexto }
+        ? {
+            ok: true,
+            texto: mocks.abordagemTexto,
+            ...(mocks.abordagemSdr ? { anguloPatch: { estado: 0 } } : {}),
+          }
         : { ok: false, reason: mocks.abordagemReason },
     ),
   };
@@ -337,6 +343,7 @@ beforeEach(() => {
   mocks.msgStatus = "sent";
   mocks.msgErrorCode = null;
   mocks.abordagemOk = true;
+  mocks.abordagemSdr = false;
   mocks.abordagemReason = "modelo_indisponivel";
   mocks.agenteDaCampanha = null;
   mocks.knobsRow = null;
@@ -380,6 +387,23 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     const inserts = chamadasCom("INSERT INTO public.prospecting_queue_items");
     expect(inserts).toHaveLength(1);
     expect(inserts[0]?.values?.[4]).toBe("followup");
+  });
+
+  it("abordagem SDR sai em bolhas físicas separadas, em ordem, idempotência só na 1ª", async () => {
+    mocks.abordagemSdr = true;
+    mocks.abordagemTexto =
+      "Boa tarde, tudo bem? Sou o Gabriel. Gostaria de falar com o responsável.\n\nVi a Energia Solar no Google: nota 4,8, 132 avaliações. Mas não achei o site de vocês.\n\nÉ de propósito ou eu que não achei?";
+    const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
+    expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
+    const envios = vi.mocked(sendMessageHandler).mock.calls;
+    expect(envios).toHaveLength(3);
+    expect(envios.map((e) => (e[2] as { body: string }).body)).toEqual([
+      "Boa tarde, tudo bem? Sou o Gabriel. Gostaria de falar com o responsável.",
+      "Vi a Energia Solar no Google: nota 4,8, 132 avaliações. Mas não achei o site de vocês.",
+      "É de propósito ou eu que não achei?",
+    ]);
+    expect((envios[0]?.[1] as { internalMessageId?: string }).internalMessageId).toBe("q-1");
+    expect((envios[1]?.[1] as { internalMessageId?: string }).internalMessageId).toBeUndefined();
   });
 
   it("sent × failed (H2O): o canal falhou, o item falha — não vira sent nem avança a cadência", async () => {

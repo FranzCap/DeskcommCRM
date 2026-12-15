@@ -1718,21 +1718,33 @@ export async function processarItemFilaB2BNoTick(
         return { processed: false, queueItemId: item.id, reason: "modelo_indisponivel" };
       }
 
-      const msg = await sendMessageHandler(
-        admin,
-        {
-          organization_id: organizationId,
-          actor: { type: "ai_agent", id: agentId, role: "ai_operator" },
-          requestId,
-          serviceBoundary: boundary ?? undefined,
-          internalMessageId: item.id,
-        },
-        {
-          conversation_id: item.conversation_id,
-          type: "text",
-          body: abordagem.texto,
-        },
-      );
+      // BOLHAS FÍSICAS (conserto 15/dez): a abertura do híbrido são 3 bolhas
+      // curtas no mesmo minuto, mas a fila mandava o corpo inteiro num envio
+      // só e o handler não fatia — saiu 1 bolha para Gabriel e Rudinei. No
+      // caminho SDR gerado (anguloPatch presente), cada parágrafo já
+      // dividido/validado sai como mensagem própria, em ordem. A 1ª leva a
+      // idempotência do item; as demais não repetem o id.
+      const bolhasDaAbordagem =
+        !textoFixo && abordagem.ok && abordagem.anguloPatch
+          ? abordagem.texto.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean)
+          : [abordagem.texto];
+      const enviarBolha = (body: string, primeira: boolean) =>
+        sendMessageHandler(
+          admin,
+          {
+            organization_id: organizationId,
+            actor: { type: "ai_agent", id: agentId, role: "ai_operator" },
+            requestId,
+            serviceBoundary: boundary ?? undefined,
+            ...(primeira ? { internalMessageId: item.id } : {}),
+          },
+          {
+            conversation_id: item.conversation_id,
+            type: "text",
+            body,
+          },
+        );
+      const msg = await enviarBolha(bolhasDaAbordagem[0] ?? abordagem.texto, true);
 
       // BUG SENT × FAILED (H2O): o `sendMessageHandler` devolve a linha da
       // mensagem — e ela pode nascer `failed` (ex.: número sem WhatsApp).
@@ -1807,6 +1819,30 @@ export async function processarItemFilaB2BNoTick(
           requestId,
         );
         return { processed: false, queueItemId: item.id, reason: "mensagem_em_fila_no_canal" };
+      }
+
+      // Bolhas seguintes: a 1ª já foi aceita, então falha aqui é abordagem
+      // parcial registrada — nunca reenvia o conjunto (duplicaria a 1ª).
+      for (const bolha of bolhasDaAbordagem.slice(1)) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        try {
+          const seguinte = await enviarBolha(bolha, false);
+          if (seguinte.status !== "sent" && seguinte.status !== "delivered" && seguinte.status !== "read") {
+            logger.warn("[fila-b2b] bolha seguinte da abordagem não confirmada; abordagem parcial", {
+              organization_id: organizationId,
+              queue_item_id: item.id,
+              status_no_canal: seguinte.status,
+            });
+            break;
+          }
+        } catch (err) {
+          logger.warn("[fila-b2b] bolha seguinte da abordagem lançou; abordagem parcial", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            error: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+          });
+          break;
+        }
       }
 
       const externalId = msg.external_id ?? msg.id ?? `sent-${randomUUID()}`;
