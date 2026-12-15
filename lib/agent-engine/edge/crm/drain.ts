@@ -423,6 +423,10 @@ async function processEvent(
        select 1 from messages m
         where m.organization_id = $1 and m.conversation_id = $2
           and m.direction = 'outbound' and m.status <> 'failed'
+          -- Envio da fila (abordagem/follow-up) leva idempotency_key e NÃO é
+          -- resposta ao inbound: follow-up que sai depois da resposta do lead
+          -- não pode calar o turno (medido na The Vidros, 15/dez).
+          and not (m.metadata ? 'idempotency_key')
           and m.created_at > (select created_at from messages where id = $3)
      ) as respondida`,
     [event.organization_id, p.conversation_id, p.inbound_message_id],
