@@ -166,8 +166,42 @@ export function blocoDoAngulo(input: {
   if (e?.followups?.length) linhas.push(`Follow-ups já enviados: ${e.followups.join(", ")}. Fato já usado não repete.`);
   if (!input.fatos.concorrenteConferido)
     linhas.push("Sem concorrente conferido no brief: nunca cite nome de concorrente; diga só \"concorrente aqui da região\".");
+  // Diretiva do estado JÁ atualizado com a resposta atual do lead (quem monta
+  // o bloco classifica o inbound antes): sem isto o modelo lia "Estado 0"
+  // no turno em que o dono disse "sou eu mesmo" e repetia o pedido do
+  // responsável em vez de fazer a dúvida do Estado 1.
+  const estado = e?.estado ?? 0;
+  const link = input.fatos.siteUrl;
+  if (e?.preco_insistido_em && link && !e?.link_enviado_em)
+    linhas.push(
+      `Ele insistiu no preço: responda direto, link ANTES do preço, em bolhas separadas — primeiro "criei um site para vocês verem sem custo, já no ar: ${link}", depois o oficial R$ 1.497 em até 12x sem juros, sem entrada. Sem âncora.`,
+    );
+  else if (e?.preco_pedido_em && !e?.link_enviado_em && link)
+    linhas.push(
+      `Ele pediu preço: âncora curta (mercado R$ 2.000 a R$ 2.500) e o link na bolha seguinte — "olha o que eu já criei para vocês, sem custo para ver: ${link}" — e pergunte o que achou. Preço da escala só se ele insistir.`,
+    );
+  else if (estado === 1 && !e?.dor_mostrada_em)
+    linhas.push(
+      "O responsável JÁ entrou nesta conversa: NÃO peça o responsável de novo. Faça a dúvida do Estado 1 em 3 bolhas curtas (prazer + seu nome; perfil forte com o fato real, mas não achei o site; \"vocês não têm site mesmo, ou eu que não achei?\") e ESPERE. Sem link e sem preço neste turno, e não diga que criou site ainda.",
+    );
+  else if (estado === 1 && e?.dor_mostrada_em && !e?.dono_confirmado_em)
+    linhas.push(
+      "Ele já confirmou que não tem site (ou pediu para ver), mas ainda não confirmou ser o responsável: confirme isso numa bolha curta. Confirmando, o próximo passo é o link — nunca repita a pergunta já respondida.",
+    );
+  else if (estado === 1 && e?.dor_mostrada_em && e?.dono_confirmado_em)
+    linhas.push(
+      "A dúvida do Estado 1 já foi feita ao dono: não repita a dúvida nem peça o responsável. Responda ao que ele disse; confirmando que não tem site ou pedindo para ver, o link sai na resposta seguinte do Estado 2.",
+    );
+  else if (estado >= 2 && link && !e?.link_enviado_em)
+    linhas.push(
+      `O dono confirmou que não tem site ou pediu para ver: mande o link NESTA resposta, em bolha própria — potencial, concorrente só se conferido, "criei um site para vocês verem sem custo, já no ar: ${link}", risco zero (só paga depois de aprovado, domínio próprio e hospedagem de 1 ano) e pergunte o que achou. Sem preço junto do link.`,
+    );
+  else if (e?.link_enviado_em)
+    linhas.push(
+      "O link já foi enviado: não repita o link. Preço só depois que ele olhar ou pedir, um degrau por vez, começando pelo oficial R$ 1.497 em até 12x sem juros, sem entrada, primeira parcela só depois de aprovado com domínio próprio e hospedagem de 1 ano.",
+    );
   linhas.push(
-    "Link do site só depois da dor (Estado 2), no preço insistido ou no follow-up de quem já viu a dor/D+7 — e só o link deste lead. Bolha curta, uma pergunta por vez, sem promessa de topo do Google.",
+    "Link do site só depois da dor (Estado 2), no preço pedido/insistido ou no follow-up de quem já viu a dor/D+7 — e só o link deste lead. Bolha curta separada por linha em branco, uma pergunta por vez, sem promessa de topo do Google.",
   );
   return linhas.join("\n");
 }
@@ -198,6 +232,8 @@ export interface ContextoValidacao {
    */
   recadoParaResponsavel?: boolean;
   humanoRespondeuDepoisDoRecado?: boolean;
+  /** O link deste lead já saiu em mensagem anterior (preço pode vir sem link junto). */
+  linkJaEnviado?: boolean;
 }
 
 export interface MotivoValidacao {
@@ -218,6 +254,84 @@ function bolhas(textoMsg: string): string[] {
   return textoMsg.split(/\n\s*\n|\n/).map((b) => b.trim()).filter(Boolean);
 }
 
+const SAUDACAO = /^(bom dia|boa tarde|boa noite|ol[áa]|oi)(?=[\s!?,.:]|$)/i;
+
+/** Frases de um parágrafo, sem partir número (R$ 1.497, nota 4,7) nem URL. */
+function frasesDe(paragrafo: string): string[] {
+  const protegido = paragrafo
+    // Link sem ponto final colava na frase seguinte (".../exemplo/ Você só
+    // paga..."): a fronteira depois da URL é fim de frase.
+    .replace(/(https?:\/\/\S+)\s+(?=[A-ZÀ-Þ])/g, "$1. ")
+    .replace(/https?:\/\/\S+/gi, (u) => {
+      const fim = u.endsWith(".") ? "." : "";
+      return (fim ? u.slice(0, -1) : u).replace(/\./g, "\u0001") + fim;
+    })
+    .replace(/(\d)\.(\d)/g, "$1\u0001$2");
+  const partes = protegido.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [protegido];
+  return partes.map((f) => f.replace(/\u0001/g, ".").trim()).filter(Boolean);
+}
+
+/**
+ * DIVISOR DE BOLHAS (conserto 15/dez): o modelo escreve a abertura do híbrido
+ * num parágrafo só e o validador matava a abordagem válida
+ * (`bolha_muitas_frases`, tenant 6 13:41) — ou ela saía numa bolha só
+ * (Gabriel/Rudinei 15/dez), porque a fila manda um corpo único ao handler,
+ * que não fatia. Quem divide é o código, antes de validar e de enviar:
+ * frases agrupadas em bolhas curtas (máx. 2 frases, 3 na bolha de saudação
+ * do desenho aprovado, máx. ~220 caracteres, 1 pergunta por bolha e a
+ * pergunta de dúvida fecha sozinha). Texto já em parágrafos curtos passa
+ * igual. Nunca inventa nem apaga frase.
+ */
+export function dividirEmBolhas(
+  textoMsg: string,
+  opts: { despedida?: boolean } = {},
+): string {
+  // Despedida pós-recusa é UMA bolha por desenho, mesmo com 3 frases.
+  if (opts.despedida) return bolhas(textoMsg).join(" ");
+  const saida: string[] = [];
+  for (const paragrafo of bolhas(textoMsg)) {
+    let atual: string[] = [];
+    const fechar = () => {
+      if (atual.length > 0) saida.push(atual.join(" "));
+      atual = [];
+    };
+    for (const frase of frasesDe(paragrafo)) {
+      const ehPergunta = frase.endsWith("?");
+      const atualEhSaudacao = atual.length > 0 && SAUDACAO.test(atual[0] ?? "");
+      const tetoFrases = atualEhSaudacao ? 3 : 2;
+      const perguntasNaAtual = atual.filter((f) => f.endsWith("?")).length;
+      const temLink = /https?:\/\//i.test(frase);
+      const estoura =
+        atual.length >= tetoFrases ||
+        atual.join(" ").length + 1 + frase.length > 220 ||
+        (ehPergunta && atual.length > 0 && !atualEhSaudacao) ||
+        (ehPergunta && perguntasNaAtual >= 1) ||
+        (temLink && atual.length > 0);
+      if (estoura) fechar();
+      if (frase.length > 220 && !/https?:\/\//i.test(frase)) {
+        // Frase única gigante: parte por palavra sem perder texto.
+        let pedaco = "";
+        for (const palavra of frase.split(/\s+/)) {
+          if (pedaco !== "" && pedaco.length + 1 + palavra.length > 220) {
+            saida.push(pedaco);
+            pedaco = palavra;
+          } else {
+            pedaco = pedaco === "" ? palavra : `${pedaco} ${palavra}`;
+          }
+        }
+        if (pedaco !== "") atual = [pedaco];
+      } else {
+        atual.push(frase);
+      }
+      // A pergunta de dúvida é a última bolha do desenho: fecha nela.
+      // A frase do link também fecha: link em bolha própria, preço depois.
+      if ((ehPergunta && !SAUDACAO.test(frase)) || temLink) fechar();
+    }
+    fechar();
+  }
+  return saida.join("\n\n");
+}
+
 export function validarMensagemAngulo(
   textoMsg: string,
   ctx: ContextoValidacao,
@@ -231,10 +345,13 @@ export function validarMensagemAngulo(
   // 1. Bolha curta: ~220 caracteres, máx. 2 frases, máx. 1 pergunta por bolha.
   for (const b of bs) {
     if (b.length > 220) add("bolha_longa", `Bolha com ${b.length} caracteres (máx. ~220): encurte, uma ideia por bolha.`);
-    const semUrl = b.replace(/https?:\/\/\S+/gi, "");
+    // Ponto entre dígitos é milhar (R$ 2.000), não fim de frase.
+    const semUrl = b.replace(/https?:\/\/\S+/gi, "").replace(/(\d)\.(\d)/g, "$1$2");
     const frases = semUrl.split(/[.!?]+/).filter((f) => f.trim() !== "").length;
-    // Despedida e recado do híbrido têm 3 frases curtas numa bolha por desenho.
-    if (frases > 2 && !ctx.despedida && !ctx.recadoParaResponsavel)
+    // Despedida, recado e a bolha de saudação do híbrido ("Boa tarde, tudo
+    // bem? Sou o X. Gostaria de falar com o responsável.") têm 3 frases
+    // curtas numa bolha por desenho aprovado.
+    if (frases > 2 && !ctx.despedida && !ctx.recadoParaResponsavel && !SAUDACAO.test(b))
       add("bolha_muitas_frases", "Bolha com mais de 2 frases: separe em bolhas curtas.");
     if ((b.match(/\?/g) ?? []).length > 1) add("duas_perguntas", "Mais de uma pergunta na mesma bolha: uma pergunta por vez.");
   }
@@ -252,6 +369,7 @@ export function validarMensagemAngulo(
   const linkLiberado =
     ctx.permiteLink === true ||
     ctx.estado >= 2 ||
+    ctx.precoPedido === true ||
     ctx.precoInsistido === true ||
     (ctx.followup === "d7") ||
     (ctx.followup != null && ctx.dorJaMostrada === true);
@@ -270,14 +388,27 @@ export function validarMensagemAngulo(
       /\b(criei|montei|preparei)\s+um\b[^.!?\n]{0,40}\bpara ele ver\b/i.test(t));
   if (afirmaSite && !ctx.fatos.siteUrl)
     add("site_sem_link", "Não afirme que criou site: não há link deste lead no brief.");
-  else if (
-    afirmaSite &&
-    ctx.estado >= 2 &&
-    !ctx.recadoParaResponsavel &&
-    urls.length === 0 &&
-    !/\?\s*$/.test(t)
-  )
-    add("site_sem_link_junto", "Ao dizer que criou o site, mande o link junto.");
+  else if (afirmaSite && !ctx.recadoParaResponsavel && urls.length === 0 && !ctx.linkJaEnviado) {
+    // Era o defeito de 14/15/dez: "criei o site" saía sem link porque a
+    // regra só valia no Estado 2 — estado que nenhum desfecho alcançava.
+    // Agora vale sempre, e o motivo ensina a reescrita certa por estado.
+    const perguntaDeFollowup = ctx.followup != null && /\?\s*$/.test(t);
+    if (linkLiberado && ctx.fatos.siteUrl)
+      add(
+        "site_sem_link_junto",
+        `Ao dizer que criou o site, mande o link junto, em bolha própria: ${ctx.fatos.siteUrl}`,
+      );
+    else if (!perguntaDeFollowup && ctx.estado === 0 && ctx.followup == null)
+      add(
+        "site_na_abertura",
+        "Na abertura não cite site criado: peça o responsável com o fato real e a dúvida. O site e o link vão só para o dono.",
+      );
+    else if (!perguntaDeFollowup && ctx.estado === 1)
+      add(
+        "site_sem_link_junto",
+        "Não diga que criou o site sem mandar o link: neste estado faça a dúvida (perfil forte, não achei o site, é de propósito?) e espere ele confirmar que não tem site ou pedir para ver.",
+      );
+  }
 
   // 4. Sem promessa de topo.
   if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,30}(google|topo|primeiro|ranking)|ranking[^.!?\n]{0,20}garant/i.test(t))
@@ -335,7 +466,37 @@ export function validarMensagemAngulo(
   if (valores.length > 0 && ctx.estado === 0 && !ctx.precoPedido && !ctx.precoInsistido && ctx.followup == null)
     add("preco_na_abertura", "Preço não entra na primeira mensagem: peça o responsável com curiosidade.");
   if (daEscala.length > 0 && ctx.estado < 2 && !ctx.precoInsistido && ctx.followup == null)
-    add("preco_antes_do_link", "Preço da escala só depois do link visto ou se ele insistir no preço; antes, âncora + link.");
+    add(
+      "preco_antes_do_link",
+      ctx.fatos.siteUrl
+        ? `Preço da escala só depois do link ou se ele insistir: agora é âncora curta + link em bolha própria (${ctx.fatos.siteUrl}) e perguntar o que achou.`
+        : "Preço da escala só depois do link visto ou se ele insistir no preço; antes, âncora + link.",
+    );
+  // Link antes do preço também quando o preço pode sair: sem link já
+  // enviado, a bolha do link vem ANTES da bolha do preço na mesma resposta.
+  if (daEscala.length > 0 && !ctx.linkJaEnviado && ctx.followup == null) {
+    const posPreco = t.search(/R\$\s*[\d.]+/);
+    const posLink = t.search(/https?:\/\//i);
+    if (posLink === -1 && ctx.fatos.siteUrl)
+      add(
+        "preco_antes_do_link",
+        `Mande o link antes do preço, em bolha própria: ${ctx.fatos.siteUrl} — e o preço na bolha seguinte.`,
+      );
+    else if (posLink > posPreco)
+      add("preco_antes_do_link", "A bolha do link vem antes da bolha do preço: troque a ordem.");
+  }
+  // Âncora sem link também é preço sem o site na frente (híbrido: âncora + link).
+  if (
+    valores.some((v) => v === 2000 || v === 2500) &&
+    urls.length === 0 &&
+    !ctx.linkJaEnviado &&
+    ctx.fatos.siteUrl &&
+    linkLiberado
+  )
+    add(
+      "preco_antes_do_link",
+      `Depois da âncora vai o link, em bolha própria: ${ctx.fatos.siteUrl} — e pergunte o que achou.`,
+    );
 
   // 10. Estado 0 sem pergunta de qualificação.
   if (ctx.estado === 0 && /de onde (?:v[êe]m|vem) (?:os )?clientes|como (?:voc[êe]s )?captam|quem cuida (?:disso|dessa parte)/i.test(t))
@@ -405,17 +566,35 @@ export async function gravarEstadoAngulo(
 }
 
 export type DesfechoInbound =
-  | "recusa" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente" | null;
+  | "recusa" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
+  | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco" | null;
 
-/** Classificação conservadora do inbound para gravar o estado (nunca adivinha venda). */
+/**
+ * Classificação conservadora do inbound para gravar o estado (nunca adivinha
+ * venda). Os desfechos `confirmou_sem_site`/`quer_ver` são a porta do
+ * Estado 2: sem eles nenhum caminho chegava ao link (link pela IA = 0 em
+ * 14 e 15/dez) — "não tenho site" e "pode mandar" caíam em `null` e a
+ * conversa parava na dúvida.
+ */
 export function classificarInboundAngulo(textoInbound: string): DesfechoInbound {
   const t = textoInbound.toLowerCase();
   if (/n[ãa]o tenho interesse|n[ãa]o quero|para de (?:mandar|enviar)|n[ãa]o me (?:mande|chame)|remova meu|descadastr/.test(t)) return "recusa";
   if (/digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica|obrigado pelo contato!?\s*(?:digite|escolha)/.test(t)) return "robo";
+  const ehDono =
+    /sou eu|eu mesmo|eu sou o (?:dono|respons[áa]vel|propriet[áa]rio)|sou o (?:dono|respons[áa]vel|propriet[áa]rio)|aqui [ée] o (?:dono|respons[áa]vel)|pode falar comigo|fala comigo/.test(t);
+  const confirmouSemSite =
+    /n[ãa]o (?:tenho|temos|tem|possui|possu[íi]mos) (?:um )?site|sem site mesmo|realmente n[ãa]o (?:tenho|temos)|[ée] de prop[óo]sito/.test(t);
+  const querVer =
+    /pode mandar|quero ver|manda a[íi]|me mostra|mostra a[íi]|pode enviar|deixa eu ver|quero conhecer/.test(t);
+  const pediuPreco = /quanto custa|qual (?:o )?valor|quanto (?:é|fica|sai)|pre[çc]o/.test(t);
+  if (ehDono && (confirmouSemSite || querVer)) return "dono_quer_ver";
+  if (ehDono && pediuPreco) return "dono_preco";
   if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site/.test(t)) return "ja_tem_site";
-  if (/quanto custa|qual (?:o )?valor|quanto (?:é|fica|sai)|pre[çc]o/.test(t)) return "preco";
+  if (confirmouSemSite) return "confirmou_sem_site";
+  if (querVer) return "quer_ver";
+  if (pediuPreco) return "preco";
   if (/agora n[ãa]o posso|estou ocupado|no meio do (?:servi[çc]o|atendimento)|depois eu (?:vejo|falo)/.test(t)) return "ocupado";
-  if (/sou eu|eu sou o (?:dono|respons[áa]vel)|sou o (?:dono|respons[áa]vel)|pode falar comigo|fala comigo/.test(t)) return "dono";
+  if (ehDono) return "dono";
   if (/vou (?:repassar|passar|chamar)|ele n[ãa]o est[áa]|o respons[áa]vel n[ãa]o|quem fala [ée] a|atendente/.test(t)) return "atendente";
   return null;
 }
@@ -433,7 +612,44 @@ export function patchDoDesfecho(
     case "ja_tem_site":
       return { estado: 4, ja_tem_site_em: agoraIso };
     case "dono":
-      return { estado: Math.max(estado, 1) as EstadoAngulo, dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso };
+      // Dor confirmada antes ("não tenho site", sem dono confirmado) + dono
+      // confirmando agora = Estado 2: o link sai nesta resposta. Se o dono
+      // já estava confirmado, `dor_mostrada_em` é só a dúvida enviada e
+      // repetir "sou eu" não pula a confirmação de que não tem site.
+      return {
+        estado: (atual?.dor_mostrada_em && !atual?.dono_confirmado_em
+          ? Math.max(estado, 2)
+          : Math.max(estado, 1)) as EstadoAngulo,
+        dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
+      };
+    case "dono_quer_ver":
+      return {
+        estado: Math.max(estado, 2) as EstadoAngulo,
+        dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
+        dor_mostrada_em: atual?.dor_mostrada_em ?? agoraIso,
+      };
+    case "confirmou_sem_site":
+    case "quer_ver":
+      // Com o dono já dentro, confirmação/pedido libera o link (Estado 2).
+      // Sem dono confirmado, registra a dor e avança para a dúvida — link
+      // continua só para o dono, nunca para atendente/robô.
+      return estado >= 1 && atual?.dono_confirmado_em
+        ? {
+            estado: Math.max(estado, 2) as EstadoAngulo,
+            dor_mostrada_em: atual?.dor_mostrada_em ?? agoraIso,
+          }
+        : {
+            estado: Math.max(estado, 1) as EstadoAngulo,
+            dor_mostrada_em: atual?.dor_mostrada_em ?? agoraIso,
+          };
+    case "dono_preco":
+      return {
+        estado: Math.max(estado, 1) as EstadoAngulo,
+        dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
+        ...(atual?.preco_pedido_em
+          ? { preco_insistido_em: agoraIso }
+          : { preco_pedido_em: agoraIso }),
+      };
     case "preco":
       return atual?.preco_pedido_em
         ? { preco_insistido_em: agoraIso }

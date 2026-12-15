@@ -110,8 +110,11 @@ describe('teto físico de 1 neste turno, sem mexer no global', () => {
     );
     expect(fonte).toContain('!input.semAgendarFollowup && podeExporScheduleFollowup');
     expect(fonte).toContain('delete rawTools.crm_schedule_followup;');
-    // O teto conta bolha: o fatiamento recebe o que RESTA do teto do turno.
-    expect(fonte).toContain('maxBubbles: Math.max(1, maxSendsPerTurn - seq)');
+    // O teto conta bolha: o fatiamento recebe o que RESTA do teto do turno
+    // (teto SDR com piso de 4 para o Estado 2; teto explícito do chamador,
+    // como o 1 da central, continua vencendo — ver maxSendsPerTurnSdr).
+    expect(fonte).toContain('maxBubbles: Math.max(1, maxSendsPerTurnSdr - seq)');
+    expect(fonte).toContain('contextoAngulo && input.maxSendsPerTurn === undefined');
   });
 });
 
