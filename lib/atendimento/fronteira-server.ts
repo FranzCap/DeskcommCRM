@@ -1,4 +1,4 @@
-import { assertAgentOperationPg, type AgentOperationContext } from "@/lib/ai/agents/operation";
+import { assertAgentOperationDoTurnoPg, type AgentOperationContext } from "@/lib/ai/agents/operation";
 import { assertApprovedReplyPg } from "@/lib/ai/replies/delivery";
 import { assertMeetingDeliveryPg } from "@/lib/agenda/meet-delivery";
 import { claimOfJob } from "@/lib/agent-engine/queue/claim";
@@ -93,7 +93,7 @@ export async function requireCurrentAutonomousTurn(
 export async function guardServiceEffect(): Promise<void> {
   const scope = execution.getStore();
   if (scope?.job) await requireCurrentAutonomousTurn(scope.db, scope.job);
-  if (scope?.agentOperation) await assertAgentOperationPg(scope.db, scope.agentOperation);
+  if (scope?.agentOperation) await assertAgentOperationDoTurnoPg(scope.db, scope.agentOperation);
   if (scope) await requireCurrentServiceBoundary(scope.db, scope.boundary);
   if (scope?.job?.kind === "transactional_delivery") {
     const claim = claimOfJob(scope.job);

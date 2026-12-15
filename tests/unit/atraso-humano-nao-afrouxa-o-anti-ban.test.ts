@@ -198,6 +198,9 @@ describe("fiação — a espera humana é paga UMA vez por turno", () => {
     // defaults 1200/800) em vez do literal `1200 + rand*800` — mesma proteção,
     // agora configurável por número.
     expect(janela).toMatch(/const jitter = \(\) =>/);
+    // Resposta a humano não dorme no throttle da fila (180s tenant 6, 15/dez):
+    // ramo eResposta com piso físico; follow-up segue nos knobs abaixo.
+    expect(janela).toMatch(/eResposta\s*\?\s*1200 \+ Math\.floor\(Math\.random\(\) \* 800\)/);
     expect(janela).toMatch(/pacingDoTurno\?\.knobs\.throttleMs \?\? 1200/);
     expect(janela).toMatch(/Math\.floor\(Math\.random\(\) \* \(pacingDoTurno\?\.knobs\.jitterMaxMs \?\? 800\)\)/);
     expect(janela).toContain("sendInBubbles(texto, {");

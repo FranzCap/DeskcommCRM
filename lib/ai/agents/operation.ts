@@ -43,6 +43,40 @@ function assert(
   )
     throw new StaleServiceBoundaryError();
 }
+/**
+ * Turno em andamento termina na versão que começou (15/dez/2026): publicar
+ * versão nova no meio do turno NÃO cancela a resposta — o prompt/config já
+ * são o snapshot capturado no início, e a próxima mensagem nasce na versão
+ * nova. Só os freios de parada vetam: agente sumiu, pausado, arquivado ou
+ * fora do modo automático. Humano assumiu continua vetando pela fronteira
+ * da conversa/job, não por aqui.
+ */
+function assertTurno(
+  row:
+    | { operation_mode: string; paused_at: string | null; archived_at: string | null }
+    | undefined
+    | null,
+) {
+  if (!row || row.operation_mode !== "automatic" || row.paused_at || row.archived_at)
+    throw new StaleServiceBoundaryError();
+}
+export async function assertAgentOperationDoTurnoPg(db: Queryable, c: AgentOperationContext) {
+  const { rows } = await db.query<NonNullable<Parameters<typeof assertTurno>[0]>>(
+    "select operation_mode,paused_at,archived_at from ai_agents where organization_id=$1 and id=$2",
+    [c.organizationId, c.agentId],
+  );
+  assertTurno(rows[0]);
+}
+export async function assertAgentOperationDoTurnoSupabase(db: SupabaseClient, c: AgentOperationContext) {
+  const { data, error } = await db
+    .from("ai_agents")
+    .select("operation_mode,paused_at,archived_at")
+    .eq("organization_id", c.organizationId)
+    .eq("id", c.agentId)
+    .maybeSingle();
+  if (error) throw error;
+  assertTurno(data);
+}
 export async function assertAgentOperationPg(db: Queryable, c: AgentOperationContext) {
   const { rows } = await db.query<NonNullable<Parameters<typeof assert>[0]>>(
     "select published_version_id,operation_revision::text,operation_mode,paused_at,archived_at from ai_agents where organization_id=$1 and id=$2",

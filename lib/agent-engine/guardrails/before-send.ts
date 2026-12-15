@@ -1,5 +1,5 @@
 import { comercialExigeHumano, contemAssuntoComercialNaSaida, restricaoComercialBarra, trechoComercialNaSaida } from '@/lib/escalacao/assunto-comercial';
-import { assertAgentOperationPg, type AgentOperationContext } from '@/lib/ai/agents/operation';
+import { assertAgentOperationDoTurnoPg, type AgentOperationContext } from '@/lib/ai/agents/operation';
 import { assertApprovedReplyPg, type ApprovedReplyContext } from '@/lib/ai/replies/delivery';
 import { assertMeetingDeliveryPg, type MeetingDeliveryContext } from '@/lib/agenda/meet-delivery';
 /**
@@ -2095,7 +2095,7 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
         meetingPolicy.channelSessionId !== args.channelSessionId)
     )
       throw new Error('meet_scope_mismatch');
-    if (args.agentOperation) await assertAgentOperationPg(client, args.agentOperation);
+    if (args.agentOperation) await assertAgentOperationDoTurnoPg(client, args.agentOperation);
     const replyPolicy = args.approvedReply
       ? await assertApprovedReplyPg(client, args.approvedReply)
       : null;

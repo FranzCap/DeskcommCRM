@@ -1,5 +1,5 @@
 import { assertProspectingDelivery } from "@/lib/prospecting/guard";
-import { assertAgentOperationSupabase, mesmaOperacao } from "@/lib/ai/agents/operation";
+import { assertAgentOperationDoTurnoSupabase, mesmaOperacao } from "@/lib/ai/agents/operation";
 import {
   assertApprovedReplySupabase,
   recordApprovedReplyReceiptSupabase,
@@ -618,7 +618,7 @@ export async function sendMessageHandler(
   if (ctx.prospectingDelivery) await assertProspectingDelivery(supabase, ctx.prospectingDelivery);
   if (ctx.meetingDelivery) await assertMeetingDeliverySupabase(supabase, ctx.meetingDelivery);
   if (ctx.approvedReply) await assertApprovedReplySupabase(supabase, ctx.approvedReply);
-  if (ctx.agentOperation) await assertAgentOperationSupabase(supabase, ctx.agentOperation);
+  if (ctx.agentOperation) await assertAgentOperationDoTurnoSupabase(supabase, ctx.agentOperation);
   if (ctx.proactiveContext) await assertAgendaEffectSupabase(supabase, ctx.proactiveContext);
   await guardAgendaEffect();
   ctx = { ...ctx, serviceBoundary: ctx.serviceBoundary ?? currentExecutionBoundary() };
@@ -1521,7 +1521,7 @@ export async function sendMessageHandler(
           await assertServiceBoundarySupabase(supabase, ctx.serviceBoundary);
         if (ctx.approvedReply) await prepareApprovedReplySupabase(supabase, ctx.approvedReply);
         if (ctx.agentOperation && !operacaoJaConferida)
-          await assertAgentOperationSupabase(supabase, ctx.agentOperation);
+          await assertAgentOperationDoTurnoSupabase(supabase, ctx.agentOperation);
       };
       // O que separa mídia de texto é a presença de `media` no envelope — o
       // adapter preserva o mesmo branch (e a mesma mensagem de erro de cada

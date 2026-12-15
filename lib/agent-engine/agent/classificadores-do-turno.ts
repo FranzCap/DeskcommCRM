@@ -29,6 +29,8 @@ export interface EntradaDosClassificadores {
   temQuemConfirmeOEstagio: boolean;
   /** A camada anti-manipulação está ligada para a organização. */
   manipulacaoLigada: boolean;
+  /** SDR: etapa já vai determinística no brief (histórico é o estado). */
+  temEtapaPropria?: boolean;
   /** O que o cliente mandou por último (texto ou o derivado da mídia). */
   ultimaMensagemDoCliente: string;
 }
@@ -39,7 +41,7 @@ export function classificadoresDoTurno(e: EntradaDosClassificadores): {
 } {
   const mensagemNova = e.jobKind === null || e.jobKind === 'inbound_turn';
   return {
-    estagio: e.estagioLigado && mensagemNova && e.temQuemConfirmeOEstagio,
+    estagio: e.estagioLigado && mensagemNova && e.temQuemConfirmeOEstagio && !e.temEtapaPropria,
     // Mensagem vazia não tem o que classificar: era uma chamada paga sobre "".
     manipulacao: e.manipulacaoLigada && mensagemNova && e.ultimaMensagemDoCliente.trim() !== '',
   };
