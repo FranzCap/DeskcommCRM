@@ -367,3 +367,78 @@ describe("cumprimento sozinho e versão segura (15/dez)", () => {
     expect(validarMensagemAngulo(robo, ctx({ recadoParaResponsavel: true })).ok).toBe(true);
   });
 });
+
+describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () => {
+  // Turno inbound real: aberturaFria=false, estado 0, dono não confirmado.
+  const antesDoDono = ctx({ estado: 0, aberturaFria: false, donoConfirmado: false });
+  const codigos = (texto: string, c: ContextoValidacao) =>
+    validarMensagemAngulo(texto, c).motivos.map((m) => m.codigo);
+
+  it("pitch antes do responsável barra: site já criado, site de vocês, quem decide o site", () => {
+    expect(codigos("É sobre o site da Empresa, já criado para a Dona ver.", antesDoDono)).toContain("pitch_antes_responsavel");
+    expect(codigos("É sobre o site de vocês.", antesDoDono)).toContain("pitch_antes_responsavel");
+    expect(codigos("Quem decide sobre o site da oficina?", antesDoDono)).toContain("pitch_antes_responsavel");
+    expect(codigos("Já criei um para ele ver sem custo.", antesDoDono)).toContain("pitch_antes_responsavel");
+    expect(codigos(`Te mando para ver: ${site}`, antesDoDono)).toContain("pitch_antes_responsavel");
+    // "Quero ver" sozinho, sem confirmar o responsável, não é exceção.
+    expect(classificarInboundAngulo("Quero ver, pode mandar")).toBe("quer_ver");
+  });
+
+  it("antes do dono, só perfil no Google passa; recado e despedida sem pitch passam", () => {
+    expect(validarMensagemAngulo("Vi o perfil de vocês no Google, bem avaliado.\n\nFalo com o responsável pela empresa?", antesDoDono).ok).toBe(true);
+    expect(validarMensagemAngulo("Olá! Pode me passar o contato do responsável, por favor?", ctx({ recadoParaResponsavel: true, donoConfirmado: false })).ok).toBe(true);
+    expect(codigos("Recado: criei um site para ele ver.", ctx({ recadoParaResponsavel: true, donoConfirmado: false }))).toContain("recado_com_pitch");
+    expect(validarMensagemAngulo("Entendido, obrigado pelo retorno. Não te chamo mais por aqui.", ctx({ despedida: true, donoConfirmado: false })).ok).toBe(true);
+  });
+
+  it("dono dentro até dor/link passa; já tem site passa; undefined mantém o antigo", () => {
+    const donoDentro = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true });
+    expect(validarMensagemAngulo("Pesquisando vidraçaria em Curitiba, vi o perfil bem avaliado, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?", donoDentro).ok).toBe(true);
+    expect(validarMensagemAngulo("Sem site, quem busca vocês pode cair num concorrente que tem site.\n\nFaz sentido?", donoDentro).ok).toBe(true);
+    expect(validarMensagemAngulo(`Já criei um site com os dados públicos de vocês, base sem custo para apresentar.\n\n${site}\n\nO que achou?`, ctx({ estado: 2, donoConfirmado: true })).ok).toBe(true);
+    // Desfecho já_tem_site entra como donoConfirmado=true no turno inbound.
+    expect(classificarInboundAngulo("Já temos site, obrigado")).toBe("ja_tem_site");
+    expect(validarMensagemAngulo("Entendi que vocês já têm site, obrigado pelo retorno!", ctx({ estado: 4, donoConfirmado: true })).ok).toBe(true);
+    // Chamador antigo sem a flag: comportamento de antes.
+    expect(validarMensagemAngulo("Já criei um site com os dados públicos de vocês, base sem custo para apresentar.", ctx({ estado: 1 })).ok).toBe(true);
+  });
+
+  it("assistente/funcionário é atendente, não dono", () => {
+    expect(classificarInboundAngulo("Oi, sou assistente da dona")).toBe("atendente");
+    expect(classificarInboundAngulo("Quem fala é a Ana, assistente da Maria")).toBe("atendente");
+    expect(classificarInboundAngulo("Sou a assistente")).toBe("atendente");
+    expect(classificarInboundAngulo("Sou funcionário da loja")).toBe("atendente");
+    expect(classificarInboundAngulo("Aqui é a funcionária")).toBe("atendente");
+    expect(classificarInboundAngulo("Sou eu, pode falar comigo")).toBe("dono");
+    expect(classificarInboundAngulo("Você é um assistente virtual?")).not.toBe("atendente");
+  });
+
+  it("robô de horário é robô; humano falando do horário dele não é", () => {
+    expect(classificarInboundAngulo("Obrigado pelo contato! Nosso horário de atendimento é de segunda a sexta, das 8h às 18h.")).toBe("robo");
+    expect(classificarInboundAngulo("Estamos fora do horário de funcionamento. Retornaremos no próximo dia útil.")).toBe("robo");
+    expect(classificarInboundAngulo("Nosso horário: seg a sex, 8h às 18h.")).toBe("robo");
+    expect(classificarInboundAngulo("Meu horário hoje está apertado, pode falar")).not.toBe("robo");
+    expect(classificarInboundAngulo("Que horário você prefere?")).not.toBe("robo");
+    expect(classificarInboundAngulo("Sou eu, o dono. Nosso horário de almoço é meio-dia.")).toBe("dono");
+  });
+
+  it("bolha não parte no meio do nome: Dra. e inicial da empresa", () => {
+    const draParagrafos = dividirEmBolhas("Você consegue chamar a Dra.\n\nRaquel ou o responsável pela clínica?");
+    expect(draParagrafos).toContain("Dra. Raquel");
+    expect(draParagrafos.split("\n\n").some((b) => b.endsWith("Dra."))).toBe(false);
+    const draFrase = dividirEmBolhas("Você consegue chamar a Dra. Raquel ou o responsável pela clínica?");
+    expect(draFrase).toContain("Dra. Raquel");
+    expect(draFrase.split("\n\n").some((b) => b.endsWith("Dra."))).toBe(false);
+
+    const inicialParagrafos = dividirEmBolhas("Vi o perfil da Calhas E.\n\nM Funilaria no Google, nota 4,8.");
+    expect(inicialParagrafos).toContain("Calhas E. M Funilaria");
+    expect(inicialParagrafos.split("\n\n").some((b) => b.endsWith("E."))).toBe(false);
+    const inicialFrase = dividirEmBolhas("Vi o perfil da Calhas E. M Funilaria no Google. Falo com o responsável?");
+    expect(inicialFrase).toContain("Calhas E. M Funilaria");
+
+    // Vizinho sem regressão: frase normal continua partindo e o texto fica inteiro.
+    const normal = dividirEmBolhas("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
+    expect(normal).toContain("Falo com o responsável pela empresa?");
+    expect(normal.replace(/\n\n/g, " ")).toBe("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
+  });
+});

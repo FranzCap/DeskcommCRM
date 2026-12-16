@@ -5629,6 +5629,21 @@ async function executarTurnoDoAgente(
             recadoParaResponsavel: inboundEhRobo || desfechoAngulo === 'atendente',
             humanoRespondeuDepoisDoRecado: !inboundEhRobo,
             aberturaFria: false,
+            // Antes de o responsável confirmar, só "perfil no Google":
+            // pitch/site/link barrados mesmo com humano genérico ou
+            // atendente não classificado (vigia 16/dez). Quem abriu o
+            // assunto site/preço (confirmou sem site, pediu preço, já tem
+            // site) não é barrado; "quero ver" sozinho, sem confirmar o
+            // responsável, NÃO é exceção.
+            donoConfirmado:
+              Boolean(estadoAng?.dono_confirmado_em) ||
+              desfechoAngulo === 'dono' ||
+              desfechoAngulo === 'nome_dono' ||
+              desfechoAngulo === 'dono_quer_ver' ||
+              desfechoAngulo === 'dono_preco' ||
+              desfechoAngulo === 'confirmou_sem_site' ||
+              desfechoAngulo === 'preco' ||
+              desfechoAngulo === 'ja_tem_site',
             valorCliente: estadoAng?.valor_cliente ?? null,
           });
           if (!veredito.ok) {

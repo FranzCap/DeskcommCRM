@@ -316,6 +316,15 @@ export interface ContextoValidacao {
   linkJaEnviado?: boolean;
   /** Abertura fria (fila, sem resposta humana): link/preço/pitch barrados. */
   aberturaFria?: boolean;
+  /**
+   * O responsável já confirmou que é ele (ou o assunto site/preço já foi
+   * aberto por quem respondeu). `false` explícito = antes da confirmação:
+   * só "perfil no Google", nunca palavra "site", site já criado/base ou
+   * link (vigia 16/dez: pitch saiu para atendente/humano genérico porque
+   * a trava antiga só ligava com robô/atendente classificado).
+   * `undefined` mantém o comportamento antigo dos outros chamadores.
+   */
+  donoConfirmado?: boolean;
   /** Valor que o cliente considerou justo: fecha só se >= 497 (piso). */
   valorCliente?: number | null;
 }
@@ -340,7 +349,17 @@ function bolhas(textoMsg: string): string[] {
 
 const SAUDACAO = /^(bom dia|boa tarde|boa noite|ol[áa]|oi)(?=[\s!?,.:]|$)/i;
 
-/** Frases de um parágrafo, sem partir número (R$ 1.497, nota 4,7) nem URL. */
+/**
+ * Abreviação que não é fim de frase (vigia 16/dez: "chamar a Dra." /
+ * "Raquel..." saíram em bolhas separadas). O ponto vira \u0001 antes de
+ * fatiar e volta depois — nunca inventa nem apaga texto.
+ */
+const ABREVIACAO =
+  /\b(Dra|Dr|Sra|Sr|Srta|Profa|Prof|Av|Ltda|Cia|Obs|Aprox)\.(?=\s|$)/gi;
+/** Inicial maiúscula única ("Calhas E. M Funilaria") também não é fim de frase. */
+const INICIAL = /\b([A-ZÀ-Þ])\.(?=\s+[A-ZÀ-Þ0-9])/g;
+
+/** Frases de um parágrafo, sem partir número (R$ 1.497, nota 4,7), URL nem nome. */
 function frasesDe(paragrafo: string): string[] {
   const protegido = paragrafo
     // Link sem ponto final colava na frase seguinte (".../exemplo/ Você só
@@ -350,7 +369,9 @@ function frasesDe(paragrafo: string): string[] {
       const fim = u.endsWith(".") ? "." : "";
       return (fim ? u.slice(0, -1) : u).replace(/\./g, "\u0001") + fim;
     })
-    .replace(/(\d)\.(\d)/g, "$1\u0001$2");
+    .replace(/(\d)\.(\d)/g, "$1\u0001$2")
+    .replace(ABREVIACAO, "$1\u0001")
+    .replace(INICIAL, "$1\u0001");
   const partes = protegido.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [protegido];
   return partes.map((f) => f.replace(/\u0001/g, ".").trim()).filter(Boolean);
 }
@@ -372,8 +393,22 @@ export function dividirEmBolhas(
 ): string {
   // Despedida pós-recusa é UMA bolha por desenho, mesmo com 3 frases.
   if (opts.despedida) return bolhas(textoMsg).join(" ");
-  const saida: string[] = [];
+  // Parágrafo do modelo terminando em abreviação/inicial ("...chamar a
+  // Dra." / "Raquel ou o responsável...") é UM nome partido: junta com o
+  // próximo antes de dividir. Só troca a quebra por espaço.
+  const paragrafos: string[] = [];
   for (const paragrafo of bolhas(textoMsg)) {
+    const anterior = paragrafos[paragrafos.length - 1];
+    if (
+      anterior !== undefined &&
+      (/\b(?:Dra|Dr|Sra|Sr|Srta|Profa|Prof|Av|Ltda|Cia|Obs|Aprox)\.$/i.test(anterior) ||
+        /\b[A-ZÀ-Þ]\.$/.test(anterior))
+    )
+      paragrafos[paragrafos.length - 1] = `${anterior} ${paragrafo}`;
+    else paragrafos.push(paragrafo);
+  }
+  const saida: string[] = [];
+  for (const paragrafo of paragrafos) {
     let atual: string[] = [];
     const fechar = () => {
       if (atual.length > 0) saida.push(atual.join(" "));
@@ -487,6 +522,26 @@ export function validarMensagemAngulo(
   // Recado sem pitch também sem afirmar site: link/preço/palavra "site" vazam pitch.
   if (ctx.recadoParaResponsavel && !afirmaSite && (urls.length > 0 || /\bsite\b|R\$/i.test(t)))
     add("recado_com_pitch", "Recado para robô/atendente é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço.");
+
+  // Pitch antes do responsável confirmar (vigia 16/dez): quem respondeu
+  // ainda não confirmou ser o dono (atendente, humano genérico perguntando
+  // "sobre o que seria?") — antes disso é só "perfil no Google". Site já
+  // criado/base é o Passo 4, com o dono dentro. Recado já tem motivo
+  // próprio acima; `undefined` mantém os chamadores antigos.
+  if (ctx.donoConfirmado === false && !ctx.recadoParaResponsavel) {
+    const semUrls = t.replace(/https?:\/\/\S+/gi, " ");
+    const pitch =
+      afirmaSite ||
+      /\bsite\b/i.test(semUrls) ||
+      /\bj[áa]\s+(?:criei|montei|preparei|fiz|criad[oa]|pront[oa])\b/i.test(semUrls) ||
+      /\bbase\b[^.!?\n]{0,30}\b(?:pronta|criada|sem custo)\b/i.test(semUrls) ||
+      urls.length > 0;
+    if (pitch)
+      add(
+        "pitch_antes_responsavel",
+        "O responsável ainda não confirmou que é ele: sem palavra \"site\", sem site já criado/base e sem link. Reescreva falando só do perfil da empresa no Google e confirmando se você fala com o responsável.",
+      );
+  }
 
   // 4. Sem promessa de topo.
   if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,40}(google|topo|primeiro|ranking|posi[çc][ãa]o|nota|cliente|venda|resultado|aluno)|ranking[^.!?\n]{0,20}garant/i.test(t))
@@ -731,12 +786,20 @@ export function classificarInboundAngulo(
   const t = textoInbound.toLowerCase();
   if (/n[ãa]o tenho interesse|n[ãa]o quero|para de (?:mandar|enviar)|n[ãa]o me (?:mande|chame)|remova meu|descadastr|sem interesse/.test(t)) return "recusa";
   if (/digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica|obrigado pelo contato!?\s*(?:digite|escolha)/.test(t)) return "robo";
+  // Robô de horário (vigia 16/dez, Center Car): resposta automática de
+  // horário de atendimento/funcionamento. Conservador para não pegar
+  // humano falando do horário dele ("meu horário está apertado",
+  // "que horário você prefere?", "nosso horário de almoço").
+  if (/hor[áa]rio de (?:atendimento|funcionamento)|nosso hor[áa]rio\s*(?:de atendimento|de funcionamento|:|[ée]\b)|fora do (?:nosso )?hor[áa]rio|retornaremos/.test(t)) return "robo";
   if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site/.test(t)) return "ja_tem_site";
   if (/golpe|[ée] confi[áa]vel|como (?:sei|garante)|isso [ée] verdade|n[ãa]o confio/.test(t)) return "golpe";
   // Indicado: passou contato de quem decide (telefone ou "fala com o X").
   if (/(?:fala|fale|chama|procura) com (?:o|a) \w+|o (?:dono|respons[áa]vel) [ée] (?:o|a) \w+|(?:whats|telefone|n[úu]mero)(?: dele| dela)? [ée]?\s*[:\-]?\s*\(?\d{2}\)?\s*9?\d{4}/.test(t)) return "indicado";
+  // Assistente/funcionário também é atendente (vigia 16/dez: "sou
+  // assistente da dona" ouviu pitch como se fosse a dona).
   const ehAtendenteExplicito =
-    /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)/.test(t);
+    /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)|(?:sou|aqui [ée]|quem fala [ée])(?: a| o)? (?:assistente|funcion[áa]ri[oa])\b|assistente (?:da|do|de)\b/.test(t);
+  if (ehAtendenteExplicito) return "atendente";
   const ehDono =
     !ehAtendenteExplicito &&
     /sou eu|eu mesmo|eu sou o (?:dono|respons[áa]vel|propriet[áa]rio)|(?<!n[ãa]o )sou o (?:dono|respons[áa]vel|propriet[áa]rio)|aqui [ée] o (?:dono|respons[áa]vel)|pode falar comigo|fala comigo/.test(t);
