@@ -832,6 +832,13 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
         target,
         mensagemFixa,
         false,
+        undefined,
+        undefined,
+        undefined,
+        // Boas-vindas de cadastro é texto de código para quem acabou de
+        // assinar: sem o gate de repetição, que vetava a terceira parecida
+        // na janela do número e adiava por 1 h (medido 15/12/2026).
+        { semSpinning: true },
       );
       deps.log?.info('abordagem inicial enviada sem modelo (mensagem pronta do payload)', {
         job_id: job.id,
@@ -1824,6 +1831,15 @@ async function sendFixedOutbound(
    * ausente = passo de uma redação só e job antigo, byte a byte como antes.
    */
   variacoes?: readonly string[],
+  /**
+   * `semSpinning` desarma SÓ o gate de repetição. Quem pede é a abordagem
+   * inicial com mensagem pronta: texto de código para quem acabou de se
+   * cadastrar — a mesma aritmética do aviso de escalação (ver
+   * `GateContext.spinningEnforced`): a terceira boas-vindas parecida na
+   * janela do número era vetada como `mass_identical` e adiada por 1 h,
+   * medido em 15/12/2026. Pacing, teto diário, handoff e opt-out seguem.
+   */
+  opcoes?: { semSpinning?: boolean },
 ): Promise<EnvioFixoDesfecho> {
   const { tenantId, leadId, channelSessionId, conversationId } = target;
   const runLog = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
@@ -1940,6 +1956,7 @@ async function sendFixedOutbound(
     now: clock(),
     sleep: deps.sleep,
     lgpd: context.lgpd,
+    ...(opcoes?.semSpinning ? { enforceSpinning: false as const } : {}),
     ...(modelo !== undefined ? { isTemplate: true } : {}),
     ...(deps.knobs.disclosureMode !== undefined ? { disclosureMode: deps.knobs.disclosureMode } : {}),
     ...(camadaSemanticaLigada

@@ -231,6 +231,10 @@ describe('mensagem pronta da abordagem inicial sai sem modelo', () => {
     const fonte = readFileSync(join(__dirname, 'followup-turn.ts'), 'utf8');
     expect(fonte).toContain('const mensagemFixa = mensagemFixaDaAbordagemInicial(payload);');
     expect(fonte).toContain('abordagem inicial enviada sem modelo (mensagem pronta do payload)');
+    // Texto de código para quem acabou de assinar não cai no gate de
+    // repetição (terceira parecida na janela = veto mass_identical + 1 h).
+    expect(fonte).toContain('{ semSpinning: true }');
+    expect(fonte).toContain('enforceSpinning: false as const');
   });
 });
 
