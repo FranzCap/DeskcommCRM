@@ -43,6 +43,7 @@ import { deveCederTurnoAoRetorno } from '@/lib/followup/ceder-turno-ao-retorno';
 import { grupoLiberaIa } from '@/lib/grupos/ia-no-grupo';
 import { ehOperante } from '@/lib/organizacao/operante';
 import { varrerResiduoDoSilencioSeDevido } from './residuo-do-silencio';
+import { ehEncerramentoOuRecusa } from '@/lib/prospecting/encerramento';
 
 const DRAIN_CONSUMER = 'agent-engine';
 
@@ -441,6 +442,40 @@ async function processEvent(
   );
   if (jaRespondida[0]?.respondida === true) {
     log.info('drain: conversa já respondida depois do inbound — turno pulado (sem gasto)', {
+      event_id: event.id,
+      conversation_id: p.conversation_id,
+    });
+    return 'processado';
+  }
+
+  // ENCERRAMENTO/RECUSA DURANTE O SILÊNCIO NÃO ACORDA (vigia 11:27): a
+  // secretária encerrou "Agradecemos o contato" às 09:47 com o bot
+  // silenciado pelo envio manual; o evento adiado acordou às 10:47 e o
+  // agente insistiu "fico no aguardo". Despedida curta só NA HORA — depois
+  // do silêncio, despertar é só para lead sem resposta que espera resposta.
+  // A última inbound já é esta (anti-backlog acima): se ela encerra/recusa
+  // e chegou antes de o silêncio vencer, o evento morre sem turno.
+  const { rows: encerramentoAtrasado } = await pool.query<{
+    body: string | null;
+    inbound_em: string;
+    silencio_ate: string | null;
+  }>(
+    `select m.body, m.created_at as inbound_em, c.bot_silenced_until as silencio_ate
+       from messages m
+       join conversations c
+         on c.organization_id = m.organization_id and c.id = m.conversation_id
+      where m.organization_id = $1 and m.id = $2`,
+    [event.organization_id, p.inbound_message_id],
+  );
+  const enc = encerramentoAtrasado[0];
+  if (
+    enc?.body &&
+    enc.silencio_ate &&
+    ehEncerramentoOuRecusa(enc.body) &&
+    new Date(enc.inbound_em).getTime() <= new Date(enc.silencio_ate).getTime() &&
+    new Date(enc.silencio_ate).getTime() <= Date.now()
+  ) {
+    log.info('drain: encerramento/recusa durante o silêncio — não acorda depois (sem insistência)', {
       event_id: event.id,
       conversation_id: p.conversation_id,
     });

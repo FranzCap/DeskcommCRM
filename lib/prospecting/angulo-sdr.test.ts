@@ -440,6 +440,45 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
     const inicialFrase = dividirEmBolhas("Vi o perfil da Calhas E. M Funilaria no Google. Falo com o responsável?");
     expect(inicialFrase).toContain("Calhas E. M Funilaria");
 
+  it("encerramento é parada única e bolha em Dra. é barrada (vigia 11:27)", () => {
+    expect(classificarInboundAngulo("Agradecemos o contato")).toBe("encerramento");
+    expect(classificarInboundAngulo("Obrigado pelo contato! Digite 1 para falar com a recepção")).toBe("robo");
+    expect(patchDoDesfecho("encerramento", { estado: 0 }, agora)).toEqual({
+      estado: 4,
+      encerrado_em: agora,
+    });
+    const base = { estado: 4 as const, nomeAgente: "Franz", fatos, encerrado: true };
+    const insistencia = validarMensagemAngulo(
+      "Obrigado, Gizelle! Fico no aguardo por aqui se a Dra.\n\nRaquel puder me chamar. Bom dia a vocês",
+      base,
+    );
+    expect(insistencia.ok).toBe(false);
+    expect(insistencia.motivos.map((m) => m.codigo)).toContain("apos_encerramento");
+    expect(insistencia.motivos.map((m) => m.codigo)).toContain("bolha_termina_abreviacao");
+    // Despedida curta na hora passa; com "fico no aguardo" não.
+    expect(
+      validarMensagemAngulo("Entendido, obrigado pelo retorno. Tudo de bom para vocês!", {
+        ...base,
+        despedida: true,
+      }).ok,
+    ).toBe(true);
+    expect(
+      validarMensagemAngulo("Entendido! Fico no aguardo por aqui.", {
+        ...base,
+        despedida: true,
+      }).motivos.map((m) => m.codigo),
+    ).toContain("despedida_insistente");
+    // Send separado terminando em título também é barrado, fora do encerramento.
+    expect(
+      validarMensagemAngulo("Você consegue chamar a Dra.", {
+        estado: 0 as const,
+        nomeAgente: "Franz",
+        fatos,
+        donoConfirmado: false,
+      }).motivos.map((m) => m.codigo),
+    ).toContain("bolha_termina_abreviacao");
+  });
+
     // Vizinho sem regressão: frase normal continua partindo e o texto fica inteiro.
     const normal = dividirEmBolhas("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
     expect(normal).toContain("Falo com o responsável pela empresa?");

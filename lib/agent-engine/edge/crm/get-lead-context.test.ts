@@ -197,3 +197,12 @@ describe("getLeadContext — cartão de contato passado (decisor indicado)", () 
     expect(corpo).not.toContain("BEGIN:VCARD");
   });
 });
+
+describe("historicoComOModeloFixado — abertura + modelo não duplicam", () => {
+  it("mesma mensagem fixada duas vezes entra uma vez", async () => {
+    const { historicoComOModeloFixado } = await import("./get-lead-context");
+    const linha = (id: string, fixado: boolean) => ({ id, fixado }) as never;
+    const out = historicoComOModeloFixado([linha("in", false), linha("oferta", true), linha("oferta", true)]);
+    expect(out.map((l: { id: string }) => l.id)).toEqual(["oferta", "in"]);
+  });
+});

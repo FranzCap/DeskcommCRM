@@ -127,3 +127,15 @@ describe("o último modelo aprovado entra no histórico do agente", () => {
     expect(await contexto(c, 2)).toEqual(["OFERTA_NA_JANELA", "m2", "m3"]);
   });
 });
+
+describe("a abertura da fila entra no histórico (vigia 09:27)", () => {
+  it("abertura outbound antes da primeira inbound aparece antes da resposta", async () => {
+    const c = await novoContatoEConversa();
+    await mensagem(c, { direcao: "outbound", corpo: "Olá, tudo bem? Falo com o responsável pela Oficina?", ha: "2 days" });
+    await mensagem(c, { direcao: "inbound", corpo: "Sou o Carlos, pode falar" });
+    expect(await contexto(c)).toEqual([
+      "Olá, tudo bem? Falo com o responsável pela Oficina?",
+      "Sou o Carlos, pode falar",
+    ]);
+  });
+});

@@ -26,6 +26,7 @@
 import type pg from "pg";
 
 import { logger } from "@/lib/logger";
+import { ehEncerramentoDoLead, ehRecusaDoLead } from "./encerramento";
 import { DADOS_REAIS_DO_LEAD } from "@/lib/agent-engine/agent/negocio-do-followup";
 
 export type EstadoAngulo = 0 | 1 | 2 | 3 | 4;
@@ -48,6 +49,8 @@ export interface EstadoDesfechoAngulo {
   preco_insistido_em?: string;
   ocupado_hora?: string;
   recusou_em?: string;
+  /** Encerramento claro ("Agradecemos o contato"): parada única, vigia 11:27. */
+  encerrado_em?: string;
   despedida_enviada_em?: string;
   dor_mostrada_em?: string;
   link_enviado_em?: string;
@@ -233,6 +236,8 @@ export function blocoDoAngulo(input: {
 
   if (e?.recusou_em) {
     linhas.push("Ele RECUSOU: parada única. Uma despedida curta e respeitosa, sem pitch, sem link, sem preço — e nenhuma mensagem nova depois. Fora do follow-up.");
+  } else if (e?.encerrado_em) {
+    linhas.push("Ele ENCERROU (\"Agradecemos o contato\" e afins): no máximo uma despedida curta NA HORA, sem pitch, sem link, sem preço e sem \"fico no aguardo\". Nenhuma mensagem nova depois, nunca acordar após silêncio para insistir. Fora do follow-up.");
   } else if (e?.ja_tem_site_em) {
     linhas.push("Ele já tem site: não discuta nem repita que não achou. Agradeça, reconheça e encerre com respeito, fora do follow-up. Só mostre algo se ele pedir.");
   } else if (e?.recado_robo_em && !e?.dono_confirmado_em) {
@@ -340,7 +345,9 @@ export interface ContextoValidacao {
   /** Degrau 4 só no follow-up com objeção de preço + falta de cartão/dinheiro. */
   degrau4Permitido?: boolean;
   recusou?: boolean;
-  /** Esta mensagem é a despedida única pós-recusa. */
+  /** Encerramento claro já gravado: nenhuma mensagem nova (vigia 11:27). */
+  encerrado?: boolean;
+  /** Esta mensagem é a despedida única pós-recusa/encerramento, na hora. */
   despedida?: boolean;
   recadoRoboDeixado?: boolean;
   /**
@@ -599,6 +606,22 @@ export function validarMensagemAngulo(
   if (t === "") return { ok: false, motivos: [{ codigo: "vazio", mensagem: "Mensagem vazia." }] };
   const bs = bolhas(t);
 
+  // Bolha nunca termina em título/abreviação/inicial (vigia 11:27, 4ª vez:
+  // "se a Dra." / "Raquel puder me chamar"). O divisor junta parágrafos,
+  // mas send_message separado furava: aqui barra e o modelo reescreve com
+  // o nome inteiro na mesma bolha.
+  if (
+    bs.some(
+      (b) =>
+        /\b(?:Dra|Dr|Sra|Sr|Srta|Profa|Prof|Av|Ltda|Cia|Obs|Aprox)\.$/i.test(b) ||
+        /\b[A-ZÀ-Þ]\.$/.test(b),
+    )
+  )
+    add(
+      "bolha_termina_abreviacao",
+      "Bolha terminando em título/abreviação parte o nome (ex.: \"Dra.\" numa bolha e o nome na outra). Junte título e nome na mesma bolha e reescreva.",
+    );
+
   // Cópia literal da última saída depois de o lead responder algo novo
   // (vigia 10:27): não sai — o turno reescreve UMA vez respondendo ao que
   // ele disse; persistindo, vale o padrão do validador (versão segura, e
@@ -633,6 +656,12 @@ export function validarMensagemAngulo(
   // 7/8. Recusa = parada única; robô = um recado e silêncio.
   if (ctx.recusou && !ctx.despedida)
     add("apos_recusa", "O lead recusou: nenhuma mensagem nova nesta abordagem.");
+  // Encerramento claro = parada única igual (vigia 11:27): despedida curta
+  // só na hora; "fico no aguardo" depois é insistência e não sai.
+  if (ctx.encerrado && !ctx.despedida)
+    add("apos_encerramento", "O lead encerrou a conversa: nenhuma mensagem nova, nada de ficar no aguardo.");
+  if (ctx.despedida && /fico no aguardo|aguardando (?:o )?retorno|se puder me chamar/i.test(t))
+    add("despedida_insistente", "Despedida não deixa porta de insistência: nada de \"fico no aguardo\" nem \"se puder me chamar\". Agradeça curto e encerre.");
   if (ctx.recadoRoboDeixado && !ctx.humanoRespondeuDepoisDoRecado)
     add("segundo_recado_robo", "Recado ao robô/menu já foi deixado: silêncio até um humano responder.");
 
@@ -822,6 +851,8 @@ export function mensagemSeguraAngulo(input: {
 }): string {
   const e = input.estado;
   const link = input.fatos.siteUrl;
+  if (e?.encerrado_em && !e?.recusou_em)
+    return "Entendido, obrigado pelo retorno. Tudo de bom para vocês!";
   if (input.despedida || e?.recusou_em)
     return "Entendido, obrigado pelo retorno. Não te chamo mais por aqui. Tudo de bom para vocês!";
   // Atendente que trata (vigia 10:27): aceita o caminho dela e deixa UM
@@ -1018,7 +1049,7 @@ export async function gravarEstadoDoContexto(
 }
 
 export type DesfechoInbound =
-  | "recusa" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
+  | "recusa" | "encerramento" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
   | "atendente_que_trata"
   | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco"
   | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
@@ -1074,7 +1105,10 @@ export function classificarInboundAngulo(
   atual?: EstadoDesfechoAngulo | null,
 ): DesfechoInbound {
   const t = textoInbound.toLowerCase();
-  if (/n[ãa]o tenho interesse|n[ãa]o quero|para de (?:mandar|enviar)|n[ãa]o me (?:mande|chame)|remova meu|descadastr|sem interesse/.test(t)) return "recusa";
+  if (ehRecusaDoLead(textoInbound)) return "recusa";
+  // Encerramento claro (vigia 11:27): parada única igual à recusa. Menu
+  // automático que agradece e pede dígito continua robô (guarda no módulo).
+  if (ehEncerramentoDoLead(textoInbound)) return "encerramento";
   if (/digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica|obrigado pelo contato!?\s*(?:digite|escolha)/.test(t)) return "robo";
   // Robô de horário (vigia 16/dez, Center Car): resposta automática de
   // horário de atendimento/funcionamento. Conservador para não pegar
@@ -1176,6 +1210,8 @@ export function patchDoDesfecho(
   switch (desfecho) {
     case "recusa":
       return atual?.recusou_em ? null : { estado: 4, recusou_em: agoraIso };
+    case "encerramento":
+      return atual?.encerrado_em ? null : { estado: 4, encerrado_em: agoraIso };
     case "ja_tem_site":
       return { estado: 4, ja_tem_site_em: agoraIso };
     case "dono": {
@@ -1279,12 +1315,14 @@ export function classificarRajadaAngulo(
     const desfecho = classificarInboundAngulo(texto, estadoAtual);
     if (!desfecho) continue;
     const patch = patchDoDesfecho(desfecho, estadoAtual, agoraIso, texto);
-    if (desfechoFinal !== "recusa") desfechoFinal = desfecho;
+    if (desfechoFinal !== "recusa" && desfechoFinal !== "encerramento")
+      desfechoFinal = desfecho;
     if (patch) {
       patchFinal = { ...(patchFinal ?? {}), ...patch };
       estadoAtual = { estado: 0, ...(estadoAtual ?? {}), ...patch };
     }
-    if (desfecho === "recusa") desfechoFinal = "recusa";
+    if (desfecho === "recusa" || desfecho === "encerramento")
+      desfechoFinal = desfecho;
   }
   return { desfecho: desfechoFinal, patch: patchFinal };
 }

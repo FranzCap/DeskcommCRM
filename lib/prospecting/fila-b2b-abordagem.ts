@@ -504,6 +504,7 @@ export async function gerarAbordagemDaFila(
     precoPedido: Boolean(estadoAtual?.preco_pedido_em),
     precoInsistido: Boolean(estadoAtual?.preco_insistido_em),
     recusou: Boolean(estadoAtual?.recusou_em),
+    encerrado: Boolean(estadoAtual?.encerrado_em),
     aberturaFria: input.finalidade !== "followup",
     valorCliente: estadoAtual?.valor_cliente ?? null,
     recadoRoboDeixado: Boolean(estadoAtual?.recado_robo_em),

@@ -299,7 +299,19 @@ const MODELO_FIXADO_DIAS = 30;
 /** Ordem cronológica, sem a cópia fixada de um modelo que já está na janela. */
 export function historicoComOModeloFixado(linhasDaMaisNova: HistoryRow[]): HistoryRow[] {
   const naJanela = new Set(linhasDaMaisNova.filter((l) => !l.fixado && l.id).map((l) => l.id));
-  return linhasDaMaisNova.filter((l) => !(l.fixado && l.id && naJanela.has(l.id))).reverse();
+  // A mesma mensagem pode vir fixada duas vezes (modelo aprovado E abertura
+  // aguardando resposta): id repetido entra uma vez só.
+  const vistos = new Set<string>();
+  return linhasDaMaisNova
+    .filter((l) => {
+      if (l.fixado && l.id && naJanela.has(l.id)) return false;
+      if (l.id) {
+        if (vistos.has(l.id)) return false;
+        vistos.add(l.id);
+      }
+      return true;
+    })
+    .reverse();
 }
 
 /** Os `sent_via` que a tela rotula como uma PESSOA da equipe (`MessageBubble.senderLabel`). */

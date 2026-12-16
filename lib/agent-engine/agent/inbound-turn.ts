@@ -5587,7 +5587,7 @@ async function executarTurnoDoAgente(
         let body =
           !preview && contextoAngulo
             ? dividirEmBolhas(formatarParaWhatsApp(corpoDoModelo), {
-                despedida: desfechoAngulo === 'recusa',
+                despedida: desfechoAngulo === 'recusa' || desfechoAngulo === 'encerramento',
               })
             : formatarParaWhatsApp(corpoDoModelo);
         // O texto já existe mesmo se uma guarda barrar a candidata.
@@ -5629,7 +5629,8 @@ async function executarTurnoDoAgente(
             (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
           const estadoAng = contextoAngulo.estado;
           const despedida =
-            desfechoAngulo === 'recusa' && !estadoAng?.despedida_enviada_em;
+            (desfechoAngulo === 'recusa' || desfechoAngulo === 'encerramento') &&
+            !estadoAng?.despedida_enviada_em;
           // Atendente que se ofereceu para tratar (vigia 10:27): recado
           // curto permitido, pitch barrado, nunca repetir o pedido de
           // chamar o responsável.
@@ -5656,6 +5657,7 @@ async function executarTurnoDoAgente(
             precoPedido: Boolean(estadoAng?.preco_pedido_em),
             precoInsistido: Boolean(estadoAng?.preco_insistido_em),
             recusou: Boolean(estadoAng?.recusou_em) && !despedida,
+            encerrado: Boolean(estadoAng?.encerrado_em) && !despedida,
             despedida,
             recadoRoboDeixado: Boolean(estadoAng?.recado_robo_em) && inboundEhRobo,
             recadoParaResponsavel,
@@ -6721,7 +6723,9 @@ async function executarTurnoDoAgente(
               !contextoAngulo.estado?.recado_atendente_em
                 ? { recado_atendente_em: agoraIso }
                 : {}),
-              ...(desfechoAngulo === 'recusa' ? { despedida_enviada_em: agoraIso } : {}),
+              ...(desfechoAngulo === 'recusa' || desfechoAngulo === 'encerramento'
+                ? { despedida_enviada_em: agoraIso }
+                : {}),
             });
           }
           switch (outcome.kind) {

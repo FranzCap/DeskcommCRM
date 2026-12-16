@@ -39,6 +39,8 @@
  *     dispatch pelo caminho normal, e acordá-la aqui duplicaria a entrada.
  *     48h > 24h porque o silêncio pode ser longo: a mensagem pode ter chegado
  *     um dia antes de ele vencer e ainda ser conversa viva;
+ *   - última inbound não é encerramento/recusa ("Agradecemos o contato"):
+ *     quem encerrou não recebe insistência depois do silêncio (vigia 11:27);
  *   - sem resposta posterior, pela MESMA régua do já-respondida do drain:
  *     outbound não-`failed` sem `idempotency_key` (envio da fila —
  *     abordagem/follow-up — não é resposta ao inbound);
@@ -73,6 +75,7 @@ import type pg from 'pg';
 
 import type { Logger } from '../../obs/logger';
 import { STATUS_OPERANTE } from '@/lib/organizacao/operante';
+import { PADRAO_SQL_ENCERRAMENTO_OU_RECUSA } from '@/lib/prospecting/encerramento';
 
 /** Silêncio vencido há mais que isto é backlog velho — não acorda. */
 export const JANELA_DO_SILENCIO_VENCIDO_MS = 24 * 60 * 60 * 1000;
@@ -104,7 +107,7 @@ const SQL_DO_DESPERTAR = `
       join channel_sessions cs
         on cs.id = c.channel_session_id and cs.organization_id = c.organization_id
       join lateral (
-        select m.id, m.created_at
+        select m.id, m.created_at, m.body
           from messages m
          where m.organization_id = c.organization_id
            and m.conversation_id = c.id
@@ -125,6 +128,11 @@ const SQL_DO_DESPERTAR = `
        -- viva (48h). Inbound depois do silêncio tem dispatch próprio.
        and ultima.created_at >= $1::timestamptz - make_interval(secs => $3 / 1000.0)
        and ultima.created_at <= c.bot_silenced_until + interval '2 minutes'
+       -- Encerramento/recusa não acorda (vigia 11:27): "Agradecemos o
+       -- contato" durante o silêncio virou "fico no aguardo" 1h depois.
+       -- Despertar é só para lead sem resposta que espera resposta.
+       and coalesce(ultima.body, '') !~* $6
+       and coalesce(ultima.body, '') !~* '(digite [0-9]|menu|op[çc][ãa]o [0-9])'
        -- Organização operante, fora do modo external; canal ligado.
        and o.status = $5
        and (o.settings->>'ai_dispatch_mode') is distinct from 'external'
@@ -239,6 +247,7 @@ export async function varrerResiduoDoSilencio(
       JANELA_DA_INBOUND_MS,
       LOTE_DO_RESIDUO,
       STATUS_OPERANTE,
+      PADRAO_SQL_ENCERRAMENTO_OU_RECUSA,
     ]);
     await client.query('commit');
     for (const linha of rows) {
