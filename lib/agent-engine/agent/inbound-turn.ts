@@ -5677,6 +5677,10 @@ async function executarTurnoDoAgente(
             nomeEstranhado:
               desfechoAngulo === 'nome_estranhado' ||
               Boolean(estadoAng?.nome_estranhado_em),
+            duvidaDoLead: desfechoAngulo === 'duvida',
+            etapaPesquisa: Boolean(
+              estadoAng?.dono_nome && !estadoAng?.pesquisa_mostrada_em,
+            ),
             ultimasBolhasAgente: ultimaSaida.bolhas,
             leadRespondeuDesdeUltimaSaida: ultimaSaida.leadRespondeu,
             repeticaoPedidaPeloLead,

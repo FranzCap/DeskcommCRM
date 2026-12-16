@@ -77,6 +77,9 @@ export interface EstadoDesfechoAngulo {
   nome_indicado?: string;
   empresa_indicacao?: string;
   nome_perguntado_em?: string;
+  /** Dúvida do lead ("o que seria?", vigia 14:27): responder antes de repetir pergunta. */
+  duvida_em?: string;
+  duvida_respondida_em?: string;
   pesquisa_mostrada_em?: string;
   confirmou_sem_site_em?: string;
   dor_confirmada_em?: string;
@@ -249,7 +252,7 @@ export function blocoDoAngulo(input: {
     input.fatos.nota ? `nota ${input.fatos.nota}` : null,
     input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
   ].filter(Boolean).join(", ");
-  const pesquisa = `pesquisando ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, o perfil dele está bem avaliado${fatoReal ? ` (${fatoReal} — fato real do card, cite só o que está aqui)` : " (sem número conferido: não invente nota nem avaliação)"}, mas não achei site`;
+  const pesquisa = `pesquisando ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, o perfil dele está bem avaliado${fatoReal ? ` — CITE o número exato do card nesta resposta: ${fatoReal}; nunca só \"bem avaliado\" sem nota/número quando o card tem` : " (sem número conferido no card: NÃO diga \"bem avaliado\" nem invente nota/avaliação; diga só que achou o perfil no Google)"}, mas não achei site`;
 
   if (e?.recusou_em) {
     linhas.push("Ele RECUSOU: parada única. Uma despedida curta e respeitosa, sem pitch, sem link, sem preço — e nenhuma mensagem nova depois. Fora do follow-up.");
@@ -270,6 +273,12 @@ export function blocoDoAngulo(input: {
     );
   } else if (e?.ja_tem_site_em) {
     linhas.push("Ele já tem site no ar: não discuta nem repita que não achou. Agradeça, reconheça e peça o link só para corrigir o cadastro aqui, sem saída fácil (nada de \"não te incomodo mais\"): deixe a porta aberta com retorno se ele quiser comparar ou melhorar. Só mostre algo se ele pedir.");
+  } else if (e?.duvida_em && !e?.duvida_respondida_em && !e?.pesquisa_mostrada_em) {
+    // Vigia 14:27 (Edison): "O que seria Franz?" ouviu "Como é seu nome?"
+    // repetido, sem resposta. Dúvida se responde curto PRIMEIRO.
+    linhas.push(
+      `Ele fez uma pergunta em vez de dar o nome (ex.: "o que seria?"): responda a dúvida CURTO primeiro — sou ${input.nomeAgente ?? "o agente configurado"}, vi o perfil da empresa no Google e queria falar com o responsável sobre isso — e só então, na mesma resposta, pergunte o nome dele uma vez. NUNCA repita só "como é seu nome?" sem responder, e sem pitch de site/link/preço antes de ele confirmar.`,
+    );
   } else if (e?.atendente_que_trata_em && !e?.dono_confirmado_em && !e?.indicado_por) {
     // Vigia 10:27 + 13:27: ela se ofereceu para tratar e o agente repetiu o
     // pedido/recado já deixado (inclusive o recado deixado ao robô antes de
@@ -442,6 +451,10 @@ export interface ContextoValidacao {
   recadoJaDeixado?: boolean;
   /** Lead estranhou/corrigiu o nome da empresa: insistir no card é barrado. */
   nomeEstranhado?: boolean;
+  /** Lead fez pergunta ("o que seria?") neste inbound: responder antes do nome. */
+  duvidaDoLead?: boolean;
+  /** Etapa da pesquisa (nome dado, pesquisa não mostrada): fato com número. */
+  etapaPesquisa?: boolean;
 }
 
 export interface MotivoValidacao {
@@ -802,11 +815,40 @@ export function validarMensagemAngulo(
   if (
     (ctx.donoConfirmado === false || (ctx.atendenteQueTrata && ctx.donoConfirmado !== true)) &&
     !ctx.recadoParaResponsavel &&
-    (/\bnota\s*\d/i.test(t) || /\d[\d.]*\s*avalia[çc][õo]es/i.test(t))
+    (/\bnota\s*\d/i.test(t) || /\d[\d.]*\s*avalia[çc][õo]es/i.test(t) || /bem avaliado/i.test(t))
   )
     add(
       "fato_para_atendente",
       "Nota, avaliações e \"bem avaliado\" são fato do Passo 2, só com o responsável dentro. Para atendente, assunto é só o perfil da empresa no Google: tire o fato e responda curto ou encerre.",
+    );
+  // Fato fraco (vigia 14:27, Eduardo): nome dado, card TEM nota/número e a
+  // pesquisa saiu só "bem avaliado" — fato real é o número exato do card.
+  if (
+    ctx.etapaPesquisa &&
+    (ctx.fatos.nota || ctx.fatos.avaliacoes) &&
+    /bem avaliado|perfil/i.test(t) &&
+    !/\bnota\s*\d/i.test(t) &&
+    !/\d[\d.]*\s*avalia[çc][õo]es/i.test(t)
+  )
+    add(
+      "fato_fraco_sem_numero",
+      `Fato fraco: o card tem ${[ctx.fatos.nota ? `nota ${ctx.fatos.nota}` : null, ctx.fatos.avaliacoes ? `${ctx.fatos.avaliacoes} avaliações` : null].filter(Boolean).join(" e ")} — cite o número exato na pesquisa, nunca só "bem avaliado".`,
+    );
+  // Sem número no card, "bem avaliado" é fato fingido.
+  if (/bem avaliado/i.test(t) && !ctx.fatos.nota && !ctx.fatos.avaliacoes && !ctx.despedida)
+    add(
+      "fato_sem_numero_no_card",
+      "O card não tem nota nem nº de avaliações: não diga \"bem avaliado\" nem invente número; diga só que achou o perfil no Google.",
+    );
+  // Pergunta do nome repetida sem responder a dúvida (vigia 14:27, Edison).
+  if (
+    ctx.duvidaDoLead &&
+    /como [ée] (?:o )?seu nome|qual (?:[ée] )?(?:o )?seu nome|seu nome mesmo/i.test(t) &&
+    !/perfil[^.!?\n]{0,40}google|vi o perfil|pesquisando|ajudo empresas/i.test(t)
+  )
+    add(
+      "nome_sem_responder_duvida",
+      "Ele fez uma pergunta em vez de dar o nome: responda a dúvida curto primeiro (quem você é e que viu o perfil da empresa no Google) e só então pergunte o nome uma vez. Nunca repita só a pergunta do nome.",
     );
   // Insistir no nome do card depois de estranhado (vigia 13:27, PORTOSUL):
   // nunca é certo, com ou sem estado gravado.
@@ -947,6 +989,8 @@ export function mensagemSeguraAngulo(input: {
       : "Desculpa pela confusão! Como é o nome certo aí? É a mesma empresa do perfil no Google?";
   if (e?.site_em_criacao_em && !e?.link_enviado_em)
     return "Entendi, obrigado por me dizer! Quando o de vocês entra no ar?\n\nSe quiser, te mostro a base que já deixei pronta, sem custo, para você comparar antes de fechar. Posso te chamar no dia que combinarmos?";
+  if (e?.duvida_em && !e?.duvida_respondida_em && !e?.dono_nome)
+    return `Boa pergunta! Sou ${input.nomeAgente ?? "o agente"}. Vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?`;
   if (e?.atendente_que_trata_em && !e?.dono_confirmado_em)
     return e.recado_atendente_em || e.recado_robo_em
       ? "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?"
@@ -965,7 +1009,7 @@ export function mensagemSeguraAngulo(input: {
       input.fatos.nota ? `nota ${input.fatos.nota}` : null,
       input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
     ].filter(Boolean).join(", ");
-    return `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês bem avaliado${fato ? ` (${fato})` : ""}, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?`;
+    return `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês${fato ? ` bem avaliado, ${fato}` : " no Google"}, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?`;
   }
   if (e?.dono_confirmado_em && !e?.dono_nome)
     return `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Como é o seu nome?`;
@@ -1142,7 +1186,7 @@ export type DesfechoInbound =
   | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco"
   | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
   | "aceitou" | "quer_pensar" | "golpe" | "quer_mudar" | "indicado" | "humano"
-  | "nome_estranhado" | "site_em_criacao"
+  | "nome_estranhado" | "site_em_criacao" | "duvida"
   | null;
 
 const NAO_E_NOME = new Set([
@@ -1151,6 +1195,8 @@ const NAO_E_NOME = new Set([
   "obrigada", "ok", "certo", "entendi", "manda", "quero", "ver", "preço", "preco",
   "diretor", "diretora", "gerente", "sócio", "socia", "sócia", "proprietário",
   "proprietária", "dono", "dona", "responsável", "atendente", "assistente",
+  "consultora", "consultor", "vendedora", "vendedor", "recepcionista",
+  "secretária", "secretaria", "funcionária", "funcionaria", "colaboradora",
 ]);
 
 /** Nome que o dono disse ("meu nome é X", "sou o X", ou só "X" após a pergunta). */
@@ -1221,8 +1267,11 @@ export function classificarInboundAngulo(
   if (/(?:fala|fale|chama|procura) com (?:o|a) \w+|o (?:dono|respons[áa]vel) [ée] (?:o|a) \w+|(?:whats|telefone|n[úu]mero)(?: dele| dela)? [ée]?\s*[:\-]?\s*\(?\d{2}\)?\s*9?\d{4}/.test(t)) return "indicado";
   // Assistente/funcionário também é atendente (vigia 16/dez: "sou
   // assistente da dona" ouviu pitch como se fosse a dona).
+  // Consultora/vendedora/recepcionista também é atendente (vigia 14:27,
+  // Daiane: "sou a Daiane, consultora" virou dona pelo nome e ouviu nota +
+  // sem site como se fosse a dona; repetiu o fato no recado).
   const ehAtendenteExplicito =
-    /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)|(?:sou|aqui [ée]|quem fala [ée])(?: a| o)? (?:assistente|funcion[áa]ri[oa])\b|assistente (?:da|do|de)\b/.test(t);
+    /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente|consultora?|vendedora?|colaboradora?)|(?:sou|aqui [ée]|quem fala [ée])(?: a| o)? (?:assistente|funcion[áa]ri[oa])\b|assistente (?:da|do|de)\b|(?:sou|aqui [ée]|quem fala [ée])[^.!?\n]{0,40}\b(?:consultora?|vendedora?|recepcionista|secret[áa]ria|atendente|assistente|funcion[áa]ri[oa]|colaboradora?)\b|sou da equipe\b/.test(t);
   // Atendente que se oferece para tratar (vigia 10:27: "Pode ser comigo
   // sobre o site." ouviu o pedido de chamar a responsável repetido).
   // Caminho válido SEM virar dono: pitch segue barrado, recado curto
@@ -1238,6 +1287,10 @@ export function classificarInboundAngulo(
     (contextoAtendente && /\bpode falar comigo\b|\bfala comigo\b/.test(t));
   if (seOfereceParaTratar && !atual?.dono_confirmado_em) return "atendente_que_trata";
   if (ehAtendenteExplicito) return "atendente";
+  // Dúvida em vez do nome (vigia 14:27, Edison: "O que seria Franz?"):
+  // responder curto primeiro, nunca repetir só a pergunta do nome.
+  if (/o que seria|sobre o que (?:seria|[ée])|do que se trata|quem [ée] voc[êe]|o que voc[êe] quer|qual o motivo|como assim\?/.test(t) && !atual?.pesquisa_mostrada_em)
+    return "duvida";
   // Apresentação (vigia 09:27): nome dito ("sou o Carlos", "meu nome é
   // Carlos", "aqui é Carlos") ou cargo de quem decide (diretor/gerente/
   // sócio/proprietário) = dono dentro, mesmo sem a palavra "responsável"
@@ -1344,6 +1397,7 @@ export function patchDoDesfecho(
       return {
         estado: max(1),
         dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
+        ...(atual?.duvida_em ? { duvida_respondida_em: agoraIso } : {}),
         ...(atual?.dono_nome || nomeValido
           ? nomeValido && !atual?.dono_nome
             ? { dono_nome: nomeValido }
@@ -1356,6 +1410,7 @@ export function patchDoDesfecho(
       return {
         estado: max(1),
         dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
+        ...(atual?.duvida_em ? { duvida_respondida_em: agoraIso } : {}),
         ...(nome ? { dono_nome: nome } : {}),
       };
     }
@@ -1406,6 +1461,8 @@ export function patchDoDesfecho(
       return atual?.preco_pedido_em
         ? { preco_insistido_em: agoraIso }
         : { preco_pedido_em: agoraIso };
+    case "duvida":
+      return { duvida_em: agoraIso, duvida_respondida_em: undefined };
     case "atendente_que_trata":
       // Só marca o caminho; `recado_atendente_em` grava depois do envio
       // aceito (turno inbound), igual ao recado da atendente comum.

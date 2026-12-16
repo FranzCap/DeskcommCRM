@@ -389,7 +389,7 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
   });
 
   it("antes do dono, só perfil no Google passa; recado e despedida sem pitch passam", () => {
-    expect(validarMensagemAngulo("Vi o perfil de vocês no Google, bem avaliado.\n\nFalo com o responsável pela empresa?", antesDoDono).ok).toBe(true);
+    expect(validarMensagemAngulo("Vi o perfil de vocês no Google.\n\nFalo com o responsável pela empresa?", antesDoDono).ok).toBe(true);
     expect(validarMensagemAngulo("Olá! Pode me passar o contato do responsável, por favor?", ctx({ recadoParaResponsavel: true, donoConfirmado: false })).ok).toBe(true);
     expect(codigos("Recado: criei um site para ele ver.", ctx({ recadoParaResponsavel: true, donoConfirmado: false }))).toContain("recado_com_pitch");
     expect(validarMensagemAngulo("Entendido, obrigado pelo retorno. Não te chamo mais por aqui.", ctx({ despedida: true, donoConfirmado: false })).ok).toBe(true);
@@ -899,5 +899,67 @@ describe("vigia 13:27 — recado repetido, nome estranhado, site em criação", 
     const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(segura).toContain("Quando o de vocês entra no ar?");
     expect(segura).not.toMatch(/não te incomodo/i);
+  });
+});
+
+describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com número", () => {
+  const fatos = fatosDoBrief(custom81);
+  const codigos = (texto: string, c: ContextoValidacao) =>
+    validarMensagemAngulo(texto, c).motivos.map((m) => m.codigo);
+
+  it("consultora/vendedora é atendente, nunca dona pelo nome; fato para ela barra", () => {
+    for (const t of [
+      "Oi, sou a Daiane, consultora aqui da loja",
+      "Sou consultora de vendas",
+      "Quem fala é a Ana, vendedora",
+      "Sou da equipe, pode falar",
+    ])
+      expect(classificarInboundAngulo(t), t).toBe("atendente");
+    // Vizinhos: dono se apresentando continua dono.
+    expect(classificarInboundAngulo("Sou o Eduardo, sou eu o responsável")).toBe("nome_dono");
+    expect(classificarInboundAngulo("Aqui é o Carlos Silva, sou eu")).toBe("nome_dono");
+    const antes = ctx({ estado: 0, aberturaFria: false, donoConfirmado: false });
+    expect(codigos("Vocês estão bem avaliados, nota 5,0 com 29 avaliações, mas não encontrei um site. É isso mesmo?", antes)).toContain("fato_para_atendente");
+    expect(codigos("Vi o perfil de vocês bem avaliado no Google.", antes)).toContain("fato_para_atendente");
+    expect(validarMensagemAngulo("Obrigado, Daiane! É sobre o perfil da empresa no Google. Consigo falar com o responsável?", antes).ok).toBe(true);
+  });
+
+  it("dúvida em vez do nome: responde curto primeiro, repetir só o nome barra", () => {
+    for (const t of ["O que seria Franz?", "Sobre o que seria?", "Quem é você?", "Do que se trata?"])
+      expect(classificarInboundAngulo(t, { estado: 1, dono_confirmado_em: "x", nome_perguntado_em: "x" }), t).toBe("duvida");
+    const estado = { estado: 1 as const, dono_confirmado_em: "x", nome_perguntado_em: "x", duvida_em: "2026-12-16T13:40:00Z" };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("responda a dúvida CURTO primeiro");
+    const base = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, duvidaDoLead: true });
+    expect(codigos("Como é seu nome?", base)).toContain("nome_sem_responder_duvida");
+    expect(validarMensagemAngulo("Boa pergunta! Sou o Gabriel, vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?", base).ok).toBe(true);
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(segura).toContain("perfil da empresa");
+    expect(validarMensagemAngulo(segura, base).ok).toBe(true);
+    // Nome dado depois fecha a dúvida.
+    const patch = patchDoDesfecho("nome_dono", estado, "2026-12-16T13:41:00Z", "Sou o Edison");
+    expect(patch?.dono_nome).toBe("Edison");
+    expect(patch?.duvida_respondida_em).toBeTruthy();
+  });
+
+  it("Eduardo: nome dado + card com número = fato exato, bem avaliado sozinho barra; caminho dor/link", () => {
+    const estado = { estado: 1 as const, dono_nome: "Eduardo", dono_confirmado_em: "x" };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("CITE o número exato do card");
+    expect(bloco).toContain("nota 4,8");
+    const base = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, etapaPesquisa: true });
+    expect(codigos("Eduardo, vi o perfil de vocês bem avaliado, mas não achei o site. É isso mesmo?", base)).toContain("fato_fraco_sem_numero");
+    expect(validarMensagemAngulo("Eduardo, pesquisando vidraçaria em Curitiba, vi o perfil de vocês bem avaliado, nota 4,8 com 132 avaliações, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?", base).ok).toBe(true);
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(segura).toContain("nota 4,8");
+    expect(validarMensagemAngulo(segura, base).ok).toBe(true);
+    // Confirmou sem site: próxima etapa é dor, depois solução/link.
+    const confirmou = { ...estado, pesquisa_mostrada_em: "x", confirmou_sem_site_em: "x" };
+    expect(blocoDoAngulo({ nomeAgente: "Gabriel", estado: confirmou, fatos })).toContain("dor antes da solução");
+    // Sem número no card, bem avaliado é fato fingido.
+    const semNumero = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba", site_url: site });
+    expect(codigos("Vi o perfil bem avaliado, mas não achei site.", ctx({ estado: 1, donoConfirmado: true, fatos: semNumero }))).toContain("fato_sem_numero_no_card");
+    const seguraSem = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: semNumero });
+    expect(seguraSem).not.toContain("bem avaliado");
   });
 });
