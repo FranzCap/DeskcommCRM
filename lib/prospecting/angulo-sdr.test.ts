@@ -9,10 +9,10 @@ import {
   linhasDeDadosReais,
   mensagemSeguraAngulo,
   patchDoDesfecho,
-  regraAprendidaContradizTravaDura,
   validarMensagemAngulo,
   type ContextoValidacao,
 } from "./angulo-sdr";
+import { regraAprendidaContradizTravaDura } from "./trava-dura-aprendizado";
 
 const site = "https://app.seunegociofralib.site/sites/81/demo/";
 const custom81 = {

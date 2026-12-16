@@ -19,7 +19,7 @@ import {
   resolverAcervoDoAgente,
 } from "@/lib/ai/knowledge/busca";
 import { dataIsoNoFuso, fusoDaOrganizacao } from "@/lib/propostas/data-no-fuso";
-import { regraAprendidaContradizTravaDura } from "@/lib/prospecting/angulo-sdr";
+import { regraAprendidaContradizTravaDura } from "@/lib/prospecting/trava-dura-aprendizado";
 import type { McpToolDefinition } from "../types";
 
 // ---------------------------------------------------------------------------

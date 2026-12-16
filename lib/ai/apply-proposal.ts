@@ -10,7 +10,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { versionPayloadFrom } from "@/lib/ai/agents/duplicate";
 import { publishAgentVersion } from "@/lib/ai/agents/publish";
-import { regraAprendidaContradizTravaDura } from "@/lib/prospecting/angulo-sdr";
+import { regraAprendidaContradizTravaDura } from "@/lib/prospecting/trava-dura-aprendizado";
 
 /** Bullet entra como seção datável no FIM do prompt — diff auditável, nunca rewrite. */
 export function composeAppliedPrompt(basePrompt: string, bulletContent: string): string {

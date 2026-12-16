@@ -7,7 +7,7 @@
 import type pg from 'pg';
 
 import { extrairJsonDoTexto } from '@/lib/agent-engine/texto/extrair-json-do-texto';
-import { regraAprendidaContradizTravaDura } from '@/lib/prospecting/angulo-sdr';
+import { regraAprendidaContradizTravaDura } from '@/lib/prospecting/trava-dura-aprendizado';
 
 import { runModelCall, type LlmEdgeConfig } from '../edge/llm/run-model-call';
 import type { Logger } from '../obs/logger';
