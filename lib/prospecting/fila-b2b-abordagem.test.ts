@@ -301,7 +301,9 @@ describe("gerarAbordagemDaFila", () => {
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.texto).toContain("Maria da Cross me passou seu contato");
-      expect(res.texto).toContain("responsável pela Cross Experience?");
+      expect(res.texto).toContain("é você quem decide sobre a Cross Experience");
+      expect(res.texto).not.toMatch(/falo com o responsável/i);
+      expect(res.anguloPatch?.nome_indicado).toBe("João Cx");
       expect(res.texto).not.toContain("http");
       expect(res.anguloPatch?.indicado_por).toBe("Maria da Cross");
     }

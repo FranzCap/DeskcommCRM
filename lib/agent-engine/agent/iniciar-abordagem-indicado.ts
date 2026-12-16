@@ -430,6 +430,9 @@ export async function iniciarAbordagemIndicado(
     finalidade: "abordagem_inicial",
     indicacao: {
       indicado_por_nome: indicadoPorNome,
+      // Nome do indicado NÃO é descartado (vigia 09:27): vai no item para
+      // a abertura e o estado saberem quem decide.
+      nome_indicado: nomeIndicado,
       indicado_por_contact_id: remetenteContactId,
       conversa_origem_id: conversationId,
       mensagem_origem_id: input.mensagem_origem_id ?? null,

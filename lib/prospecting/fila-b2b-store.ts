@@ -30,7 +30,7 @@ import {
   type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
-import { gravarEstadoAngulo } from "./angulo-sdr";
+import { gravarEstadoAngulo, gravarEstadoAnguloContato } from "./angulo-sdr";
 import { loadChannelKnobs, recordSend } from "@/lib/agent-engine/pacing/store";
 import {
   idadeOperacionalDoNumeroDias,
@@ -1871,7 +1871,12 @@ export async function processarItemFilaB2BNoTick(
       envioAceito = true;
       // Estado por desfecho do ângulo: só agora, com o envio aceito no canal.
       if (!textoFixo && abordagem.ok && abordagem.anguloPatch) {
-        await gravarEstadoAngulo(pool, organizationId, item.lead_id, abordagem.anguloPatch);
+        // Indicado: estado no contato dele, não no card da empresa.
+        if (item.origin === "contato_indicado" && item.contact_id) {
+          await gravarEstadoAnguloContato(pool, organizationId, item.contact_id, abordagem.anguloPatch);
+        } else {
+          await gravarEstadoAngulo(pool, organizationId, item.lead_id, abordagem.anguloPatch);
+        }
       }
 
       // PACING_LEDGER (fila única, item 2): o envio da fila passa a contar

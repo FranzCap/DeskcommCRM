@@ -3,6 +3,7 @@ import {
   aberturaSdr,
   blocoDoAngulo,
   classificarInboundAngulo,
+  classificarRajadaAngulo,
   dividirEmBolhas,
   fatosDoBrief,
   linhasDeDadosReais,
@@ -456,5 +457,58 @@ describe("trava na origem do aprendizado (vigia 16/dez)", () => {
     expect(regraAprendidaContradizTravaDura("Nunca diga site para atendente; antes do responsável é só perfil no Google")).toBe(false);
     expect(regraAprendidaContradizTravaDura("Quando o dono confirmar e reconhecer a dor, apresente o site já criado sem custo")).toBe(false);
     expect(regraAprendidaContradizTravaDura("Se a atendente pedir, deixe recado curto sem pitch")).toBe(false);
+  });
+});
+
+describe("vigia 09:27 — indicado, já se apresentou, atendente", () => {
+  const fatos = fatosDoBrief(custom81);
+  it("abertura do indicado não re-pergunta responsável e usa o nome", () => {
+    const a = aberturaSdr("Oficina do Carlos", "Juliana", "Carlos Silva");
+    expect(a).toContain("Carlos");
+    expect(a).toContain("é você quem decide");
+    expect(a).not.toMatch(/falo com o responsável/i);
+    expect(aberturaSdr("Oficina", "Juliana")).not.toMatch(/responsável\?/i);
+  });
+  it("classificador aceita nome/cargo/sim após abertura", () => {
+    const aberto = { estado: 0 as const, abertura_em: "2026-12-16T12:00:00Z" };
+    for (const t of ["Sou o Carlos", "Meu nome é Carlos", "Aqui é Carlos", "Aqui é o Carlos", "Sou Carlos"])
+      expect(classificarInboundAngulo(t, aberto), t).toBe("nome_dono");
+    for (const t of ["Sou o diretor", "Sou gerente da loja", "Sou sócio", "Aqui é a proprietária"])
+      expect(classificarInboundAngulo(t, aberto), t).toBe("dono");
+    expect(classificarInboundAngulo("Sim", aberto)).toBe("dono");
+    expect(classificarInboundAngulo("Sim", { estado: 0, indicado_por: "Juliana" })).toBe("dono");
+    const patch = patchDoDesfecho("nome_dono", aberto, "2026-12-16T12:01:00Z", "Sou o Carlos");
+    expect(patch?.dono_nome).toBe("Carlos");
+    expect(patch?.dono_confirmado_em).toBeTruthy();
+  });
+  it("rajada inteira: oi + sou o Carlos grava dono e nome", () => {
+    const r = classificarRajadaAngulo(
+      ["Oi", "Sou o Carlos, pode falar"],
+      { estado: 0, abertura_em: "2026-12-16T12:00:00Z" },
+      "2026-12-16T12:01:00Z",
+    );
+    expect(r.patch?.dono_nome).toBe("Carlos");
+    expect(r.patch?.dono_confirmado_em).toBeTruthy();
+  });
+  it("atendente: brief agradece e encerra, validador barra repetição, segura não pede", () => {
+    const estado = { estado: 0 as const, recado_atendente_em: "2026-12-16T12:00:00Z" };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("NUNCA peça de novo");
+    const v = validarMensagemAngulo("Você consegue chamar o responsável ou me passar o contato dele?", {
+      estado: 0, nomeAgente: "Gabriel", fatos, naoRepetirResponsavel: true,
+    });
+    expect(v.motivos.map((m) => m.codigo)).toContain("repetiu_responsavel");
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos, recadoParaResponsavel: true });
+    expect(segura).not.toMatch(/contato|responsável/i);
+    // 3 respostas seguidas sem repetir
+    for (let i = 0; i < 3; i++)
+      expect(mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos })).toBe("Obrigado! Fico no aguardo por aqui.");
+  });
+  it("indicado: brief e segura nunca pedem responsável", () => {
+    const estado = { estado: 0 as const, indicado_por: "Juliana", nome_indicado: "Carlos", dono_nome: "Carlos" };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("nunca pergunte pelo responsável");
+    expect(mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: { estado: 0, indicado_por: "Juliana" }, fatos }))
+      .not.toMatch(/falo com o responsável/i);
   });
 });

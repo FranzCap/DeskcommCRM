@@ -151,8 +151,8 @@ export async function lerDadosDoLeadParaAbordagem(
   try {
     const [contato, lead] = await Promise.all([
       contactId
-        ? pool.query<{ name: string | null; display_name: string | null; city: string | null; state: string | null }>(
-            `SELECT name, display_name, city, state FROM public.contacts
+        ? pool.query<{ name: string | null; display_name: string | null; city: string | null; state: string | null; custom_fields: Record<string, unknown> | null }>(
+            `SELECT name, display_name, city, state, custom_fields FROM public.contacts
               WHERE organization_id = $1 AND id = $2 LIMIT 1`,
             [organizationId, contactId],
           )
@@ -196,7 +196,8 @@ export async function lerDadosDoLeadParaAbordagem(
       estado: c?.state?.trim() || null,
       camposDoNegocio,
       fatos: fatosDoBrief(custom),
-      estadoAngulo: lerEstadoAngulo(custom),
+      // Indicado: estado mora no contato; card da empresa é o fallback.
+      estadoAngulo: lerEstadoAngulo(c?.custom_fields ?? {}) ?? lerEstadoAngulo(custom),
       customFields: custom,
     };
   } catch (err) {
@@ -230,6 +231,8 @@ export async function comporIndicacaoParaBrief(
   const bruta = (item.indicacao ?? {}) as Record<string, unknown>;
   const indicadoPorNome =
     typeof bruta.indicado_por_nome === "string" ? bruta.indicado_por_nome.trim() : "";
+  const nomeIndicadoJsonb =
+    typeof bruta.nome_indicado === "string" ? bruta.nome_indicado.trim() : "";
   if (!indicadoPorNome) return null;
   try {
     const [lead, contato] = await Promise.all([
@@ -247,8 +250,8 @@ export async function comporIndicacaoParaBrief(
         : Promise.resolve({ rows: [] }),
     ]);
     const empresa = lead.rows[0]?.title?.trim() || "";
-    const nomeIndicado = nomeDoContato(contato.rows[0]) ?? "";
-    if (!empresa || !nomeIndicado) return null;
+    const nomeIndicado = nomeIndicadoJsonb || (nomeDoContato(contato.rows[0]) ?? "");
+    if (!empresa) return null;
     return { indicado_por_nome: indicadoPorNome, empresa, nome_indicado: nomeIndicado };
   } catch (err) {
     logger.warn("[fila-b2b] indicacao sem contexto para o brief; segue sem ela", {
@@ -297,7 +300,7 @@ function montarBriefDaAbordagem(
       linhas.push(`Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM): ${input.siteUrl}`);
     }
     linhas.push(
-      "Escreva a primeira mensagem seguindo o Estado 0 do seu roteiro, apresentando-se como quem foi indicado por essa pessoa.",
+      "Escreva a primeira mensagem seguindo o Estado 0 do seu roteiro, apresentando-se como quem foi indicado por essa pessoa. JÁ se sabe que o indicado é quem decide: nunca pergunte pelo responsável nem peça contato de outra pessoa.",
     );
   } else if (input.finalidade === "followup") {
     const dias =
@@ -397,11 +400,26 @@ export async function gerarAbordagemDaFila(
     const empresa = input.indicacao?.empresa ?? dados.nomeEmpresa;
     return {
       ok: true,
-      texto: aberturaSdr(empresa, input.indicacao?.indicado_por_nome),
+      texto: aberturaSdr(
+        empresa,
+        input.indicacao?.indicado_por_nome,
+        input.indicacao?.nome_indicado,
+      ),
       anguloPatch: {
         estado: 0,
         abertura_em: new Date().toISOString(),
-        ...(input.indicacao ? { indicado_por: input.indicacao.indicado_por_nome } : {}),
+        ...(input.indicacao
+          ? {
+              indicado_por: input.indicacao.indicado_por_nome,
+              ...(input.indicacao.nome_indicado
+                ? {
+                    nome_indicado: input.indicacao.nome_indicado,
+                    dono_nome: input.indicacao.nome_indicado,
+                  }
+                : {}),
+              empresa_indicacao: input.indicacao.empresa,
+            }
+          : {}),
       },
     };
   }
@@ -489,6 +507,14 @@ export async function gerarAbordagemDaFila(
     aberturaFria: input.finalidade !== "followup",
     valorCliente: estadoAtual?.valor_cliente ?? null,
     recadoRoboDeixado: Boolean(estadoAtual?.recado_robo_em),
+    naoRepetirResponsavel: Boolean(
+      estadoAtual?.dono_confirmado_em ||
+        estadoAtual?.dono_nome ||
+        estadoAtual?.indicado_por ||
+        estadoAtual?.recado_atendente_em ||
+        input.indicacao,
+    ),
+    donoConfirmado: Boolean(estadoAtual?.dono_confirmado_em || input.indicacao),
   };
   const limpar = (t: string): string => {
     let limpo = t.trim();

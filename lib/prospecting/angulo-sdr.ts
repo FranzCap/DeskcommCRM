@@ -46,6 +46,9 @@ export interface EstadoDesfechoAngulo {
   link_enviado_em?: string;
   abertura_em?: string;
   indicado_por?: string;
+  /** Nome do indicado (quem decide), gravado na indicação/abertura. */
+  nome_indicado?: string;
+  empresa_indicacao?: string;
   nome_perguntado_em?: string;
   pesquisa_mostrada_em?: string;
   confirmou_sem_site_em?: string;
@@ -173,12 +176,21 @@ export function ehContextoSdr(custom: Record<string, unknown> | null | undefined
 }
 
 /** Abertura fria do roteiro: SÓ isto, uma bolha, sem pitch/link/preço/nome. */
-export function aberturaSdr(empresa: string | null, indicadoPor?: string | null): string {
+export function aberturaSdr(
+  empresa: string | null,
+  indicadoPor?: string | null,
+  nomeIndicado?: string | null,
+): string {
+  // Indicado: já se sabe que é ele quem decide — abertura NUNCA re-pergunta
+  // o responsável (vigia 09:27: dizia "é você quem decide" e perguntava
+  // "falo com o responsável?" na mesma bolha).
+  if (indicadoPor?.trim()) {
+    const nome = nomeIndicado?.trim() ? `, ${nomeIndicado.trim().split(/\s+/)[0]}` : "";
+    const sobre = empresa?.trim() ? ` sobre a ${empresa.trim()}` : "";
+    return `Olá${nome}, tudo bem? ${indicadoPor.trim()} me passou seu contato e disse que é você quem decide${sobre}. Posso te contar rapidinho o motivo?`;
+  }
   const alvo = empresa?.trim() ? `o responsável pela ${empresa.trim()}` : "o responsável";
-  const origem = indicadoPor?.trim()
-    ? `${indicadoPor.trim()} me passou seu contato e disse que é você quem decide. `
-    : "";
-  return `Olá, tudo bem? ${origem}Falo com ${alvo}?`;
+  return `Olá, tudo bem? Falo com ${alvo}?`;
 }
 
 /** Bloco do ângulo para o brief (abertura e turno): nome, estado e a regra do link. */
@@ -198,7 +210,10 @@ export function blocoDoAngulo(input: {
     "Estado é guia: qualquer humano que não recusa avança. Se ele pular etapa (pedir para ver, preço, dizer que gostou), atenda na etapa dele sem voltar atrás nem repetir pergunta já respondida. Bolha curta separada por linha em branco, uma pergunta por vez.",
   );
   if (e?.dono_nome) linhas.push(`Responsável: ${e.dono_nome} (nome que ele disse). Use o nome dele.`);
-  if (e?.indicado_por) linhas.push(`Contato indicado por ${e.indicado_por}: cite quem indicou, nunca peça de novo o que já foi dado.`);
+  if (e?.indicado_por)
+    linhas.push(
+      `Contato indicado por ${e.indicado_por}${e.nome_indicado ? `, e quem decide é ${e.nome_indicado}` : ", e é ele quem decide"}: JÁ se sabe quem decide — nunca pergunte pelo responsável nem peça contato de outra pessoa. Cite quem indicou e avance (apresentação, pesquisa, dor, link conforme a etapa).`,
+    );
   if (e?.followups?.length) linhas.push(`Follow-ups já enviados: ${e.followups.join(", ")}. Fato já usado não repete; follow-up traz fato novo, sem repetir a abertura.`);
   if (!input.fatos.concorrenteConferido)
     linhas.push("Sem concorrente conferido no brief: nunca cite nome de concorrente; diga só \"concorrente aqui de perto\" e só afirme que ele tem site se isso estiver no brief.");
@@ -271,6 +286,14 @@ export function blocoDoAngulo(input: {
     linhas.push(
       `Ele disse o nome: responda usando o nome dele e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link, sem preço e sem dizer que criou site ainda.`,
     );
+  } else if (e?.recado_atendente_em && !e?.dono_confirmado_em && !e?.indicado_por) {
+    linhas.push(
+      "Recado com a atendente JÁ foi pedido: agradeça curto e encerre (\"Obrigado! Fico no aguardo por aqui.\"). NUNCA peça de novo o responsável nem o contato dele, em nenhum turno. Só volte a avançar se o responsável entrar ou ela passar o contato por conta própria.",
+    );
+  } else if (e?.indicado_por && !e?.pesquisa_mostrada_em && !e?.dono_nome) {
+    linhas.push(
+      `Ele foi indicado como quem decide: NÃO pergunte pelo responsável. Apresente-se (sou ${input.nomeAgente ?? "o agente configurado"}), cite quem indicou e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link e sem preço ainda.`,
+    );
   } else if (e?.dono_confirmado_em && !e?.dono_nome) {
     linhas.push(
       `O responsável JÁ entrou ("sou eu"): NÃO peça o responsável de novo. Responda só: prazer, sou ${input.nomeAgente ?? "o agente configurado"}, e pergunte como é o nome dele. Uma bolha curta, sem pitch, sem link, sem preço.`,
@@ -327,6 +350,12 @@ export interface ContextoValidacao {
   donoConfirmado?: boolean;
   /** Valor que o cliente considerou justo: fecha só se >= 497 (piso). */
   valorCliente?: number | null;
+  /**
+   * Já se sabe quem decide (dono confirmou/disse nome, indicado) ou o
+   * recado com a atendente já foi pedido: repetir pergunta pelo
+   * responsável ou pedir o contato dele de novo é barrado (vigia 09:27).
+   */
+  naoRepetirResponsavel?: boolean;
 }
 
 export interface MotivoValidacao {
@@ -543,6 +572,19 @@ export function validarMensagemAngulo(
       );
   }
 
+  // Repetição do responsável/contato quando já se sabe quem decide ou o
+  // recado já foi pedido (vigia 09:27: atendente ouvia o mesmo pedido em
+  // todo turno; indicado ouvia "falo com o responsável?" depois de "é você
+  // quem decide").
+  if (
+    ctx.naoRepetirResponsavel &&
+    (/falo com o respons[áa]vel|quem [ée] o respons[áa]vel|quem decide a[íi]|consegue chamar o respons[áa]vel|chamar o respons[áa]vel|passar o contato (?:dele|dela|do respons[áa]vel|da respons[áa]vel|do dono|da dona)|contato do respons[áa]vel|telefone do respons[áa]vel|whats(?:app)? do respons[áa]vel|me passa o (?:contato|telefone|n[úu]mero)/i.test(t))
+  )
+    add(
+      "repetiu_responsavel",
+      "Já se sabe quem decide ou o recado já foi pedido: nunca pergunte de novo pelo responsável nem peça o contato dele. Agradeça curto e encerre, ou avance na etapa (apresentação, pesquisa, dor, link).",
+    );
+
   // 4. Sem promessa de topo.
   if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,40}(google|topo|primeiro|ranking|posi[çc][ãa]o|nota|cliente|venda|resultado|aluno)|ranking[^.!?\n]{0,20}garant/i.test(t))
     add("promessa_de_topo", "Nunca garanta posição, nota, cliente ou resultado; fale em autoridade e chance com o tempo.");
@@ -682,6 +724,9 @@ export function mensagemSeguraAngulo(input: {
   const link = input.fatos.siteUrl;
   if (input.despedida || e?.recusou_em)
     return "Entendido, obrigado pelo retorno. Não te chamo mais por aqui. Tudo de bom para vocês!";
+  // Recado já pedido: segura agradece e encerra, nunca pede de novo.
+  if (e?.recado_atendente_em && !e?.dono_confirmado_em)
+    return "Obrigado! Fico no aguardo por aqui.";
   if (input.recadoParaResponsavel)
     return "Olá! Pode me passar o contato do responsável, por favor? Queria falar direto com ele.";
   if (e?.quer_ver_em && link && !e?.link_enviado_em)
@@ -703,6 +748,10 @@ export function mensagemSeguraAngulo(input: {
     return "Eu já criei um site com os dados públicos e serviços de vocês, e dá para deixar do seu jeito com logo, cores e fotos. A base é sem custo para apresentar.\n\nQuer que eu te mande para você ver?";
   if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em)
     return "Um site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros ou 5% à vista no Pix, com domínio e hospedagem de 1 ano. Você só paga depois de deixar do seu jeito e aprovar.\n\nPrefere parcelado ou à vista?";
+  if (e?.indicado_por)
+    return `Obrigado pela resposta! ${e.indicado_por} me passou seu contato dizendo que é você quem decide. Posso te contar rapidinho o motivo?`;
+  if (e?.dono_confirmado_em || e?.dono_nome)
+    return `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Posso te contar rapidinho o que eu vi do perfil de vocês no Google?`;
   return "Obrigado pela resposta! Falo com o responsável pela empresa?";
 }
 
@@ -713,6 +762,12 @@ export interface ContextoAnguloLead {
   custom: Record<string, unknown>;
   fatos: FatosDoBrief;
   estado: EstadoDesfechoAngulo | null;
+  /**
+   * Indicado: o estado mora no CONTATO indicado (custom_fields), não no
+   * card da empresa — senão o patch do indicado vaza para a conversa da
+   * empresa e o card do indicado nasce vazio sem contexto SDR (vigia 09:27).
+   */
+  contatoIdEstado?: string;
 }
 
 /** Lead mais recente do contato (mesma regra do bloco do negócio). Nunca lança. */
@@ -729,8 +784,59 @@ export async function carregarContextoAnguloPorContato(
       [organizationId, contactId],
     );
     const row = rows?.[0];
+    const custom = row?.custom_fields ?? {};
+    if (row && ehContextoSdr(custom)) {
+      return { leadId: row.id, custom, fatos: fatosDoBrief(custom), estado: lerEstadoAngulo(custom) };
+    }
+    // INDICADO (vigia 09:27): o item da fila aponta lead=empresa de origem
+    // e contato=indicado; o card do indicado nasce vazio (sem site_url nem
+    // estado) e o contexto SDR vinha null — sem roteiro, sem validador, sem
+    // indicação. Resolve pelo item: site/dados da empresa, estado do
+    // contato indicado (sintetizado da indicação enquanto não gravado).
+    const item = await pool.query<{
+      lead_id: string;
+      site_url: string | null;
+      indicacao: Record<string, unknown> | null;
+      empresa_custom: Record<string, unknown> | null;
+      empresa_title: string | null;
+      contato_custom: Record<string, unknown> | null;
+      contato_nome: string | null;
+    }>(
+      `select q.lead_id, q.site_url, q.indicacao,
+              l.custom_fields as empresa_custom, l.title as empresa_title,
+              c.custom_fields as contato_custom,
+              coalesce(c.name, c.display_name) as contato_nome
+         from prospecting_queue_items q
+         left join crm_leads l on l.id = q.lead_id and l.organization_id = q.organization_id
+         left join contacts c on c.id = q.contact_id and c.organization_id = q.organization_id
+        where q.organization_id = $1 and q.contact_id = $2
+          and q.origin = 'contato_indicado'
+        order by q.created_at desc limit 1`,
+      [organizationId, contactId],
+    );
+    const it = item.rows?.[0];
+    if (it) {
+      const empresaCustom = it.empresa_custom ?? {};
+      const indicacao = it.indicacao ?? {};
+      const indicadoPor = texto(indicacao.indicado_por_nome);
+      const nomeIndicado = texto(indicacao.nome_indicado) ?? texto(it.contato_nome);
+      const estadoContato = lerEstadoAngulo(it.contato_custom ?? {});
+      const estado: EstadoDesfechoAngulo = {
+        estado: 0,
+        ...(indicadoPor ? { indicado_por: indicadoPor } : {}),
+        ...(nomeIndicado ? { nome_indicado: nomeIndicado, dono_nome: nomeIndicado } : {}),
+        ...(it.empresa_title ? { empresa_indicacao: it.empresa_title } : {}),
+        ...(estadoContato ?? {}),
+      };
+      return {
+        leadId: it.lead_id,
+        custom: empresaCustom,
+        fatos: fatosDoBrief(empresaCustom, it.site_url),
+        estado,
+        contatoIdEstado: contactId,
+      };
+    }
     if (!row) return null;
-    const custom = row.custom_fields ?? {};
     return { leadId: row.id, custom, fatos: fatosDoBrief(custom), estado: lerEstadoAngulo(custom) };
   } catch (err) {
     logger.warn("[angulo-sdr] contexto do lead não lido; turno segue sem o ângulo", {
@@ -766,6 +872,43 @@ export async function gravarEstadoAngulo(
   }
 }
 
+/** Merge na chave `angulo_sdr` do CONTATO indicado. Nunca lança. */
+export async function gravarEstadoAnguloContato(
+  pool: Pick<pg.Pool, "query">,
+  organizationId: string,
+  contactId: string,
+  patch: Partial<EstadoDesfechoAngulo>,
+): Promise<void> {
+  try {
+    await pool.query(
+      `UPDATE public.contacts
+          SET custom_fields = coalesce(custom_fields, '{}'::jsonb)
+            || jsonb_build_object('angulo_sdr',
+                 coalesce(custom_fields->'angulo_sdr', '{}'::jsonb) || $3::jsonb)
+        WHERE organization_id = $1 AND id = $2`,
+      [organizationId, contactId, JSON.stringify(patch)],
+    );
+  } catch (err) {
+    logger.warn("[angulo-sdr] estado do indicado não gravado (best-effort)", {
+      organization_id: organizationId,
+      contact_id: contactId,
+      error: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+    });
+  }
+}
+
+/** Grava no destino certo do contexto (contato indicado ou card do lead). */
+export async function gravarEstadoDoContexto(
+  pool: Pick<pg.Pool, "query">,
+  organizationId: string,
+  contexto: ContextoAnguloLead,
+  patch: Partial<EstadoDesfechoAngulo>,
+): Promise<void> {
+  if (contexto.contatoIdEstado)
+    return gravarEstadoAnguloContato(pool, organizationId, contexto.contatoIdEstado, patch);
+  return gravarEstadoAngulo(pool, organizationId, contexto.leadId, patch);
+}
+
 export type DesfechoInbound =
   | "recusa" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
   | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco"
@@ -777,13 +920,21 @@ const NAO_E_NOME = new Set([
   "sim", "não", "nao", "oi", "olá", "ola", "bom", "dia", "tarde", "noite",
   "pode", "falar", "fala", "comigo", "sou", "eu", "mesmo", "pois", "obrigado",
   "obrigada", "ok", "certo", "entendi", "manda", "quero", "ver", "preço", "preco",
+  "diretor", "diretora", "gerente", "sócio", "socia", "sócia", "proprietário",
+  "proprietária", "dono", "dona", "responsável", "atendente", "assistente",
 ]);
 
 /** Nome que o dono disse ("meu nome é X", "sou o X", ou só "X" após a pergunta). */
 export function extrairNomeDono(textoInbound: string): string | null {
   const t = textoInbound.trim().replace(/[.!]+$/, "");
-  const declarado = t.match(/(?:meu nome [ée]|me chamo|sou o|sou a|aqui [ée] o|aqui [ée] a)\s+([A-ZÀ-Þ][\wÀ-ÿ]+(?:\s+[A-ZÀ-Þ][\wÀ-ÿ]+)?)/i);
-  if (declarado?.[1] && !NAO_E_NOME.has(declarado[1].toLowerCase())) return declarado[1];
+  const declarado = t.match(/(?:meu nome [ée]|me chamo|quem fala [ée](?: o| a)?|aqui [ée](?: o| a)?|sou(?: o| a)?)\s+([A-ZÀ-Þ][\wÀ-ÿ]+(?:\s+[A-ZÀ-Þ][\wÀ-ÿ]+)?)/i);
+  if (declarado?.[1]) {
+    const brutas = declarado[1].split(/\s+/);
+    if (brutas[0] && NAO_E_NOME.has(brutas[0].toLowerCase())) return null;
+    const partes = brutas.filter((w) => !NAO_E_NOME.has(w.toLowerCase()));
+    if (partes.length > 0 && partes[0] && !NAO_E_NOME.has(partes[0].toLowerCase()))
+      return partes.join(" ");
+  }
   if (/^[A-Za-zÀ-ÿ]+(?:\s+[A-Za-zÀ-ÿ]+){0,2}$/.test(t)) {
     const palavras = t.split(/\s+/);
     if (palavras.every((w) => !NAO_E_NOME.has(w.toLowerCase())))
@@ -830,9 +981,21 @@ export function classificarInboundAngulo(
   const ehAtendenteExplicito =
     /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)|(?:sou|aqui [ée]|quem fala [ée])(?: a| o)? (?:assistente|funcion[áa]ri[oa])\b|assistente (?:da|do|de)\b/.test(t);
   if (ehAtendenteExplicito) return "atendente";
+  // Apresentação (vigia 09:27): nome dito ("sou o Carlos", "meu nome é
+  // Carlos", "aqui é Carlos") ou cargo de quem decide (diretor/gerente/
+  // sócio/proprietário) = dono dentro, mesmo sem a palavra "responsável"
+  // e mesmo sem o nome ter sido perguntado.
+  const nomeDeclarado = /(?:meu nome [ée]|me chamo|quem fala [ée](?: o| a)?|aqui [ée](?: o| a)?|sou(?: o| a)?)\s+[a-zà-ÿ]{2,}/.test(t)
+    ? extrairNomeDono(textoInbound)
+    : null;
+  const ehCargoDecisor =
+    !ehAtendenteExplicito &&
+    /(?:sou|aqui [ée]|quem fala [ée])(?: o| a)? (?:diretor|diretora|gerente|s[óo]ci[oa]|propriet[áa]ri[oa]|dono|dona|respons[áa]vel)\b/.test(t);
   const ehDono =
     !ehAtendenteExplicito &&
-    /sou eu|eu mesmo|eu sou o (?:dono|respons[áa]vel|propriet[áa]rio)|(?<!n[ãa]o )sou o (?:dono|respons[áa]vel|propriet[áa]rio)|aqui [ée] o (?:dono|respons[áa]vel)|pode falar comigo|fala comigo/.test(t);
+    (/sou eu|eu mesmo|eu sou o (?:dono|respons[áa]vel|propriet[áa]rio)|(?<!n[ãa]o )sou o (?:dono|respons[áa]vel|propriet[áa]rio)|aqui [ée] o (?:dono|respons[áa]vel)|pode falar comigo|fala comigo/.test(t) ||
+      ehCargoDecisor ||
+      nomeDeclarado !== null);
   const confirmouSemSite =
     /n[ãa]o (?:tenho|temos|tem|possui|possu[íi]mos) (?:um )?site|sem site mesmo|realmente n[ãa]o (?:tenho|temos)|[ée] de prop[óo]sito|n[ãa]o tenho mesmo|isso mesmo,? n[ãa]o/.test(t);
   const querVer =
@@ -853,9 +1016,19 @@ export function classificarInboundAngulo(
   if (querVer) return "quer_ver";
   if (pediuPreco) return "preco";
   if (/agora n[ãa]o posso|estou ocupado|no meio do (?:servi[çc]o|atendimento)|depois eu (?:vejo|falo)/.test(t)) return "ocupado";
-  // Nome do dono: só depois de perguntado, e nunca palavra de conversa.
+  // Nome do dono: declarado vale sempre (não só depois de perguntado);
+  // nome solto só depois da pergunta. Nunca palavra de conversa.
+  if (!atual?.dono_nome && nomeDeclarado) return "nome_dono";
   if (atual?.nome_perguntado_em && !atual?.dono_nome && extrairNomeDono(textoInbound)) return "nome_dono";
   if (ehDono) return "dono";
+  // "Sim" logo depois da abertura que pergunta o responsável (ou da
+  // abertura do indicado) é o dono confirmando — não humano genérico.
+  if (
+    (atual?.abertura_em || atual?.indicado_por) &&
+    !atual?.dono_confirmado_em &&
+    /^(sim|isso|isso mesmo|sou|sou eu|eu|pode falar|fala comigo)\b/.test(t.trim())
+  )
+    return "dono";
   if (/vou (?:repassar|passar|chamar)|ele n[ãa]o est[áa]|o respons[áa]vel n[ãa]o|quem fala [ée] a|atendente|n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)/.test(t)) return "atendente";
   if (atual?.pesquisa_mostrada_em && !atual?.confirmou_sem_site_em &&
       /^(sim|isso|verdade|pois [ée]|faz sentido|[ée] verdade|realmente|exatamente|pior que [ée])\b/.test(t.trim()))
@@ -882,12 +1055,19 @@ export function patchDoDesfecho(
       return atual?.recusou_em ? null : { estado: 4, recusou_em: agoraIso };
     case "ja_tem_site":
       return { estado: 4, ja_tem_site_em: agoraIso };
-    case "dono":
+    case "dono": {
+      const nome = textoInbound ? extrairNomeDono(textoInbound) : null;
+      const nomeValido = nome && nome.split(/\s+/).length <= 2 ? nome : null;
       return {
         estado: max(1),
         dono_confirmado_em: atual?.dono_confirmado_em ?? agoraIso,
-        ...(atual?.dono_nome ? {} : { nome_perguntado_em: atual?.nome_perguntado_em ?? agoraIso }),
+        ...(atual?.dono_nome || nomeValido
+          ? nomeValido && !atual?.dono_nome
+            ? { dono_nome: nomeValido }
+            : {}
+          : { nome_perguntado_em: atual?.nome_perguntado_em ?? agoraIso }),
       };
+    }
     case "nome_dono": {
       const nome = textoInbound ? extrairNomeDono(textoInbound) : null;
       return {
@@ -948,4 +1128,34 @@ export function patchDoDesfecho(
     default:
       return null;
   }
+}
+
+/**
+ * Rajada inteira (vigia 09:27): o drain coalesce a rajada no job da
+ * primeira mensagem e só ela era classificada — "oi" + "sou o Carlos"
+ * perdia a apresentação. Classifica cada mensagem em sequência, com o
+ * estado já atualizado pela anterior, e devolve o desfecho final + patch
+ * mesclado. Recusa em qualquer mensagem da rajada vence (parada única).
+ */
+export function classificarRajadaAngulo(
+  textos: readonly string[],
+  atual: EstadoDesfechoAngulo | null,
+  agoraIso: string,
+): { desfecho: DesfechoInbound; patch: Partial<EstadoDesfechoAngulo> | null } {
+  let estadoAtual = atual;
+  let desfechoFinal: DesfechoInbound = null;
+  let patchFinal: Partial<EstadoDesfechoAngulo> | null = null;
+  for (const texto of textos) {
+    if (!texto.trim()) continue;
+    const desfecho = classificarInboundAngulo(texto, estadoAtual);
+    if (!desfecho) continue;
+    const patch = patchDoDesfecho(desfecho, estadoAtual, agoraIso, texto);
+    if (desfechoFinal !== "recusa") desfechoFinal = desfecho;
+    if (patch) {
+      patchFinal = { ...(patchFinal ?? {}), ...patch };
+      estadoAtual = { estado: 0, ...(estadoAtual ?? {}), ...patch };
+    }
+    if (desfecho === "recusa") desfechoFinal = "recusa";
+  }
+  return { desfecho: desfechoFinal, patch: patchFinal };
 }

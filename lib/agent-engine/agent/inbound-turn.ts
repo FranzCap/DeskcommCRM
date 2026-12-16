@@ -108,11 +108,10 @@ import {
   blocoDoAngulo,
   carregarContextoAnguloPorContato,
   dividirEmBolhas,
-  classificarInboundAngulo,
+  classificarRajadaAngulo,
   ehContextoSdr,
-  gravarEstadoAngulo,
+  gravarEstadoDoContexto,
   mensagemSeguraAngulo,
-  patchDoDesfecho,
   validarMensagemAngulo,
   type ContextoAnguloLead,
 } from '@/lib/prospecting/angulo-sdr';
@@ -4618,7 +4617,7 @@ async function executarTurnoDoAgente(
               // trilho serial (teto de consultas em voo). Só em contexto SDR
               // (site gerado/estado gravado) — conversa comum não muda.
               const contexto = await carregarContextoAnguloPorContato(pool, tenantId, leadId);
-              if (!contexto || !ehContextoSdr(contexto.custom)) {
+              if (!contexto || (!ehContextoSdr(contexto.custom) && !contexto.contatoIdEstado)) {
                 return [origem, negocio, null, null] as const;
               }
               const copia = await carregarCopiaDoTenant(pool, tenantId).catch(() => null);
@@ -4633,14 +4632,22 @@ async function executarTurnoDoAgente(
               // "Estado 0" no turno do "sou eu mesmo" e repetir o pedido
               // do responsável. A gravação do patch segue no ponto de
               // sempre, logo abaixo do trilho.
-              const patchPrevio = mensagemDoJob
-                ? patchDoDesfecho(
-                    classificarInboundAngulo(mensagemDoJob, contexto.estado),
-                    contexto.estado,
-                    new Date().toISOString(),
-                    mensagemDoJob,
-                  )
-                : null;
+              // Rajada inteira: "oi" + "sou o Carlos" classifica a
+              // apresentação, não só a primeira mensagem (vigia 09:27).
+              const textosRajada =
+                inboundsPendentes.length > 0
+                  ? inboundsPendentes
+                  : mensagemDoJob
+                    ? [mensagemDoJob]
+                    : [];
+              const patchPrevio =
+                textosRajada.length > 0
+                  ? classificarRajadaAngulo(
+                      textosRajada,
+                      contexto.estado,
+                      new Date().toISOString(),
+                    ).patch
+                  : null;
               const bloco = blocoDoAngulo({
                 nomeAgente,
                 estado: patchPrevio
@@ -4693,13 +4700,18 @@ async function executarTurnoDoAgente(
   // já tem site, recusa, ocupado) ANTES do modelo escrever — o validador do
   // send_message lê daqui. Robô usa a detecção existente (`ehRespostaDeRobo`
   // sobre o histórico) somada à classificação conservadora do módulo.
-  let desfechoAngulo: ReturnType<typeof classificarInboundAngulo> = null;
+  let desfechoAngulo: ReturnType<typeof classificarRajadaAngulo>["desfecho"] = null;
   let vetosAnguloNoTurno = 0;
   if (!preview && contextoAngulo && mensagemDoJob) {
-    desfechoAngulo = classificarInboundAngulo(mensagemDoJob, contextoAngulo.estado);
-    const patch = patchDoDesfecho(desfechoAngulo, contextoAngulo.estado, new Date().toISOString(), mensagemDoJob);
+    const rajada = classificarRajadaAngulo(
+      inboundsPendentes.length > 0 ? inboundsPendentes : [mensagemDoJob],
+      contextoAngulo.estado,
+      new Date().toISOString(),
+    );
+    desfechoAngulo = rajada.desfecho;
+    const patch = rajada.patch;
     if (patch) {
-      await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, patch);
+      await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, patch);
       contextoAngulo = {
         ...contextoAngulo,
         estado: { estado: 0, ...(contextoAngulo.estado ?? {}), ...patch },
@@ -5626,7 +5638,15 @@ async function executarTurnoDoAgente(
             recusou: Boolean(estadoAng?.recusou_em) && !despedida,
             despedida,
             recadoRoboDeixado: Boolean(estadoAng?.recado_robo_em) && inboundEhRobo,
-            recadoParaResponsavel: inboundEhRobo || desfechoAngulo === 'atendente',
+            recadoParaResponsavel:
+              inboundEhRobo ||
+              (desfechoAngulo === 'atendente' && !estadoAng?.recado_atendente_em),
+            naoRepetirResponsavel: Boolean(
+              estadoAng?.dono_confirmado_em ||
+                estadoAng?.dono_nome ||
+                estadoAng?.indicado_por ||
+                estadoAng?.recado_atendente_em,
+            ),
             humanoRespondeuDepoisDoRecado: !inboundEhRobo,
             aberturaFria: false,
             // Antes de o responsável confirmar, só "perfil no Google":
@@ -5637,6 +5657,7 @@ async function executarTurnoDoAgente(
             // responsável, NÃO é exceção.
             donoConfirmado:
               Boolean(estadoAng?.dono_confirmado_em) ||
+              Boolean(estadoAng?.indicado_por) ||
               desfechoAngulo === 'dono' ||
               desfechoAngulo === 'nome_dono' ||
               desfechoAngulo === 'dono_quer_ver' ||
@@ -5653,7 +5674,7 @@ async function executarTurnoDoAgente(
               codigos,
               vetos: vetosAnguloNoTurno,
             });
-            await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, {
+            await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, {
               validacao: [
                 ...(estadoAng?.validacao ?? []),
                 {
@@ -5681,7 +5702,9 @@ async function executarTurnoDoAgente(
               nomeAgente: nomeAgenteAngulo,
               estado: estadoAng,
               fatos: contextoAngulo.fatos,
-              recadoParaResponsavel: inboundEhRobo || desfechoAngulo === 'atendente',
+              recadoParaResponsavel:
+                inboundEhRobo ||
+                (desfechoAngulo === 'atendente' && !estadoAng?.recado_atendente_em),
               despedida,
             });
             runLog.warn('validador do ângulo: 2º veto virou versão segura que avança', { codigos });
@@ -6635,7 +6658,7 @@ async function executarTurnoDoAgente(
               (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
             const siteUrlAng = contextoAngulo.fatos.siteUrl;
             const linkSaiu = Boolean(siteUrlAng && body.includes(siteUrlAng));
-            await gravarEstadoAngulo(pool, tenantId, contextoAngulo.leadId, {
+            await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, {
               ...(linkSaiu
                 ? { link_enviado_em: agoraIso, estado: Math.max(contextoAngulo.estado?.estado ?? 0, 2) as 0 | 1 | 2 | 3 | 4 }
                 : {}),

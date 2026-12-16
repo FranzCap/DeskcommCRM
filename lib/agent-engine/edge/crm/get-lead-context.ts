@@ -284,6 +284,18 @@ interface HistoryRow {
  */
 const MODELO_FIXADO_DIAS = 30;
 
+/**
+ * A ABERTURA DA FILA ENTRA NO HISTÓRICO (vigia 09:27, 16/16 conversas): a
+ * abertura sai antes da primeira inbound, e `service_started_at` nasce na
+ * primeira inbound — a janela `outbound >= service_started_at` cortava a
+ * própria abertura que o lead está respondendo, e o agente re-perguntava o
+ * responsável sem ver que já tinha perguntado. A última outbound anterior
+ * ao atendimento, sem nenhuma inbound entre ela e o início do atendimento
+ * (é a mensagem aguardando esta resposta) e dentro de 30 dias, entra
+ * fixada igual ao modelo aprovado. Outbound de atendimento antigo já
+ * respondido NÃO volta: houve inbound depois dela.
+ */
+
 /** Ordem cronológica, sem a cópia fixada de um modelo que já está na janela. */
 export function historicoComOModeloFixado(linhasDaMaisNova: HistoryRow[]): HistoryRow[] {
   const naJanela = new Set(linhasDaMaisNova.filter((l) => !l.fixado && l.id).map((l) => l.id));
@@ -466,6 +478,22 @@ export async function getLeadContext(
                    and direction = 'outbound' and type = 'template'
                    and sent_at >= now() - make_interval(days => $4::int)
                  order by sent_at desc, id desc
+                 limit 1)
+                union all
+                (select m.id, m.direction, m.type, m.body, m.media_url, m.media_storage_path, m.media_mime,
+                        m.media_derived_text, m.sent_at, m.metadata, m.sent_via, m.sent_by_user_id, m.sent_on_behalf_of_user_id, true as fixado
+                 from messages m
+                 join conversations c on c.organization_id = $1 and c.id = $2
+                 where m.organization_id = $1 and m.conversation_id = $2
+                   and m.direction = 'outbound'
+                   and m.sent_at < c.service_started_at
+                   and m.sent_at >= now() - make_interval(days => $4::int)
+                   and not exists (select 1 from messages i
+                     where i.organization_id = $1 and i.conversation_id = $2
+                       and i.direction = 'inbound'
+                       and i.sent_at > m.sent_at
+                       and i.sent_at < c.service_started_at)
+                 order by m.sent_at desc, m.id desc
                  limit 1)
                ) h
                order by sent_at desc, id desc`,
