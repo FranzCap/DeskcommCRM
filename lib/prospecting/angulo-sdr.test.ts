@@ -1111,3 +1111,116 @@ describe("objeção suave contorna, recusa seca para (dono 16/dez 14:45)", () =>
     expect(bloco).toContain("despedida curta");
   });
 });
+
+describe("resposta vaga pós-pesquisa + card com site (Luiz, elétrica, 16/dez)", () => {
+  const agora = "2026-12-16T11:30:00.000Z";
+  const linkLuiz = "https://app.seunegociofralib.site/sites/81/eletricista-encanador-lz/";
+  const fatosLuiz = fatosDoBrief({
+    cidade: "campinas",
+    segmento: "Eletricista",
+    avaliacao: "5,0",
+    qtd_avaliacoes: "353",
+    tem_site: "sim",
+    site_atual_url: "https://luishzorgetto.com.br/",
+    site_url: linkLuiz,
+  });
+  const donoPesquisa = {
+    estado: 1 as const,
+    abertura_em: agora,
+    dono_confirmado_em: agora,
+    dono_nome: "Luiz",
+    pesquisa_mostrada_em: agora,
+  };
+  const codigos = (texto: string, c: ContextoValidacao) =>
+    validarMensagemAngulo(texto, c).motivos.map((m) => m.codigo);
+
+  it("conversa exata: estranhamento e vaga viram contorno, não null nem parada", () => {
+    for (const t of ["Não achou ?", "A sua busca foi por onde ?", "Está tudo certo sim"])
+      expect(classificarInboundAngulo(t, donoPesquisa), t).toBe("objecao_resposta_vaga");
+    const patch = patchDoDesfecho("objecao_resposta_vaga", donoPesquisa, agora);
+    expect(patch?.objecao_em).toBe(agora);
+    expect(patch?.objecao_tipo).toBe("resposta_vaga");
+    expect(patch?.estado).not.toBe(4);
+    expect(patch?.recusou_em).toBeUndefined();
+    // Variantes vagas no mesmo estado.
+    for (const t of ["Já está bom assim", "Tá bom assim", "Deixa assim", "Onde você buscou?"])
+      expect(classificarInboundAngulo(t, donoPesquisa), t).toBe("objecao_resposta_vaga");
+  });
+
+  it("guardas: sem dono dentro ou sem pesquisa, vaga não vira contorno com link", () => {
+    expect(classificarInboundAngulo("Está tudo certo sim", { estado: 0 })).not.toBe("objecao_resposta_vaga");
+    expect(
+      classificarInboundAngulo("Não achou?", { estado: 1, dono_confirmado_em: agora, dono_nome: "Luiz" }),
+    ).not.toBe("objecao_resposta_vaga");
+    expect(
+      classificarInboundAngulo("Está tudo certo sim", { estado: 1, pesquisa_mostrada_em: agora }),
+    ).not.toBe("objecao_resposta_vaga");
+    // Avanço e recusa seca vizinhos não viram vaga.
+    expect(classificarInboundAngulo("Está tudo certo, pode mandar o link", donoPesquisa)).toBe("quer_ver");
+    expect(classificarInboundAngulo("Não me mande mais mensagem", donoPesquisa)).toBe("recusa");
+    expect(classificarInboundAngulo("Sou a Ana, consultora aqui", donoPesquisa)).toBe("atendente");
+  });
+
+  it("segunda vaga depois do contorno é repetição: despedida e silêncio", () => {
+    const contornada = {
+      ...donoPesquisa,
+      estado: 2 as const,
+      objecao_em: agora,
+      objecao_tipo: "resposta_vaga" as const,
+      objecao_contornada_em: agora,
+      link_enviado_em: agora,
+    };
+    expect(classificarInboundAngulo("Está tudo certo sim", contornada)).toBe("objecao_repetida");
+    expect(classificarInboundAngulo("Não achou?", contornada)).toBe("objecao_repetida");
+  });
+
+  it("card com site: pesquisa reconhece e compara, nunca afirma não achei", () => {
+    const estadoNome = { estado: 1 as const, dono_confirmado_em: agora, dono_nome: "Luiz" };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: estadoNome, fatos: fatosLuiz });
+    expect(bloco).toContain("já têm site");
+    expect(bloco).toContain("NUNCA diga que não achou site");
+    expect(bloco).toContain("comparar sem custo");
+    expect(bloco).toContain(linkLuiz);
+    expect(bloco).not.toContain("mas não achei site");
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: estadoNome, fatos: fatosLuiz });
+    expect(segura).toContain("já têm site");
+    expect(segura).toContain(linkLuiz);
+    expect(segura).not.toContain("não achei");
+    expect(
+      validarMensagemAngulo(segura, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosLuiz })).ok,
+    ).toBe(true);
+  });
+
+  it("validador barra negar site do card e as saídas reais do caso", () => {
+    const c = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, fatos: fatosLuiz });
+    expect(codigos("Não, não achei o site de vocês na busca.", c)).toContain("negou_site_do_card");
+    expect(codigos("Vocês ainda não têm site?", c)).toContain("negou_site_do_card");
+    const contornoCtx = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosLuiz });
+    expect(
+      codigos("Se você já tem um, me manda o link aqui pra eu conferir?\n\nSe estiver tudo certo, não te incomodo mais.", contornoCtx),
+    ).toContain("saida_facil");
+    expect(codigos("Perfeito, Luiz. Então não te incomodo mais.", contornoCtx)).toContain("aceitou_objecao");
+  });
+
+  it("bloco e segura do contorno vago: responde curto, dor, comparar, link uma vez", () => {
+    const estado = { ...donoPesquisa, objecao_em: agora, objecao_tipo: "resposta_vaga" as const };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosLuiz });
+    expect(bloco).toContain("CONTORNE a objeção");
+    expect(bloco).toContain("busca foi no Google");
+    expect(bloco).toContain("reconheça o site atual");
+    expect(bloco).toContain(linkLuiz);
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosLuiz });
+    expect(segura).toContain("já têm site");
+    expect(segura).toContain("concorrente");
+    expect(segura).toContain("sem custo");
+    expect(segura.split(linkLuiz).length - 1).toBe(1);
+    expect(
+      validarMensagemAngulo(segura, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosLuiz })).ok,
+    ).toBe(true);
+    // Sem site no card, vaga também contorna sem inventar reconhecimento.
+    const fatosSem = fatosDoBrief({ cidade: "campinas", segmento: "Eletricista", site_url: linkLuiz });
+    const seguraSem = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosSem });
+    expect(seguraSem).toContain("está tudo certo");
+    expect(seguraSem).toContain(linkLuiz);
+  });
+});

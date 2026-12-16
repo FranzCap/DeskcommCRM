@@ -5695,6 +5695,7 @@ async function executarTurnoDoAgente(
               !objecaoContornadaNoTurno &&
               (desfechoAngulo === 'objecao_nao_precisa' ||
                 desfechoAngulo === 'objecao_nao_quero' ||
+                desfechoAngulo === 'objecao_resposta_vaga' ||
                 desfechoAngulo === 'ja_tem_site' ||
                 desfechoAngulo === 'site_em_criacao'),
             etapaPesquisa: Boolean(
@@ -5730,7 +5731,8 @@ async function executarTurnoDoAgente(
               desfechoAngulo === 'ja_tem_site' ||
               desfechoAngulo === 'site_em_criacao' ||
               desfechoAngulo === 'objecao_nao_precisa' ||
-              desfechoAngulo === 'objecao_nao_quero',
+              desfechoAngulo === 'objecao_nao_quero' ||
+              desfechoAngulo === 'objecao_resposta_vaga',
             valorCliente: estadoAng?.valor_cliente ?? null,
           });
           if (!veredito.ok) {
@@ -6789,6 +6791,7 @@ async function executarTurnoDoAgente(
               // virar despedida (sem loop) e a dor como mostrada.
               ...((desfechoAngulo === 'objecao_nao_precisa' ||
                 desfechoAngulo === 'objecao_nao_quero' ||
+                desfechoAngulo === 'objecao_resposta_vaga' ||
                 desfechoAngulo === 'ja_tem_site' ||
                 desfechoAngulo === 'site_em_criacao') &&
               !contextoAngulo.estado?.objecao_contornada_em
@@ -6803,6 +6806,7 @@ async function executarTurnoDoAgente(
             if (
               desfechoAngulo === 'objecao_nao_precisa' ||
               desfechoAngulo === 'objecao_nao_quero' ||
+              desfechoAngulo === 'objecao_resposta_vaga' ||
               desfechoAngulo === 'ja_tem_site' ||
               desfechoAngulo === 'site_em_criacao'
             )

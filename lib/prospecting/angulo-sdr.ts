@@ -67,12 +67,14 @@ export interface EstadoDesfechoAngulo {
    * site quase pronto ou "não quero" ditos UMA vez não encerram — o SDR
    * contorna na hora (reconhecer, dor, comparar sem custo, link real,
    * próximo passo). `objecao_contornada_em` grava depois do envio aceito
-   * do contorno; objeção suave de novo depois disso é repetição: uma
+   * do contorno; resposta vaga/estranhamento depois da pesquisa com o
+   * dono dentro (Luiz, elétrica, 16/dez) entra no mesmo contorno. Objeção
+   * suave de novo depois disso é repetição: uma
    * despedida respeitosa e silêncio, sem loop. Recusa seca ("não me
    * mande mais") continua parada única desde a primeira vez.
    */
   objecao_em?: string;
-  objecao_tipo?: "nao_precisa" | "ja_tem_site" | "site_em_criacao" | "nao_quero";
+  objecao_tipo?: "nao_precisa" | "ja_tem_site" | "site_em_criacao" | "nao_quero" | "resposta_vaga";
   objecao_contornada_em?: string;
   objecao_repetida_em?: string;
   preco_pedido_em?: string;
@@ -265,7 +267,13 @@ export function blocoDoAngulo(input: {
     input.fatos.nota ? `nota ${input.fatos.nota}` : null,
     input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
   ].filter(Boolean).join(", ");
-  const pesquisa = `pesquisando ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, o perfil dele está bem avaliado${fatoReal ? ` — CITE o número exato do card nesta resposta: ${fatoReal}; nunca só \"bem avaliado\" sem nota/número quando o card tem` : " (sem número conferido no card: NÃO diga \"bem avaliado\" nem invente nota/avaliação; diga só que achou o perfil no Google)"}, mas não achei site`;
+  const pesquisaBase = `pesquisando ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, o perfil dele está bem avaliado${fatoReal ? ` — CITE o número exato do card nesta resposta: ${fatoReal}; nunca só \"bem avaliado\" sem nota/número quando o card tem` : " (sem número conferido no card: NÃO diga \"bem avaliado\" nem invente nota/avaliação; diga só que achou o perfil no Google)"}`;
+  // Card diz que JÁ TEM site (Luiz, elétrica, 16/dez): afirmar "não achei
+  // site" contra o próprio card nasceu a conversa errada. Reconhece o
+  // site atual e compara — nunca nega o card.
+  const pesquisa = input.fatos.temSite === true
+    ? `${pesquisaBase}, e o card confirma que vocês já têm site — reconheça o site atual, NUNCA diga que não achou site nem pergunte se têm site`
+    : `${pesquisaBase}, mas não achei site`;
 
   if (e?.recusou_em) {
     linhas.push("Ele RECUSOU: parada única. Uma despedida curta e respeitosa, sem pitch, sem link, sem preço — e nenhuma mensagem nova depois. Fora do follow-up.");
@@ -288,7 +296,9 @@ export function blocoDoAngulo(input: {
           ? "O site dele está EM CRIAÇÃO, ainda não está no ar: reconheça, pergunte quando entra no ar (sem falar mal de quem está fazendo)"
           : e.objecao_tipo === "nao_precisa"
             ? "Ele disse que não precisa: reconheça sem discutir"
-            : "Ele disse que não quer: reconheça sem discutir";
+              : e.objecao_tipo === "resposta_vaga"
+                ? `Ele respondeu vago ou estranhou a busca depois da pesquisa (\"não achou?\", \"busca foi por onde?\", \"está tudo certo\"): responda curto o que ele perguntou — a busca foi no Google por ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""} e o perfil bem avaliado você achou${input.fatos.temSite === true ? "; o card confirma que ele já tem site, então reconheça o site atual e NUNCA repita que não achou site" : ""} — sem discutir, sem pedir o link dele e sem oferecer saída`
+                : "Ele disse que não quer: reconheça sem discutir";
     linhas.push(
       `${reconhece} e CONTORNE a objeção nesta resposta, em bolhas curtas: 1) dor — concorrente aqui de perto tem site, quem busca no Google pode cair nele e ele fica atrás em autoridade com cliente novo; 2) comparar sem custo — a base já está pronta para ele comparar, sem custo e sem compromisso de fechar; ${link && !e?.link_enviado_em ? `3) mande o link real dele NESTA resposta, em bolha própria — ${link}; 4) próximo passo com pergunta/dia (o que achou, posso te chamar amanhã?).` : link ? "3) o link já foi enviado: aponte para ele comparar por lá, sem mandar de novo; 4) próximo passo com pergunta/dia (o que achou, posso te chamar amanhã?)." : "3) sem link real no brief: NÃO invente link nem afirme site pronto — ofereça mostrar a base sem custo para comparar; 4) próximo passo com dia (me diz um dia bom que eu te mando)."} NUNCA agradeça e encerre, nunca peça o link do site dele e nunca dê saída fácil ("se mudar de ideia", "não te incomodo mais"). Se ele repetir a objeção depois deste contorno, aí sim é despedida respeitosa e silêncio.`,
     );
@@ -377,7 +387,9 @@ export function blocoDoAngulo(input: {
     linhas.push("A pesquisa já foi contada: responda ao que ele disse sem repetir. Confirmando que não tem site, a próxima etapa é a dor do concorrente. Quem pede para ver ou preço é atendido na hora.");
   } else if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
     linhas.push(
-      `Ele disse o nome: responda usando o nome dele e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link, sem preço e sem dizer que criou site ainda.`,
+      input.fatos.temSite === true
+        ? `Ele disse o nome: responda usando o nome dele e conte a pesquisa em bolhas curtas — ${pesquisa}. Depois reconheça sem falar mal do site dele, mostre a dor (concorrente aqui de perto aparece com site, autoridade e cliente novo que busca pode cair nele) e ofereça comparar sem custo com a base já pronta${link && !e?.link_enviado_em ? `, mandando o link real dele em bolha própria — ${link}` : ""}. Termine com próximo passo com pergunta/dia. Sem preço ainda.`
+        : `Ele disse o nome: responda usando o nome dele e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link, sem preço e sem dizer que criou site ainda.`,
     );
   } else if (e?.recado_atendente_em && !e?.dono_confirmado_em && !e?.indicado_por) {
     linhas.push(
@@ -385,7 +397,9 @@ export function blocoDoAngulo(input: {
     );
   } else if (e?.indicado_por && !e?.pesquisa_mostrada_em && !e?.dono_nome) {
     linhas.push(
-      `Ele foi indicado como quem decide: NÃO pergunte pelo responsável. Apresente-se (sou ${input.nomeAgente ?? "o agente configurado"}), cite quem indicou e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link e sem preço ainda.`,
+      input.fatos.temSite === true
+        ? `Ele foi indicado como quem decide: NÃO pergunte pelo responsável. Apresente-se (sou ${input.nomeAgente ?? "o agente configurado"}), cite quem indicou e conte a pesquisa em bolhas curtas — ${pesquisa}. Reconheça o site atual sem falar mal dele, dor de autoridade/cliente novo e comparar sem custo${link && !e?.link_enviado_em ? ` com o link real dele em bolha própria — ${link}` : ""}, próximo passo com pergunta/dia. Sem preço ainda.`
+        : `Ele foi indicado como quem decide: NÃO pergunte pelo responsável. Apresente-se (sou ${input.nomeAgente ?? "o agente configurado"}), cite quem indicou e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link e sem preço ainda.`,
     );
   } else if (e?.dono_confirmado_em && !e?.dono_nome) {
     linhas.push(
@@ -946,6 +960,19 @@ export function validarMensagemAngulo(
     }
   }
 
+  // Negar o site que o card confirma (Luiz, elétrica, 16/dez): o card
+  // dizia tem_site sim + site_atual_url e o agente afirmou "não achei o
+  // site" duas vezes, oferecendo a saída. Contra o card é mentira provada.
+  if (
+    ctx.fatos.temSite === true &&
+    !ctx.despedida &&
+    /n[ãa]o (?:achei|encontrei|consegui encontrar)[^.!?\n]{0,30}\bsite\b|voc[êe]s (?:ainda )?n[ãa]o t[êe]m site|n[ãa]o t[êe]m site hoje|sem site mesmo/i.test(t)
+  )
+    add(
+      "negou_site_do_card",
+      "O card confirma que ele JÁ TEM site: nunca diga que não achou site nem pergunte se têm site. Reconheça o site atual sem falar mal dele, mostre a dor de autoridade/cliente novo e ofereça comparar sem custo com o link real dele.",
+    );
+
   // 4. Sem promessa de topo.
   if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,40}(google|topo|primeiro|ranking|posi[çc][ãa]o|nota|cliente|venda|resultado|aluno)|ranking[^.!?\n]{0,20}garant/i.test(t))
     add("promessa_de_topo", "Nunca garanta posição, nota, cliente ou resultado; fale em autoridade e chance com o tempo.");
@@ -1080,9 +1107,15 @@ export function mensagemSeguraAngulo(input: {
           ? "Entendi, o site de vocês já está em criação. Quando o de vocês entra no ar?"
           : tipo === "nao_precisa"
             ? "Entendo você dizer que não precisa."
-            : "Entendo você não querer agora.";
+            : tipo === "resposta_vaga"
+              ? input.fatos.temSite === true
+                ? "Boa pergunta! A busca foi no Google e o perfil de vocês eu achei bem avaliado. E vi que vocês já têm site."
+                : "Entendi, está tudo certo por aí."
+              : "Entendo você não querer agora.";
     const dor =
-      "Só um ponto: quem busca no Google e não acha vocês pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.";
+      input.fatos.temSite === true
+        ? "Só um ponto: quem busca no Google pode cair num concorrente aqui de perto que aparece melhor com site, e vocês ficam atrás em autoridade com cliente novo."
+        : "Só um ponto: quem busca no Google e não acha vocês pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.";
     if (link && !e?.link_enviado_em)
       return `${reconhece}\n\n${dor}\n\nDeixei uma base pronta sem custo para você comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta: o que achou? Posso te chamar amanhã para saber?`;
     if (link)
@@ -1109,6 +1142,14 @@ export function mensagemSeguraAngulo(input: {
       input.fatos.nota ? `nota ${input.fatos.nota}` : null,
       input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
     ].filter(Boolean).join(", ");
+    if (input.fatos.temSite === true) {
+      const cabeca = `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês${fato ? ` bem avaliado, ${fato}` : " no Google"} e vi que vocês já têm site.`;
+      const dorSite =
+        "Só um ponto: quem busca no Google pode cair num concorrente aqui de perto que aparece melhor com site, e vocês ficam atrás em autoridade com cliente novo.";
+      return link && !e?.link_enviado_em
+        ? `${cabeca}\n\n${dorSite}\n\nDeixei uma base pronta sem custo para você comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta: o que achou? Posso te chamar amanhã para saber?`
+        : `${cabeca}\n\n${dorSite}\n\nPosso te mostrar uma base sem custo para você comparar antes de decidir? Me diz um dia bom que eu te mando.`;
+    }
     return `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês${fato ? ` bem avaliado, ${fato}` : " no Google"}, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?`;
   }
   if (e?.dono_confirmado_em && !e?.dono_nome)
@@ -1287,7 +1328,7 @@ export type DesfechoInbound =
   | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
   | "aceitou" | "quer_pensar" | "golpe" | "quer_mudar" | "indicado" | "humano"
   | "nome_estranhado" | "site_em_criacao" | "duvida"
-  | "objecao_nao_precisa" | "objecao_nao_quero" | "objecao_repetida"
+  | "objecao_nao_precisa" | "objecao_nao_quero" | "objecao_resposta_vaga" | "objecao_repetida"
   | null;
 
 const NAO_E_NOME = new Set([
@@ -1358,6 +1399,34 @@ function tipoObjecaoSuaveDePalavras(
 }
 
 /**
+ * Resposta vaga/estranhamento depois da pesquisa (Luiz, elétrica,
+ * 16/dez): dono dentro, pesquisa mostrada e ele responde "não achou?",
+ * "a sua busca foi por onde?" ou "está tudo certo sim" — classificava
+ * null, o brief não mandava contornar e a segura voltava para trás.
+ * É objeção suave: responder curto e contornar (dor, comparar sem
+ * custo, link real uma vez). Guardas: só com dono dentro + pesquisa
+ * mostrada; avanço na mesma mensagem (quer ver, preço, gostou, caro)
+ * não é vaga; recusa seca já parou antes.
+ */
+function ehRespostaVagaAposPesquisa(
+  t: string,
+  atual?: EstadoDesfechoAngulo | null,
+): boolean {
+  const donoDentro = Boolean(
+    atual?.dono_confirmado_em || atual?.dono_nome || atual?.indicado_por,
+  );
+  if (!donoDentro || !atual?.pesquisa_mostrada_em) return false;
+  if (
+    /quanto custa|qual (?:o )?(?:valor|pre[çc]o)|quero ver|manda o link|pode mandar|gostei|muito caro|t[áa] caro|caro demais|sem dinheiro|sem cart[ãa]o/.test(t)
+  )
+    return false;
+  return (
+    /n[ãa]o achou|como (?:assim )?(?:n[ãa]o achou|n[ãa]o encontrou)|busca foi por onde|buscou (?:por )?onde|procurou (?:por )?onde|onde (?:voc[êe] )?(?:buscou|procurou|pesquisou)|pesquisou (?:por )?onde/.test(t) ||
+    /^(?:est[áa]|t[áa]) tudo certo(?: sim)?[.!]?$|tudo certo (?:sim|por aqui|aqui)|j[áa] (?:est[áa]|t[áa]) (?:bom|bem|certo|[óo]timo) assim|(?:est[áa]|t[áa]) (?:bom|bem|certo) assim|assim (?:est[áa]|t[áa]) (?:bom|bem|certo)|deixa assim|n[ãa]o mexe/.test(t.trim())
+  );
+}
+
+/**
  * Objeção suave depois do contorno já enviado é repetição (despedida e
  * silêncio, sem loop); antes do contorno é a primeira, que se contorna.
  */
@@ -1375,6 +1444,8 @@ function desfechoDaObjecaoSuave(
       return "ja_tem_site";
     case "site_em_criacao":
       return "site_em_criacao";
+    case "resposta_vaga":
+      return "objecao_resposta_vaga";
   }
 }
 
@@ -1448,6 +1519,11 @@ export function classificarInboundAngulo(
   // vez; "agradecemos o contato" sozinho continua parada única.
   const objecaoPalavras = tipoObjecaoSuaveDePalavras(t);
   if (objecaoPalavras) return desfechoDaObjecaoSuave(objecaoPalavras, atual);
+  // Resposta vaga/estranhamento com dono dentro e pesquisa mostrada
+  // (Luiz, elétrica): mesmo contorno, antes do encerramento genérico —
+  // "está tudo certo sim" não é parada, é objeção suave.
+  if (ehRespostaVagaAposPesquisa(t, atual))
+    return desfechoDaObjecaoSuave("resposta_vaga", atual);
   // Encerramento claro (vigia 11:27): parada única igual à recusa seca.
   // Menu automático que agradece e pede dígito já caiu em robô acima.
   if (ehEncerramentoDoLead(textoInbound)) return "encerramento";
@@ -1549,10 +1625,16 @@ export function patchDoDesfecho(
       };
     case "objecao_nao_precisa":
     case "objecao_nao_quero":
+    case "objecao_resposta_vaga":
       return {
         estado: max(1),
         objecao_em: atual?.objecao_em ?? agoraIso,
-        objecao_tipo: desfecho === "objecao_nao_precisa" ? "nao_precisa" : "nao_quero",
+        objecao_tipo:
+          desfecho === "objecao_nao_precisa"
+            ? "nao_precisa"
+            : desfecho === "objecao_nao_quero"
+              ? "nao_quero"
+              : "resposta_vaga",
       };
     case "objecao_repetida":
       // Repetiu depois do contorno: despedida única e silêncio (mesma
