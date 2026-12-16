@@ -35,6 +35,7 @@ export interface PayloadDeAbordagem {
   central_92?: unknown;
   boas_vindas_inicial?: unknown;
   purpose?: unknown;
+  fixed_body?: unknown;
 }
 
 /** `true` booleano ou o texto `'true'` — jsonb escrito à mão chega nas duas formas. */
@@ -138,6 +139,24 @@ export function desempateBarraEsteTurno(
 ): boolean {
   if (motivo !== 'numero_compartilhado_outra_org') return true;
   return abordagemInicialCentral !== true;
+}
+
+/**
+ * A mensagem pronta da abordagem inicial, quando quem enfileirou já a
+ * escreveu (`fixed_body`): o envio é DETERMINÍSTICO, sem modelo. Quem
+ * enfileira conhece o estado real do cadastro e já montou a bolha curta com
+ * o link certo — passar isso por um LLM só acrescenta os defeitos medidos:
+ * reescrever genérico, inventar link e, em 15/12/2026, nem enviar (o combo
+ * do modelo recusou o turno com 13 ferramentas e o job ficou em retry com
+ * 0 envios). Sem `fixed_body`, `null`: o turno segue pelo agente, como
+ * sempre foi. Só a abordagem inicial marcada tem este caminho — `fixed_body`
+ * de fluxo continua no ramo do fluxo, intocado.
+ */
+export function mensagemFixaDaAbordagemInicial(payload: PayloadDeAbordagem): string | null {
+  if (!ehAbordagemInicialCentral(payload)) return null;
+  if (payload.purpose !== undefined && payload.purpose !== 'send_message') return null;
+  const texto = typeof payload.fixed_body === 'string' ? payload.fixed_body.trim() : '';
+  return texto === '' ? null : texto;
 }
 
 /** A instrução que acompanha as travas físicas na abertura do turno central. */

@@ -1634,7 +1634,8 @@ export interface RunBeforeSendArgs {
   /**
    * Desarma o `spinningGate` para ESTA tentativa. Ausente = armado (ver
    * `GateContext.spinningEnforced` para a razão da assimetria e para a conta que
-   * obriga o único chamador que o desarma).
+   * obriga quem o desarma: o aviso de escalação e a abordagem inicial com
+   * mensagem pronta, texto de código para quem acabou de se cadastrar).
    *
    * Desarmar também tira a candidata da JANELA: um corpo que a cadeia não julga
    * pelo histórico não pode entrar no histórico que julga os outros. O cap
