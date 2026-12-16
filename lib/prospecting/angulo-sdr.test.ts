@@ -485,6 +485,57 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
     ).toContain("bolha_termina_abreviacao");
   });
 
+  it("confirmação automática de recado é robô e silêncio (vigia 12:27)", () => {
+    const agora = "2026-12-16T15:24:00.000Z";
+    for (const t of [
+      "Recado registrado, equipe vai te chamar.",
+      "Seu recado foi registrado. Nossa equipe retornará em breve.",
+      "Mensagem recebida e encaminhada para o setor responsável.",
+      "Solicitação registrada com sucesso. Protocolo gerado: 12345.",
+      "Registramos seu recado, obrigado pelo contato.",
+    ])
+      expect(classificarInboundAngulo(t), t).toBe("robo_confirmacao");
+    // Patch grava a parada uma vez; segunda confirmação não muda nada.
+    expect(patchDoDesfecho("robo_confirmacao", { estado: 0 }, agora)).toEqual({
+      recado_robo_em: agora,
+    });
+    expect(
+      patchDoDesfecho("robo_confirmacao", { estado: 0, recado_robo_em: agora }, agora),
+    ).toBeNull();
+    // Agradecimento de volta é barrado: recado já deixado + robô confirmou.
+    const v = validarMensagemAngulo("Obrigado pela ajuda! Fico por aqui então", {
+      estado: 0,
+      nomeAgente: "Franz",
+      fatos: fatosDoBrief(custom81),
+      recadoRoboDeixado: true,
+      humanoRespondeuDepoisDoRecado: false,
+    });
+    expect(v.ok).toBe(false);
+    expect(v.motivos.map((m) => m.codigo)).toContain("segundo_recado_robo");
+    // Brief manda silêncio explícito para confirmação automática.
+    const bloco = blocoDoAngulo({
+      nomeAgente: "Franz",
+      estado: { estado: 0, recado_robo_em: agora },
+      fatos: fatosDoBrief(custom81),
+    });
+    expect(bloco).toContain("Confirmação automática de recado registrado também é robô");
+    // Vizinhos que NÃO podem quebrar: atendente humana em primeira pessoa
+    // ajudou (pode ouvir obrigado); dono falando depois avança normal.
+    expect(classificarInboundAngulo("Já anotei seu recado, vou passar para ele.")).not.toBe(
+      "robo_confirmacao",
+    );
+    expect(
+      classificarInboundAngulo("Recado registrado? Sou eu, pode falar comigo."),
+    ).not.toBe("robo_confirmacao");
+    const rajada = classificarRajadaAngulo(
+      ["Recado registrado, equipe vai te chamar.", "Oi, sou o Carlos, pode falar."],
+      { estado: 0, recado_robo_em: agora },
+      agora,
+    );
+    expect(rajada.desfecho).not.toBe("robo_confirmacao");
+    expect(rajada.patch?.dono_nome).toBe("Carlos");
+  });
+
 });
 
 describe("trava na origem do aprendizado (vigia 16/dez)", () => {

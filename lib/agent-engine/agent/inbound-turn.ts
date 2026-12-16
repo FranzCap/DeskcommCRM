@@ -5626,6 +5626,7 @@ async function executarTurnoDoAgente(
         if (!preview && contextoAngulo) {
           const inboundEhRobo =
             desfechoAngulo === 'robo' ||
+            desfechoAngulo === 'robo_confirmacao' ||
             (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
           const estadoAng = contextoAngulo.estado;
           const despedida =
@@ -5659,7 +5660,12 @@ async function executarTurnoDoAgente(
             recusou: Boolean(estadoAng?.recusou_em) && !despedida,
             encerrado: Boolean(estadoAng?.encerrado_em) && !despedida,
             despedida,
-            recadoRoboDeixado: Boolean(estadoAng?.recado_robo_em) && inboundEhRobo,
+            // Confirmação automática também é robô (vigia 12:27): mesmo
+            // sem recado_robo_em gravado, nenhuma resposta sai neste turno.
+            recadoRoboDeixado:
+              (Boolean(estadoAng?.recado_robo_em) ||
+                desfechoAngulo === 'robo_confirmacao') &&
+              inboundEhRobo,
             recadoParaResponsavel,
             atendenteQueTrata,
             ultimasBolhasAgente: ultimaSaida.bolhas,
@@ -5718,6 +5724,21 @@ async function executarTurnoDoAgente(
                     'A mensagem foi barrada antes do envio: ' +
                     veredito.motivos.map((m) => m.mensagem).join(' ') +
                     ' Reescreva corrigindo isso e chame send_message de novo.',
+                },
+              };
+            }
+            // Silêncio para robô é a decisão certa (vigia 12:27): no 2º
+            // veto por segundo recado/confirmação automática, NADA sai —
+            // versão segura aqui seria falar com o robô de novo.
+            if (codigos.includes('segundo_recado_robo')) {
+              runLog.warn('validador do ângulo: confirmação/robô sem resposta — silêncio, nada enviado', { codigos });
+              return {
+                ok: false,
+                error: {
+                  code: 'robo_confirmacao_silencio',
+                  message:
+                    'Quem respondeu foi o robô/menu (ou a confirmação automática de recado registrado): ' +
+                    'nenhuma mensagem foi enviada e nenhuma deve sair. Encerre o turno agora em silêncio, sem agradecer.',
                 },
               };
             }
@@ -6699,6 +6720,7 @@ async function executarTurnoDoAgente(
             const agoraIso = new Date().toISOString();
             const inboundEhRobo =
               desfechoAngulo === 'robo' ||
+              desfechoAngulo === 'robo_confirmacao' ||
               (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
             const siteUrlAng = contextoAngulo.fatos.siteUrl;
             const linkSaiu = Boolean(siteUrlAng && body.includes(siteUrlAng));

@@ -43,7 +43,10 @@ import { deveCederTurnoAoRetorno } from '@/lib/followup/ceder-turno-ao-retorno';
 import { grupoLiberaIa } from '@/lib/grupos/ia-no-grupo';
 import { ehOperante } from '@/lib/organizacao/operante';
 import { varrerResiduoDoSilencioSeDevido } from './residuo-do-silencio';
-import { ehEncerramentoOuRecusa } from '@/lib/prospecting/encerramento';
+import {
+  ehConfirmacaoAutomaticaDeRecado,
+  ehEncerramentoOuRecusa,
+} from '@/lib/prospecting/encerramento';
 
 const DRAIN_CONSUMER = 'agent-engine';
 
@@ -470,7 +473,9 @@ async function processEvent(
   const enc = encerramentoAtrasado[0];
   if (
     enc?.body &&
-    ehEncerramentoOuRecusa(enc.body) &&
+    // Confirmação automática de recado também não acorda (vigia 12:27):
+    // é o robô confirmando, não humano esperando resposta.
+    (ehEncerramentoOuRecusa(enc.body) || ehConfirmacaoAutomaticaDeRecado(enc.body)) &&
     // Chegou durante o silêncio já vencido OU está velha demais para uma
     // despedida fazer sentido (silêncio limpo no meio, worker parado):
     // despedida curta só na hora, nunca insistência atrasada.

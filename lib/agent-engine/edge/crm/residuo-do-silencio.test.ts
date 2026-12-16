@@ -100,6 +100,7 @@ it('acorda o resíduo: emite UM dispatch com o payload da entrada, em transaçã
     LOTE_DO_RESIDUO,
     'active',
     expect.stringContaining('agradecemos'),
+    expect.stringContaining('recado'),
   ]);
   expect(JANELA_DO_SILENCIO_VENCIDO_MS).toBe(24 * 60 * 60 * 1000);
   expect(JANELA_DA_INBOUND_MS).toBe(48 * 60 * 60 * 1000);
@@ -183,6 +184,14 @@ it('não acorda encerramento/recusa durante o silêncio (vigia 11:27)', async ()
   await varrerResiduoDoSilencio(pool, log as never, AGORA);
   const sql = sqlDoInsert();
   expect(sql).toContain("coalesce(ultima.body, '') !~* $6");
+});
+
+it('não acorda confirmação automática de recado durante o silêncio (vigia 12:27)', async () => {
+  const { pool, sqlDoInsert, paramsDoInsert } = poolFalso();
+  await varrerResiduoDoSilencio(pool, log as never, AGORA);
+  const sql = sqlDoInsert();
+  expect(sql).toContain("coalesce(ultima.body, '') !~* $7");
+  expect(paramsDoInsert()?.[6]).toContain('registrad');
 });
 
 it('não acorda grupo, conversa encerrada, org parada/external, canal desligado, force_human, opt-out ou dono humano', async () => {

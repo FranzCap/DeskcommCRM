@@ -26,7 +26,11 @@
 import type pg from "pg";
 
 import { logger } from "@/lib/logger";
-import { ehEncerramentoDoLead, ehRecusaDoLead } from "./encerramento";
+import {
+  ehConfirmacaoAutomaticaDeRecado,
+  ehEncerramentoDoLead,
+  ehRecusaDoLead,
+} from "./encerramento";
 import { DADOS_REAIS_DO_LEAD } from "@/lib/agent-engine/agent/negocio-do-followup";
 
 export type EstadoAngulo = 0 | 1 | 2 | 3 | 4;
@@ -241,7 +245,9 @@ export function blocoDoAngulo(input: {
   } else if (e?.ja_tem_site_em) {
     linhas.push("Ele já tem site: não discuta nem repita que não achou. Agradeça, reconheça e encerre com respeito, fora do follow-up. Só mostre algo se ele pedir.");
   } else if (e?.recado_robo_em && !e?.dono_confirmado_em) {
-    linhas.push("Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu.");
+    linhas.push(
+      "Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu. Confirmação automática de recado registrado também é robô: não responda, não agradeça de novo, silêncio.",
+    );
   } else if (e?.atendente_que_trata_em && !e?.dono_confirmado_em && !e?.indicado_por) {
     // Vigia 10:27: ela se ofereceu para tratar e o agente repetiu o pedido
     // de chamar a responsável palavra por palavra — ela percebeu gravação.
@@ -1049,7 +1055,7 @@ export async function gravarEstadoDoContexto(
 }
 
 export type DesfechoInbound =
-  | "recusa" | "encerramento" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
+  | "recusa" | "encerramento" | "robo" | "robo_confirmacao" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
   | "atendente_que_trata"
   | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco"
   | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
@@ -1106,6 +1112,9 @@ export function classificarInboundAngulo(
 ): DesfechoInbound {
   const t = textoInbound.toLowerCase();
   if (ehRecusaDoLead(textoInbound)) return "recusa";
+  // Confirmação automática de recado (vigia 12:27): também é robô, não
+  // humano que respondeu depois do recado — silêncio, sem agradecer.
+  if (ehConfirmacaoAutomaticaDeRecado(textoInbound)) return "robo_confirmacao";
   // Encerramento claro (vigia 11:27): parada única igual à recusa. Menu
   // automático que agradece e pede dígito continua robô (guarda no módulo).
   if (ehEncerramentoDoLead(textoInbound)) return "encerramento";
@@ -1212,6 +1221,11 @@ export function patchDoDesfecho(
       return atual?.recusou_em ? null : { estado: 4, recusou_em: agoraIso };
     case "encerramento":
       return atual?.encerrado_em ? null : { estado: 4, encerrado_em: agoraIso };
+    case "robo_confirmacao":
+      // O recado já foi deixado (foi ele que o robô confirmou): grava a
+      // parada para nenhum turno/follow-up falar com o robô de novo.
+      // Humano que falar depois continua avançando normalmente.
+      return atual?.recado_robo_em ? null : { recado_robo_em: agoraIso };
     case "ja_tem_site":
       return { estado: 4, ja_tem_site_em: agoraIso };
     case "dono": {
@@ -1315,7 +1329,18 @@ export function classificarRajadaAngulo(
     const desfecho = classificarInboundAngulo(texto, estadoAtual);
     if (!desfecho) continue;
     const patch = patchDoDesfecho(desfecho, estadoAtual, agoraIso, texto);
-    if (desfechoFinal !== "recusa" && desfechoFinal !== "encerramento")
+    // Confirmação de robô não apaga humano que já falou na mesma rajada;
+    // humano depois dela sobrescreve pelo caminho normal.
+    if (
+      desfechoFinal !== "recusa" &&
+      desfechoFinal !== "encerramento" &&
+      !(
+        desfecho === "robo_confirmacao" &&
+        desfechoFinal !== null &&
+        desfechoFinal !== "robo" &&
+        desfechoFinal !== "robo_confirmacao"
+      )
+    )
       desfechoFinal = desfecho;
     if (patch) {
       patchFinal = { ...(patchFinal ?? {}), ...patch };

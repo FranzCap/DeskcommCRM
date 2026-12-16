@@ -75,7 +75,10 @@ import type pg from 'pg';
 
 import type { Logger } from '../../obs/logger';
 import { STATUS_OPERANTE } from '@/lib/organizacao/operante';
-import { PADRAO_SQL_ENCERRAMENTO_OU_RECUSA } from '@/lib/prospecting/encerramento';
+import {
+  PADRAO_SQL_CONFIRMACAO_AUTOMATICA_RECADO,
+  PADRAO_SQL_ENCERRAMENTO_OU_RECUSA,
+} from '@/lib/prospecting/encerramento';
 
 /** Silêncio vencido há mais que isto é backlog velho — não acorda. */
 export const JANELA_DO_SILENCIO_VENCIDO_MS = 24 * 60 * 60 * 1000;
@@ -132,6 +135,9 @@ const SQL_DO_DESPERTAR = `
        -- contato" durante o silêncio virou "fico no aguardo" 1h depois.
        -- Despertar é só para lead sem resposta que espera resposta.
        and coalesce(ultima.body, '') !~* $6
+       -- Confirmação automática de recado também não acorda (vigia
+       -- 12:27): é o robô confirmando, silêncio sem agradecer de novo.
+       and coalesce(ultima.body, '') !~* $7
        and coalesce(ultima.body, '') !~* '(digite [0-9]|menu|op[çc][ãa]o [0-9])'
        -- Organização operante, fora do modo external; canal ligado.
        and o.status = $5
@@ -248,6 +254,7 @@ export async function varrerResiduoDoSilencio(
       LOTE_DO_RESIDUO,
       STATUS_OPERANTE,
       PADRAO_SQL_ENCERRAMENTO_OU_RECUSA,
+      PADRAO_SQL_CONFIRMACAO_AUTOMATICA_RECADO,
     ]);
     await client.query('commit');
     for (const linha of rows) {

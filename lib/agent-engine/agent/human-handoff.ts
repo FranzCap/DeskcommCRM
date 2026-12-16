@@ -55,6 +55,7 @@ import { normalizarIdioma, type Idioma } from '@/lib/i18n/idiomas';
 import { sqlContatoInterno } from '@/lib/contacts/tags-internas';
 import { CONVERSATION_TERMINAL_STATUSES } from '@/lib/schemas';
 import { ehOptOutProvavel } from '@/lib/opt-out/deteccao';
+import { ehConfirmacaoAutomaticaDeRecado } from '@/lib/prospecting/encerramento';
 import { emitAgentActivityForContact } from '@/lib/leads/agent-activity';
 
 import type { DesfechoDoAviso } from './aviso-de-escalacao';
@@ -260,6 +261,18 @@ export function ehMensagemDeRobo(mensagem: string): boolean {
 }
 
 /**
+ * Confirmação automática de recado (vigia 16/dez 12:27): "recado
+ * registrado, equipe vai te chamar" também é robô — não é humano que
+ * respondeu depois do recado e não recebe agradecimento de volta.
+ * A régua mora no módulo leve do SDR (`encerramento.ts`), a mesma do
+ * classificador, para as cópias não discordarem.
+ */
+export function ehConfirmacaoDeRobo(mensagem: string): boolean {
+  if (mensagem.trim() === '') return false;
+  return ehConfirmacaoAutomaticaDeRecado(mensagem);
+}
+
+/**
  * A mensagem chegou na janela em que o ROBÔ do outro lado responde sozinho?
  * (marca 3)
  *
@@ -315,6 +328,7 @@ export function ehRespostaDeRobo(
   if (mensagem.trim() === '') return false;
   if (pedidoEhOpcaoDoMenu(mensagem)) return true;
   if (ehMensagemDeRobo(mensagem)) return true;
+  if (ehConfirmacaoDeRobo(mensagem)) return true;
   return chegouNaJanelaDaSaudacaoAutomatica(mensagem, historico);
 }
 

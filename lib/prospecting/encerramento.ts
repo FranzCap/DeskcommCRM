@@ -38,9 +38,43 @@ export function ehEncerramentoOuRecusa(texto: string): boolean {
 }
 
 /**
+ * Confirmação automática de recado (vigia 16/dez 12:27): o robô da empresa
+ * pediu nome/placa, o agente deixou o recado certo e o robô confirmou
+ * "recado registrado, equipe vai te chamar" — o agente agradeceu de novo
+ * ("Obrigado pela ajuda! Fico por aqui então") em vez de silêncio. Falar
+ * com robô de novo arrisca loop: confirmação automática também é robô,
+ * não é humano que respondeu depois do recado.
+ *
+ * Conservador: só a confirmação em voz de sistema (passiva/terceira
+ * pessoa — "recado registrado", "solicitação recebida", "protocolo
+ * gerado"). Atendente humana em primeira pessoa ("já anotei seu recado,
+ * vou passar para ele") NÃO casa: ela ajudou e pode ouvir um obrigado.
+ * Dono que se apresenta na mesma mensagem também não casa.
+ */
+const CONFIRMACAO_AUTOMATICA_RECADO =
+  /\b(?:recado|mensagem|solicita[çc][ãa]o|atendimento|chamado)\s+(?:foi\s+|j[áa]\s+foi\s+)?(?:registrad[oa]|recebid[oa]|anotad[oa]|encaminhad[oa])\b|\b(?:registramos|recebemos|anotamos|encaminhamos)\s+(?:o\s+|a\s+|seu\s+|sua\s+)?(?:recado|mensagem|solicita[çc][ãa]o)\b|\bprotocolo\s+(?:foi\s+)?(?:gerado|criado|registrado)\b|\bseu\s+(?:recado|atendimento|chamado)\s+(?:foi|est[áa])\s+(?:registrad[oa]|recebid[oa]|anotad[oa]|encaminhad[oa])\b/;
+
+const DONO_NA_MESMA_MENSAGEM =
+  /\bsou eu\b|\beu mesmo\b|\bsou (?:o|a) (?:dono|dona|respons[áa]vel|propriet[áa]ri[oa])\b|\bpode falar comigo\b/;
+
+export function ehConfirmacaoAutomaticaDeRecado(texto: string): boolean {
+  const t = texto.toLowerCase();
+  if (QUER_SEGUIR.test(t) || DONO_NA_MESMA_MENSAGEM.test(t)) return false;
+  return CONFIRMACAO_AUTOMATICA_RECADO.test(t);
+}
+
+/**
  * Mesmo desenho em regex do Postgres (lower(body) ~ $n), para a varredura
  * do resíduo excluir a última inbound encerrada/recusada na MESMA instrução
  * que insere o despertar — sem leitura-depois-escrita.
  */
 export const PADRAO_SQL_ENCERRAMENTO_OU_RECUSA =
   "(n[ãa]o tenho interesse|n[ãa]o quero|para de (mandar|enviar)|n[ãa]o me (mande|chame)|remova meu|descadastr|sem interesse|n[ãa]o precisamos|n[ãa]o vou querer|dispenso|(agradecemos|agrade[çc]o|obrigad[oa]) (o contato|pelo contato|pela aten[çc][ãa]o|pelo retorno)|encerramos por aqui|pode encerrar|n[ãa]o precisa (retornar|me chamar|ligar))";
+
+/**
+ * Mesmo desenho em regex do Postgres para a confirmação automática de
+ * recado: o resíduo do silêncio não acorda conversa cuja última inbound
+ * é o robô confirmando o recado — silêncio, sem agradecer de novo.
+ */
+export const PADRAO_SQL_CONFIRMACAO_AUTOMATICA_RECADO =
+  "((recado|mensagem|solicita[çc][ãa]o|atendimento|chamado) (foi |j[áa] foi )?(registrad[oa]|recebid[oa]|anotad[oa]|encaminhad[oa])|(registramos|recebemos|anotamos|encaminhamos) (o |a |seu |sua )?(recado|mensagem|solicita[çc][ãa]o)|protocolo (foi )?(gerado|criado|registrado)|seu (recado|atendimento|chamado) (foi|est[áa]) (registrad[oa]|recebid[oa]|anotad[oa]|encaminhad[oa]))";
