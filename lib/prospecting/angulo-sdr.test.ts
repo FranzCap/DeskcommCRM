@@ -5,10 +5,12 @@ import {
   classificarInboundAngulo,
   classificarRajadaAngulo,
   dividirEmBolhas,
+  ehPedidoDeRepeticao,
   fatosDoBrief,
   linhasDeDadosReais,
   mensagemSeguraAngulo,
   patchDoDesfecho,
+  ultimaSaidaAntesDoInboundNovo,
   validarMensagemAngulo,
   type ContextoValidacao,
 } from "./angulo-sdr";
@@ -510,5 +512,198 @@ describe("vigia 09:27 — indicado, já se apresentou, atendente", () => {
     expect(bloco).toContain("nunca pergunte pelo responsável");
     expect(mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: { estado: 0, indicado_por: "Juliana" }, fatos }))
       .not.toMatch(/falo com o responsável/i);
+  });
+});
+
+describe("vigia 10:27 — cópia literal, bolha no título, atendente que trata", () => {
+  const fatos = fatosDoBrief(custom81);
+  // Caso real anonimizado: pedido das 09:41 em duas bolhas, ela se
+  // ofereceu para tratar, agente repetiu palavra por palavra.
+  const bolhasAnteriores = [
+    "Você consegue chamar a Dra.",
+    "Ana aqui, ou me passar o contato dela?",
+  ];
+  const pedidoRepetido =
+    "Você consegue chamar a Dra.\n\nAna aqui, ou me passar o contato dela?";
+
+  it("bolha nunca termina em título: parágrafos do modelo juntam o nome", () => {
+    const dividido = dividirEmBolhas(pedidoRepetido);
+    expect(dividido).toContain("Dra. Ana aqui");
+    expect(dividido.split("\n\n").some((b) => /\b(?:Dra|Dr|Sr|Sra)\.$/.test(b))).toBe(false);
+    for (const titulo of ["Dr.", "Sr.", "Sra."]) {
+      const d = dividirEmBolhas(`Você consegue chamar o ${titulo}\n\nCarlos aqui, por favor?`);
+      expect(d.split("\n\n").some((b) => b.endsWith(titulo))).toBe(false);
+      expect(d).toContain(`${titulo} Carlos`);
+    }
+  });
+
+  it("cópia literal após resposta nova do lead é barrada (caixa/espaço/pontuação)", () => {
+    const base = {
+      estado: 0 as const,
+      nomeAgente: "Gabriel",
+      fatos,
+      donoConfirmado: false,
+      ultimasBolhasAgente: bolhasAnteriores,
+      leadRespondeuDesdeUltimaSaida: true,
+    };
+    const v = validarMensagemAngulo(pedidoRepetido, base);
+    expect(v.ok).toBe(false);
+    expect(v.motivos.map((m) => m.codigo)).toContain("repetiu_ultima_saida");
+    // Mesma cópia com caixa, espaços e pontuação final diferentes.
+    const v2 = validarMensagemAngulo(
+      "você consegue chamar a dra. ana aqui, ou me passar o contato dela",
+      base,
+    );
+    expect(v2.motivos.map((m) => m.codigo)).toContain("repetiu_ultima_saida");
+    // Cópia de uma bolha só do turno anterior também é gravação.
+    const v3 = validarMensagemAngulo("Ana aqui, ou me passar o contato dela?", base);
+    expect(v3.motivos.map((m) => m.codigo)).toContain("repetiu_ultima_saida");
+    // Caminho novo respondendo ao que ela disse passa.
+    const novo = validarMensagemAngulo(
+      "Perfeito, obrigado por tratar comigo! Deixo um recado curto sobre o perfil da empresa no Google para você repassar?",
+      { ...base, atendenteQueTrata: true, recadoParaResponsavel: true },
+    );
+    expect(novo.ok).toBe(true);
+  });
+
+  it("vizinhos: sem resposta nova, despedida, link pedido de novo e recado robô não quebram", () => {
+    const base = {
+      estado: 0 as const,
+      nomeAgente: "Gabriel",
+      fatos,
+      ultimasBolhasAgente: bolhasAnteriores,
+    };
+    // Sem o lead responder algo novo entre as saídas, a guarda não barra.
+    const semResposta = validarMensagemAngulo(pedidoRepetido, {
+      ...base,
+      leadRespondeuDesdeUltimaSaida: false,
+    });
+    expect(semResposta.motivos.map((m) => m.codigo)).not.toContain("repetiu_ultima_saida");
+    // Despedida única pós-recusa não é barrada pela guarda de cópia.
+    const despedida = "Entendido, obrigado pelo retorno. Não te chamo mais por aqui. Tudo de bom para vocês!";
+    const vDespedida = validarMensagemAngulo(despedida, {
+      ...base,
+      estado: 4,
+      despedida: true,
+      ultimasBolhasAgente: [despedida],
+      leadRespondeuDesdeUltimaSaida: true,
+    });
+    expect(vDespedida.motivos.map((m) => m.codigo)).not.toContain("repetiu_ultima_saida");
+    // Link pedido de novo: repetir a pedido do lead passa.
+    expect(ehPedidoDeRepeticao("Manda o link de novo, não chegou")).toBe(true);
+    expect(ehPedidoDeRepeticao("Cadê o link?")).toBe(true);
+    expect(ehPedidoDeRepeticao("Pode ser comigo sobre o site.")).toBe(false);
+    const vLink = validarMensagemAngulo(site, {
+      ...base,
+      estado: 2,
+      donoConfirmado: true,
+      linkJaEnviado: true,
+      ultimasBolhasAgente: [site],
+      leadRespondeuDesdeUltimaSaida: true,
+      repeticaoPedidaPeloLead: true,
+    });
+    expect(vLink.motivos.map((m) => m.codigo)).not.toContain("repetiu_ultima_saida");
+    // Recado único ao robô: diferente da abertura, passa; o segundo recado
+    // continua barrado pela regra que já existia.
+    const recado = "Olá! Pode me passar o contato do responsável, por favor? Queria falar direto com ele.";
+    const vRecado = validarMensagemAngulo(recado, {
+      ...base,
+      recadoParaResponsavel: true,
+      ultimasBolhasAgente: ["Olá, tudo bem? Falo com o responsável pela clínica?"],
+      leadRespondeuDesdeUltimaSaida: true,
+    });
+    expect(vRecado.ok).toBe(true);
+    const vSegundoRecado = validarMensagemAngulo(recado, {
+      ...base,
+      recadoParaResponsavel: true,
+      recadoRoboDeixado: true,
+      humanoRespondeuDepoisDoRecado: false,
+      ultimasBolhasAgente: [recado],
+      leadRespondeuDesdeUltimaSaida: true,
+    });
+    expect(vSegundoRecado.ok).toBe(false);
+  });
+
+  it("última saída reconstrói as bolhas do turno anterior antes do inbound novo", () => {
+    const historico = [
+      { direction: "outbound" as const, body: "Olá, tudo bem? Falo com o responsável pela clínica?" },
+      { direction: "inbound" as const, body: "Sou a secretária." },
+      { direction: "outbound" as const, body: bolhasAnteriores[0]! },
+      { direction: "outbound" as const, body: bolhasAnteriores[1]! },
+      { direction: "inbound" as const, body: "Pode ser comigo sobre o site." },
+    ];
+    expect(ultimaSaidaAntesDoInboundNovo(historico)).toEqual({
+      bolhas: bolhasAnteriores,
+      leadRespondeu: true,
+    });
+    // Sem inbound novo depois da saída: guarda não liga.
+    expect(ultimaSaidaAntesDoInboundNovo(historico.slice(0, 4)).leadRespondeu).toBe(false);
+  });
+
+  it("secretária que se oferece para tratar: caminho válido, sem virar dono", () => {
+    for (const t of [
+      "Pode ser comigo sobre o site.",
+      "Pode tratar comigo, eu resolvo.",
+      "Trata comigo que eu passo para ela.",
+      "Sou a secretária, pode falar comigo.",
+      "Não sou a responsável, mas pode falar comigo.",
+    ])
+      expect(classificarInboundAngulo(t), t).toBe("atendente_que_trata");
+    // Com recado já pedido a ela, "pode falar comigo" também é ela tratando.
+    expect(
+      classificarInboundAngulo("Pode falar comigo", {
+        estado: 0,
+        recado_atendente_em: "2026-12-16T12:41:00Z",
+      }),
+    ).toBe("atendente_que_trata");
+    // Vizinhos: dono respondendo à abertura continua dono; atendente que
+    // não se oferece continua atendente comum.
+    expect(classificarInboundAngulo("Sou eu, pode falar comigo")).toBe("dono");
+    expect(classificarInboundAngulo("Pode falar comigo")).toBe("dono");
+    expect(classificarInboundAngulo("Sou a secretária, ela está em atendimento")).toBe("atendente");
+
+    const patch = patchDoDesfecho("atendente_que_trata", { estado: 0 }, "2026-12-16T12:44:00Z");
+    expect(patch?.atendente_que_trata_em).toBeTruthy();
+    expect(patch?.dono_confirmado_em).toBeUndefined();
+
+    // Estado entra no brief: aceita o caminho, recado curto, sem repetir pedido.
+    const estado = { estado: 0 as const, atendente_que_trata_em: "2026-12-16T12:44:00Z" };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("se ofereceu para tratar");
+    expect(bloco).toContain("NUNCA peça de novo");
+    // Segura: recado curto sobre o perfil, sem pitch e sem pedir contato.
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos, recadoParaResponsavel: true });
+    expect(segura).toContain("perfil da empresa no Google");
+    expect(segura).not.toMatch(/site|contato|chamar/i);
+    // Recado já deixado: segura encerra curto, não repete o recado.
+    const seguraDepois = mensagemSeguraAngulo({
+      nomeAgente: "Gabriel",
+      estado: { ...estado, recado_atendente_em: "2026-12-16T12:45:00Z" },
+      fatos,
+    });
+    expect(seguraDepois).not.toMatch(/recado|contato|chamar/i);
+  });
+
+  it("atendente que trata: pitch de site e repetir pedido seguem barrados", () => {
+    const base = {
+      estado: 0 as const,
+      nomeAgente: "Gabriel",
+      fatos,
+      donoConfirmado: false,
+      atendenteQueTrata: true,
+    };
+    const pitch = validarMensagemAngulo(
+      "Perfeito! Eu já criei um site para vocês verem sem custo.",
+      base,
+    );
+    expect(pitch.motivos.map((m) => m.codigo)).toContain("pitch_antes_responsavel");
+    const repetiuPedido = validarMensagemAngulo(pedidoRepetido, base);
+    expect(repetiuPedido.motivos.map((m) => m.codigo)).toContain("repetiu_responsavel");
+    // Recado curto sobre o perfil passa.
+    const recado = validarMensagemAngulo(
+      "Perfeito, obrigado! Deixo um recado curto sobre o perfil da empresa no Google para você repassar?",
+      { ...base, recadoParaResponsavel: true },
+    );
+    expect(recado.ok).toBe(true);
   });
 });

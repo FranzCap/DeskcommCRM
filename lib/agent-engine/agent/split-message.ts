@@ -26,10 +26,27 @@ export function splitIntoBubbles(text: string, maxChars: number): string[] {
   // Vazio, ou só com caractere invisível (spec 28): não há bolha a mandar.
   if (semConteudoVisivel(trimmed)) return [];
 
-  const bubbles: string[] = [];
+  // Parágrafo que termina em título/abreviação ("...chamar a Dra." /
+  // "Ana aqui, ou me passar o contato dela?") é um nome partido pelo
+  // modelo: junta com o próximo antes de fatiar — bolha nunca termina em
+  // "Dra."/"Dr."/"Sr."/"Sra." (vigia 16/dez, 3ª vez). Só troca a quebra
+  // por espaço; nenhum texto é inventado nem apagado.
+  const paragrafos: string[] = [];
   for (const para of trimmed.split(/\n{2,}/)) {
     const p = para.trim();
     if (p === "" || semConteudoVisivel(p)) continue;
+    const anterior = paragrafos[paragrafos.length - 1];
+    if (
+      anterior !== undefined &&
+      (/\b(?:Dra|Dr|Sra|Sr|Srta|Profa|Prof)\.$/i.test(anterior) ||
+        /\b[A-ZÀ-Þ]\.$/.test(anterior))
+    )
+      paragrafos[paragrafos.length - 1] = `${anterior} ${p}`;
+    else paragrafos.push(p);
+  }
+
+  const bubbles: string[] = [];
+  for (const p of paragrafos) {
     if (p.length <= maxChars) {
       bubbles.push(p);
       continue;
@@ -155,7 +172,14 @@ function splitWords(text: string, maxChars: number): string[] {
   for (const w of text.split(/\s+/)) {
     if (w === "") continue;
     const joined = cur === "" ? w : `${cur} ${w}`;
-    if (joined.length <= maxChars) cur = joined;
+    // Bolha nunca termina em título/inicial: o nome seguinte entra mesmo
+    // passando um pouco do teto.
+    if (
+      joined.length <= maxChars ||
+      /\b(?:Dra|Dr|Sra|Sr|Srta|Profa|Prof)\.$/i.test(cur) ||
+      /\b[A-ZÀ-Þ]\.$/.test(cur)
+    )
+      cur = joined;
     else {
       if (cur !== "") out.push(cur);
       cur = w;

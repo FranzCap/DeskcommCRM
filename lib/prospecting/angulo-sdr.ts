@@ -36,6 +36,13 @@ export interface EstadoDesfechoAngulo {
   dono_confirmado_em?: string;
   recado_robo_em?: string;
   recado_atendente_em?: string;
+  /**
+   * Secretária/atendente se ofereceu para tratar ("pode ser comigo",
+   * vigia 10:27): caminho válido sem o responsável confirmar — recado
+   * curto permitido, pitch de site continua barrado, e nunca repetir o
+   * pedido de chamar o responsável nem o contato dele.
+   */
+  atendente_que_trata_em?: string;
   ja_tem_site_em?: string;
   preco_pedido_em?: string;
   preco_insistido_em?: string;
@@ -230,6 +237,14 @@ export function blocoDoAngulo(input: {
     linhas.push("Ele já tem site: não discuta nem repita que não achou. Agradeça, reconheça e encerre com respeito, fora do follow-up. Só mostre algo se ele pedir.");
   } else if (e?.recado_robo_em && !e?.dono_confirmado_em) {
     linhas.push("Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu.");
+  } else if (e?.atendente_que_trata_em && !e?.dono_confirmado_em && !e?.indicado_por) {
+    // Vigia 10:27: ela se ofereceu para tratar e o agente repetiu o pedido
+    // de chamar a responsável palavra por palavra — ela percebeu gravação.
+    linhas.push(
+      e.recado_atendente_em
+        ? "A atendente se ofereceu para tratar e o recado curto JÁ foi deixado com ela: agradeça curto e encerre. NUNCA peça de novo para chamar o responsável nem o contato dele, e nunca repita a mensagem anterior. Só volte a avançar se o responsável entrar ou ela trouxer a resposta."
+        : "A atendente se ofereceu para tratar: aceite o caminho dela, agradeça e deixe UM recado curto sobre o perfil da empresa no Google para ela repassar. Sem pitch de site, sem link e sem preço antes de o responsável confirmar. NUNCA peça de novo para chamar o responsável nem o contato dele — ela já disse que trata com ela.",
+    );
   } else if (e?.fechamento_em) {
     linhas.push(
       "FECHOU (valor aceito): peça as observações para deixar do jeito dele — mudanças, logo, cores, fotos, seções, textos e telefone (pode mandar em áudio e anexos) — e os dados para o contrato. Apresente o site alterado e SÓ depois de ele aprovar o alterado é que vem o pagamento. Nunca peça pagamento antes disso.",
@@ -356,6 +371,28 @@ export interface ContextoValidacao {
    * responsável ou pedir o contato dele de novo é barrado (vigia 09:27).
    */
   naoRepetirResponsavel?: boolean;
+  /**
+   * Atendente que se ofereceu para tratar (vigia 10:27): sem o responsável
+   * confirmar, pitch de site/link segue barrado e pedir para chamar o
+   * responsável ou o contato dele de novo também. Recado curto passa.
+   */
+  atendenteQueTrata?: boolean;
+  /**
+   * Bolhas físicas da última saída do agente nesta conversa (o turno
+   * anterior inteiro, na ordem). Cópia literal dela — normalizada caixa,
+   * espaços e pontuação final — não sai de novo quando o lead respondeu
+   * algo novo entre as duas saídas (vigia 10:27: pedido repetido palavra
+   * por palavra, ela percebeu gravação e encerrou).
+   */
+  ultimasBolhasAgente?: readonly string[];
+  /** O lead disse algo novo depois da última saída do agente. */
+  leadRespondeuDesdeUltimaSaida?: boolean;
+  /**
+   * O lead pediu de novo (link de novo, "manda de novo", "não chegou"):
+   * repetir o que ele pediu é resposta, não gravação — a guarda de cópia
+   * não barra. Despedida única (`despedida`) também não é barrada.
+   */
+  repeticaoPedidaPeloLead?: boolean;
 }
 
 export interface MotivoValidacao {
@@ -460,7 +497,13 @@ export function dividirEmBolhas(
         // Frase única gigante: parte por palavra sem perder texto.
         let pedaco = "";
         for (const palavra of frase.split(/\s+/)) {
-          if (pedaco !== "" && pedaco.length + 1 + palavra.length > 220) {
+          if (
+            pedaco !== "" &&
+            pedaco.length + 1 + palavra.length > 220 &&
+            // Bolha nunca termina em título/inicial: o nome entra junto.
+            !/\b(?:Dra|Dr|Sra|Sr|Srta|Profa|Prof|Av|Ltda|Cia|Obs|Aprox)\.$/i.test(pedaco) &&
+            !/\b[A-ZÀ-Þ]\.$/.test(pedaco)
+          ) {
             saida.push(pedaco);
             pedaco = palavra;
           } else {
@@ -480,6 +523,72 @@ export function dividirEmBolhas(
   return saida.join("\n\n");
 }
 
+/**
+ * Normalização da guarda anti-repetição literal: caixa, espaços (bolha
+ * partida ou junta é o mesmo texto) e pontuação final. Nada além disso —
+ * palavra trocada é mensagem nova e passa.
+ */
+export function normalizarSaidaParaComparar(textoMsg: string): string {
+  return textoMsg
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.!?…]+$/g, "")
+    .trim();
+}
+
+/** A saída nova é cópia literal da anterior (inteira ou de uma bolha dela)? */
+export function ehCopiaLiteralDaUltimaSaida(
+  nova: string,
+  ultimasBolhas: readonly string[] | undefined,
+): boolean {
+  if (!ultimasBolhas || ultimasBolhas.length === 0) return false;
+  const alvo = normalizarSaidaParaComparar(nova);
+  if (alvo === "") return false;
+  if (alvo === normalizarSaidaParaComparar(ultimasBolhas.join("\n\n"))) return true;
+  return ultimasBolhas.some((b) => normalizarSaidaParaComparar(b) === alvo);
+}
+
+/**
+ * Última saída do agente antes do inbound novo: as bolhas físicas
+ * consecutivas logo antes das mensagens novas do lead (cada bolha é uma
+ * linha no histórico — comparar só a última bolha deixaria a cópia do
+ * turno inteiro passar, que foi o caso das 09:41→09:45). Sem inbound novo
+ * depois da saída, `leadRespondeu` é false e a guarda não barra.
+ */
+export function ultimaSaidaAntesDoInboundNovo(
+  messages: readonly { direction: "inbound" | "outbound"; body: string }[],
+): { bolhas: string[]; leadRespondeu: boolean } {
+  let i = messages.length - 1;
+  let leadRespondeu = false;
+  while (i >= 0 && messages[i]?.direction === "inbound") {
+    if ((messages[i]?.body ?? "").trim() !== "") leadRespondeu = true;
+    i -= 1;
+  }
+  const bolhasSaida: string[] = [];
+  while (i >= 0 && messages[i]?.direction === "outbound") {
+    const corpo = (messages[i]?.body ?? "").trim();
+    if (corpo !== "") bolhasSaida.unshift(corpo);
+    i -= 1;
+  }
+  return { bolhas: bolhasSaida, leadRespondeu };
+}
+
+/**
+ * O lead pediu de novo o que já saiu (link de novo, "manda de novo",
+ * "não chegou")? Repetir a pedido dele é resposta, não gravação.
+ */
+export function ehPedidoDeRepeticao(textoInbound: string): boolean {
+  const t = textoInbound.toLowerCase();
+  return (
+    /\b(?:manda|mande|envia|envie|reenvia|reenvie|repete|repita|passa|passe)\b[^.!?\n]{0,30}\bde novo\b/.test(t) ||
+    /\bde novo\b[^.!?\n]{0,30}\b(?:link|site)\b/.test(t) ||
+    /\b(?:cad[êe]|qual|me passa|me manda|manda|mande)\s[^.!?\n]{0,20}\blink\b/.test(t) ||
+    /\bn[ãa]o (?:chegou|recebi|abriu|vi)\b/.test(t) ||
+    /\blink\b[^.!?\n]{0,20}\bde novo\b/.test(t)
+  );
+}
+
 export function validarMensagemAngulo(
   textoMsg: string,
   ctx: ContextoValidacao,
@@ -489,6 +598,23 @@ export function validarMensagemAngulo(
   const t = textoMsg.trim();
   if (t === "") return { ok: false, motivos: [{ codigo: "vazio", mensagem: "Mensagem vazia." }] };
   const bs = bolhas(t);
+
+  // Cópia literal da última saída depois de o lead responder algo novo
+  // (vigia 10:27): não sai — o turno reescreve UMA vez respondendo ao que
+  // ele disse; persistindo, vale o padrão do validador (versão segura, e
+  // se ela também for cópia o turno não envia duplicata). Despedida única
+  // e repetição pedida pelo lead (link de novo) não são barradas; sem
+  // resposta nova do lead entre as saídas, também não.
+  if (
+    ctx.leadRespondeuDesdeUltimaSaida &&
+    !ctx.despedida &&
+    !ctx.repeticaoPedidaPeloLead &&
+    ehCopiaLiteralDaUltimaSaida(t, ctx.ultimasBolhasAgente)
+  )
+    add(
+      "repetiu_ultima_saida",
+      "Você repetiu palavra por palavra a sua mensagem anterior, e o lead já respondeu algo novo depois dela: isso soa como gravação. Não repita — responda ao que ele acabou de dizer, siga um caminho novo da etapa ou encerre curto.",
+    );
 
   // Cumprimento sozinho mata a conversa (Head Office/Dra. Priscila, 15/dez):
   // primeira bolha já avança — cumprimento + pergunta na mesma resposta.
@@ -557,7 +683,11 @@ export function validarMensagemAngulo(
   // "sobre o que seria?") — antes disso é só "perfil no Google". Site já
   // criado/base é o Passo 4, com o dono dentro. Recado já tem motivo
   // próprio acima; `undefined` mantém os chamadores antigos.
-  if (ctx.donoConfirmado === false && !ctx.recadoParaResponsavel) {
+  if (
+    (ctx.donoConfirmado === false ||
+      (ctx.atendenteQueTrata && ctx.donoConfirmado !== true)) &&
+    !ctx.recadoParaResponsavel
+  ) {
     const semUrls = t.replace(/https?:\/\/\S+/gi, " ");
     const pitch =
       afirmaSite ||
@@ -577,8 +707,8 @@ export function validarMensagemAngulo(
   // todo turno; indicado ouvia "falo com o responsável?" depois de "é você
   // quem decide").
   if (
-    ctx.naoRepetirResponsavel &&
-    (/falo com o respons[áa]vel|quem [ée] o respons[áa]vel|quem decide a[íi]|consegue chamar o respons[áa]vel|chamar o respons[áa]vel|passar o contato (?:dele|dela|do respons[áa]vel|da respons[áa]vel|do dono|da dona)|contato do respons[áa]vel|telefone do respons[áa]vel|whats(?:app)? do respons[áa]vel|me passa o (?:contato|telefone|n[úu]mero)/i.test(t))
+    (ctx.naoRepetirResponsavel || ctx.atendenteQueTrata) &&
+    (/falo com o respons[áa]vel|quem [ée] o respons[áa]vel|quem decide a[íi]|consegue chamar o respons[áa]vel|chamar o respons[áa]vel|chamar (?:a|o) (?:dra?\.?|sra?\.?|respons[áa]vel|dona|dono)\b|chamar (?:ela|ele) aqui|passar o contato (?:dele|dela|do respons[áa]vel|da respons[áa]vel|do dono|da dona)|contato do respons[áa]vel|telefone do respons[áa]vel|whats(?:app)? do respons[áa]vel|me passa o (?:contato|telefone|n[úu]mero)/i.test(t))
   )
     add(
       "repetiu_responsavel",
@@ -694,6 +824,14 @@ export function mensagemSeguraAngulo(input: {
   const link = input.fatos.siteUrl;
   if (input.despedida || e?.recusou_em)
     return "Entendido, obrigado pelo retorno. Não te chamo mais por aqui. Tudo de bom para vocês!";
+  // Atendente que trata (vigia 10:27): aceita o caminho dela e deixa UM
+  // recado curto sobre o perfil no Google, sem pitch e sem pedir de novo
+  // para chamar o responsável nem o contato dele. Recado já deixado:
+  // agradece curto e encerra.
+  if (e?.atendente_que_trata_em && !e?.dono_confirmado_em)
+    return e.recado_atendente_em
+      ? "Perfeito, obrigado! Fico no aguardo por aqui."
+      : "Perfeito, obrigado por tratar comigo! Deixo um recado curto: queria falar sobre o perfil da empresa no Google. Pode repassar, por favor?";
   // Recado já pedido: segura agradece e encerra, nunca pede de novo.
   if (e?.recado_atendente_em && !e?.dono_confirmado_em)
     return "Obrigado! Fico no aguardo por aqui.";
@@ -881,6 +1019,7 @@ export async function gravarEstadoDoContexto(
 
 export type DesfechoInbound =
   | "recusa" | "robo" | "dono" | "ja_tem_site" | "preco" | "ocupado" | "atendente"
+  | "atendente_que_trata"
   | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco"
   | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
   | "aceitou" | "quer_pensar" | "golpe" | "quer_mudar" | "indicado" | "humano"
@@ -950,6 +1089,20 @@ export function classificarInboundAngulo(
   // assistente da dona" ouviu pitch como se fosse a dona).
   const ehAtendenteExplicito =
     /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente)|(?:sou|aqui [ée]|quem fala [ée])(?: a| o)? (?:assistente|funcion[áa]ri[oa])\b|assistente (?:da|do|de)\b/.test(t);
+  // Atendente que se oferece para tratar (vigia 10:27: "Pode ser comigo
+  // sobre o site." ouviu o pedido de chamar a responsável repetido).
+  // Caminho válido SEM virar dono: pitch segue barrado, recado curto
+  // permitido. "Pode falar comigo" sozinho continua dono (quem decide
+  // responde assim à abertura); só vira atendente-que-trata com contexto
+  // de atendente (ela se declarou, ou o recado já foi pedido a ela).
+  const contextoAtendente =
+    ehAtendenteExplicito ||
+    Boolean(atual?.recado_atendente_em) ||
+    Boolean(atual?.atendente_que_trata_em);
+  const seOfereceParaTratar =
+    /\bpode ser comigo\b|\bpode tratar comigo\b|\btrata comigo\b|\beu resolvo\b|\bpode deixar comigo\b|\beu cuido disso\b/.test(t) ||
+    (contextoAtendente && /\bpode falar comigo\b|\bfala comigo\b/.test(t));
+  if (seOfereceParaTratar && !atual?.dono_confirmado_em) return "atendente_que_trata";
   if (ehAtendenteExplicito) return "atendente";
   // Apresentação (vigia 09:27): nome dito ("sou o Carlos", "meu nome é
   // Carlos", "aqui é Carlos") ou cargo de quem decide (diretor/gerente/
@@ -1093,6 +1246,12 @@ export function patchDoDesfecho(
       return atual?.preco_pedido_em
         ? { preco_insistido_em: agoraIso }
         : { preco_pedido_em: agoraIso };
+    case "atendente_que_trata":
+      // Só marca o caminho; `recado_atendente_em` grava depois do envio
+      // aceito (turno inbound), igual ao recado da atendente comum.
+      return atual?.atendente_que_trata_em
+        ? null
+        : { atendente_que_trata_em: agoraIso };
     case "ocupado":
       return { ocupado_hora: agoraIso };
     default:

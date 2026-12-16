@@ -110,8 +110,11 @@ import {
   dividirEmBolhas,
   classificarRajadaAngulo,
   ehContextoSdr,
+  ehCopiaLiteralDaUltimaSaida,
+  ehPedidoDeRepeticao,
   gravarEstadoDoContexto,
   mensagemSeguraAngulo,
+  ultimaSaidaAntesDoInboundNovo,
   validarMensagemAngulo,
   type ContextoAnguloLead,
 } from '@/lib/prospecting/angulo-sdr';
@@ -5627,6 +5630,23 @@ async function executarTurnoDoAgente(
           const estadoAng = contextoAngulo.estado;
           const despedida =
             desfechoAngulo === 'recusa' && !estadoAng?.despedida_enviada_em;
+          // Atendente que se ofereceu para tratar (vigia 10:27): recado
+          // curto permitido, pitch barrado, nunca repetir o pedido de
+          // chamar o responsável.
+          const atendenteQueTrata =
+            desfechoAngulo === 'atendente_que_trata' ||
+            Boolean(estadoAng?.atendente_que_trata_em && !estadoAng?.dono_confirmado_em);
+          const recadoParaResponsavel =
+            inboundEhRobo ||
+            ((desfechoAngulo === 'atendente' || desfechoAngulo === 'atendente_que_trata') &&
+              !estadoAng?.recado_atendente_em);
+          // Guarda anti-repetição literal (vigia 10:27): última saída do
+          // agente (bolhas do turno anterior) + lead respondeu algo novo
+          // depois dela. Link/repetição a pedido do lead não é barrado.
+          const ultimaSaida = ultimaSaidaAntesDoInboundNovo(
+            openingContext.context.messages,
+          );
+          const repeticaoPedidaPeloLead = inboundsPendentes.some(ehPedidoDeRepeticao);
           const veredito = validarMensagemAngulo(body, {
             estado: estadoAng?.estado ?? 0,
             nomeAgente: nomeAgenteAngulo,
@@ -5638,14 +5658,17 @@ async function executarTurnoDoAgente(
             recusou: Boolean(estadoAng?.recusou_em) && !despedida,
             despedida,
             recadoRoboDeixado: Boolean(estadoAng?.recado_robo_em) && inboundEhRobo,
-            recadoParaResponsavel:
-              inboundEhRobo ||
-              (desfechoAngulo === 'atendente' && !estadoAng?.recado_atendente_em),
+            recadoParaResponsavel,
+            atendenteQueTrata,
+            ultimasBolhasAgente: ultimaSaida.bolhas,
+            leadRespondeuDesdeUltimaSaida: ultimaSaida.leadRespondeu,
+            repeticaoPedidaPeloLead,
             naoRepetirResponsavel: Boolean(
               estadoAng?.dono_confirmado_em ||
                 estadoAng?.dono_nome ||
                 estadoAng?.indicado_por ||
-                estadoAng?.recado_atendente_em,
+                estadoAng?.recado_atendente_em ||
+                estadoAng?.atendente_que_trata_em,
             ),
             humanoRespondeuDepoisDoRecado: !inboundEhRobo,
             aberturaFria: false,
@@ -5702,11 +5725,30 @@ async function executarTurnoDoAgente(
               nomeAgente: nomeAgenteAngulo,
               estado: estadoAng,
               fatos: contextoAngulo.fatos,
-              recadoParaResponsavel:
-                inboundEhRobo ||
-                (desfechoAngulo === 'atendente' && !estadoAng?.recado_atendente_em),
+              recadoParaResponsavel,
               despedida,
             });
+            // Mas a segura também não pode ser cópia literal da última
+            // saída depois de o lead responder algo novo (vigia 10:27):
+            // duplicata não sai — mesmo padrão de ensino da duplicata no
+            // turno (near-dup logo abaixo): caminho novo ou encerra.
+            if (
+              ultimaSaida.leadRespondeu &&
+              !despedida &&
+              !repeticaoPedidaPeloLead &&
+              ehCopiaLiteralDaUltimaSaida(body, ultimaSaida.bolhas)
+            ) {
+              runLog.warn('validador do ângulo: segura seria cópia da última saída; duplicata não enviada', { codigos });
+              return {
+                ok: false,
+                error: {
+                  code: 'duplicate_suppressed',
+                  message:
+                    'A única versão segura desta etapa repetiria palavra por palavra a sua mensagem anterior, e ela NÃO foi reenviada. ' +
+                    'Responda ao que o lead acabou de dizer com um caminho novo, ou encerre o turno agora sem enviar.',
+                },
+              };
+            }
             runLog.warn('validador do ângulo: 2º veto virou versão segura que avança', { codigos });
           }
         }
@@ -6674,7 +6716,9 @@ async function executarTurnoDoAgente(
               ...(inboundEhRobo && !contextoAngulo.estado?.recado_robo_em
                 ? { recado_robo_em: agoraIso }
                 : {}),
-              ...(desfechoAngulo === 'atendente' && !contextoAngulo.estado?.recado_atendente_em
+              ...((desfechoAngulo === 'atendente' ||
+                desfechoAngulo === 'atendente_que_trata') &&
+              !contextoAngulo.estado?.recado_atendente_em
                 ? { recado_atendente_em: agoraIso }
                 : {}),
               ...(desfechoAngulo === 'recusa' ? { despedida_enviada_em: agoraIso } : {}),
