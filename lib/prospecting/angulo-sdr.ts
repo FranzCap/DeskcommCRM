@@ -331,7 +331,7 @@ export function blocoDoAngulo(input: {
     );
   } else if (e?.recado_robo_em && !e?.dono_confirmado_em) {
     linhas.push(
-      "Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu. Confirmação automática de recado registrado também é robô: não responda, não agradeça de novo, silêncio. Humano que entrar depois não ouve o recado de novo.",
+      "Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu. Confirmação automática de recado registrado também é robô: não responda, não agradeça de novo, silêncio. Humano que entrar depois não ouve o recado de novo — e se ele perguntar sobre o assunto (\"a respeito do que seria?\"), responda curto na hora (só perfil no Google, sem pitch) e confirme o responsável: pergunta humana nunca fica em silêncio.",
     );
   } else if (e?.fechamento_em) {
     linhas.push(
@@ -769,7 +769,9 @@ export function validarMensagemAngulo(
     add("apos_encerramento", "O lead encerrou a conversa: nenhuma mensagem nova, nada de ficar no aguardo.");
   if (ctx.despedida && /fico no aguardo|aguardando (?:o )?retorno|se puder me chamar/i.test(t))
     add("despedida_insistente", "Despedida não deixa porta de insistência: nada de \"fico no aguardo\" nem \"se puder me chamar\". Agradeça curto e encerre.");
-  if (ctx.recadoRoboDeixado && !ctx.humanoRespondeuDepoisDoRecado)
+  // Dúvida humana depois da automática (vigia 16:27, Jump): pergunta
+  // direta sobre o assunto é humano dentro — nunca silêncio de robô.
+  if (ctx.recadoRoboDeixado && !ctx.humanoRespondeuDepoisDoRecado && !ctx.duvidaDoLead)
     add("segundo_recado_robo", "Recado ao robô/menu já foi deixado: silêncio até um humano responder.");
 
   // 2. Link só após a dor / preço insistido / follow-up certo, e só o do lead.
@@ -1122,8 +1124,12 @@ export function mensagemSeguraAngulo(input: {
       return `${reconhece}\n\n${dor}\n\nCompara sem custo no link que te mandei, sem compromisso de fechar. O que você achou? Posso te chamar amanhã para saber?`;
     return `${reconhece}\n\n${dor}\n\nPosso te mostrar uma base sem custo para você comparar antes de decidir? Me diz um dia bom que eu te mando.`;
   }
-  if (e?.duvida_em && !e?.duvida_respondida_em && !e?.dono_nome)
-    return `Boa pergunta! Sou ${input.nomeAgente ?? "o agente"}. Vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?`;
+  // Dúvida nunca fica sem resposta (vigia 16:27): segura responde curto
+  // mesmo depois do recado ao robô; nome já dado não é perguntado de novo.
+  if (e?.duvida_em && !e?.duvida_respondida_em)
+    return e.dono_nome
+      ? `Boa pergunta, ${e.dono_nome}! Sou ${input.nomeAgente ?? "o agente"}. Vi o perfil da empresa de vocês no Google e queria falar com você sobre isso.`
+      : `Boa pergunta! Sou ${input.nomeAgente ?? "o agente"}. Vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?`;
   if (e?.atendente_que_trata_em && !e?.dono_confirmado_em)
     return e.recado_atendente_em || e.recado_robo_em
       ? "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?"
@@ -1330,6 +1336,37 @@ export type DesfechoInbound =
   | "nome_estranhado" | "site_em_criacao" | "duvida"
   | "objecao_nao_precisa" | "objecao_nao_quero" | "objecao_resposta_vaga" | "objecao_repetida"
   | null;
+
+/**
+ * O inbound deste turno é robô? (vigia 16:27, Jump Espaço Funcional)
+ * A automática respondeu, o recado saiu e o HUMANO perguntou "A respeito
+ * do que seria?" + "Boa tarde!!!!!" segundos depois. A detecção genérica
+ * (`ehRespostaDeRobo`) olhava a mensagem pinada do job (a automática) e
+ * a janela da saudação automática, e o turno inteiro virou "robô":
+ * validador barrou com `segundo_recado_robo`, a instrução mandou silêncio
+ * e 2 turnos completaram com 0 envios — dúvida humana sem resposta.
+ * Desfecho humano classificado (dúvida, dono, atendente, objeção…) ou
+ * dúvida pendente no estado vencem a detecção genérica: humano que
+ * entrou depois da automática é atendido, nunca silenciado como robô.
+ */
+export function inboundEhRoboAngulo(input: {
+  desfecho: DesfechoInbound;
+  mensagemDoJobEhRobo: boolean;
+  estado?: EstadoDesfechoAngulo | null;
+}): boolean {
+  if (input.desfecho === "robo" || input.desfecho === "robo_confirmacao") return true;
+  if (input.desfecho !== null) return false;
+  if (input.estado?.duvida_em && !input.estado?.duvida_respondida_em) return false;
+  return input.mensagemDoJobEhRobo;
+}
+
+/** Dúvida pendente: desfecho deste turno ou estado ainda sem resposta. */
+export function duvidaPendenteAngulo(
+  desfecho: DesfechoInbound,
+  estado?: EstadoDesfechoAngulo | null,
+): boolean {
+  return desfecho === "duvida" || Boolean(estado?.duvida_em && !estado?.duvida_respondida_em);
+}
 
 const NAO_E_NOME = new Set([
   "sim", "não", "nao", "oi", "olá", "ola", "bom", "dia", "tarde", "noite",

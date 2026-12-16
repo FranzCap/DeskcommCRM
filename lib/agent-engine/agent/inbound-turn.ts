@@ -111,8 +111,10 @@ import {
   classificarRajadaAngulo,
   ehContextoSdr,
   ehCopiaLiteralDaUltimaSaida,
+  duvidaPendenteAngulo,
   ehPedidoDeRepeticao,
   gravarEstadoDoContexto,
+  inboundEhRoboAngulo,
   mensagemSeguraAngulo,
   ultimaSaidaAntesDoInboundNovo,
   validarMensagemAngulo,
@@ -5631,10 +5633,15 @@ async function executarTurnoDoAgente(
         // vez); persistiu, aquela mensagem NÃO sai e o motivo fica registrado
         // no estado do lead. Conversa fora do SDR não passa por aqui.
         if (!preview && contextoAngulo) {
-          const inboundEhRobo =
-            desfechoAngulo === 'robo' ||
-            desfechoAngulo === 'robo_confirmacao' ||
-            (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
+          // Humano depois da automática vence a detecção genérica de robô
+          // (vigia 16:27, Jump): dúvida direta nunca vira silêncio.
+          const inboundEhRobo = inboundEhRoboAngulo({
+            desfecho: desfechoAngulo,
+            mensagemDoJobEhRobo: mensagemDoJob
+              ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages)
+              : false,
+            estado: contextoAngulo.estado,
+          });
           const estadoAng = contextoAngulo.estado;
           const despedida =
             (desfechoAngulo === 'recusa' ||
@@ -5687,7 +5694,7 @@ async function executarTurnoDoAgente(
             nomeEstranhado:
               desfechoAngulo === 'nome_estranhado' ||
               Boolean(estadoAng?.nome_estranhado_em),
-            duvidaDoLead: desfechoAngulo === 'duvida',
+            duvidaDoLead: duvidaPendenteAngulo(desfechoAngulo, estadoAng),
             // Primeira objeção suave (dono, 16/dez 14:45): o validador
             // exige o contorno (dor, comparar sem custo, link real,
             // próximo passo) e barra aceitar como fim/pedir link dele.
@@ -5767,7 +5774,7 @@ async function executarTurnoDoAgente(
             // Silêncio para robô é a decisão certa (vigia 12:27): no 2º
             // veto por segundo recado/confirmação automática, NADA sai —
             // versão segura aqui seria falar com o robô de novo.
-            if (codigos.includes('segundo_recado_robo')) {
+            if (codigos.includes('segundo_recado_robo') && inboundEhRobo && !duvidaPendenteAngulo(desfechoAngulo, estadoAng)) {
               runLog.warn('validador do ângulo: confirmação/robô sem resposta — silêncio, nada enviado', { codigos });
               return {
                 ok: false,
@@ -6755,10 +6762,13 @@ async function executarTurnoDoAgente(
           // gravados para a parada única valer nos próximos turnos/follow-up.
           if (!preview && contextoAngulo && (outcome.kind === 'sent' || outcome.kind === 'already_sent')) {
             const agoraIso = new Date().toISOString();
-            const inboundEhRobo =
-              desfechoAngulo === 'robo' ||
-              desfechoAngulo === 'robo_confirmacao' ||
-              (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
+            const inboundEhRobo = inboundEhRoboAngulo({
+              desfecho: desfechoAngulo,
+              mensagemDoJobEhRobo: mensagemDoJob
+                ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages)
+                : false,
+              estado: contextoAngulo.estado,
+            });
             const siteUrlAng = contextoAngulo.fatos.siteUrl;
             const linkSaiu = Boolean(siteUrlAng && body.includes(siteUrlAng));
             await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, {

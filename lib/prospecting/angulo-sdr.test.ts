@@ -5,7 +5,9 @@ import {
   classificarInboundAngulo,
   classificarRajadaAngulo,
   dividirEmBolhas,
+  duvidaPendenteAngulo,
   ehPedidoDeRepeticao,
+  inboundEhRoboAngulo,
   fatosDoBrief,
   linhasDeDadosReais,
   mensagemSeguraAngulo,
@@ -943,6 +945,40 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     const patch = patchDoDesfecho("nome_dono", estado, "2026-12-16T13:41:00Z", "Sou o Edison");
     expect(patch?.dono_nome).toBe("Edison");
     expect(patch?.duvida_respondida_em).toBeTruthy();
+  });
+
+  it("Jump 16:27: dúvida humana depois da automática nunca é robô nem silêncio", () => {
+    // Automática respondeu, recado saiu, humano perguntou segundos depois.
+    const estado = { estado: 0 as const, recado_robo_em: "2026-12-16T16:05:30Z" };
+    const rajada = classificarRajadaAngulo(
+      ["A respeito do que seria?", "Boa tarde !!!!!"],
+      estado,
+      "2026-12-16T16:06:02Z",
+    );
+    // "Boa tarde" fecha a rajada como humano, mas a dúvida fica no estado.
+    expect(rajada.desfecho).toBe("humano");
+    expect(rajada.patch?.duvida_em).toBeTruthy();
+    // Detecção genérica diria robô (mensagem pinada/janela da saudação):
+    // desfecho humano vence.
+    expect(inboundEhRoboAngulo({ desfecho: "duvida", mensagemDoJobEhRobo: true, estado })).toBe(false);
+    // Turno seguinte só "Boa tarde": dúvida pendente no estado vence igual.
+    const comDuvida = { ...estado, duvida_em: "2026-12-16T16:05:53Z" };
+    expect(inboundEhRoboAngulo({ desfecho: null, mensagemDoJobEhRobo: true, estado: comDuvida })).toBe(false);
+    expect(duvidaPendenteAngulo(null, comDuvida)).toBe(true);
+    // Vizinhos: robô de verdade continua robô e silêncio.
+    expect(inboundEhRoboAngulo({ desfecho: "robo", mensagemDoJobEhRobo: false, estado })).toBe(true);
+    expect(inboundEhRoboAngulo({ desfecho: "robo_confirmacao", mensagemDoJobEhRobo: false, estado })).toBe(true);
+    expect(inboundEhRoboAngulo({ desfecho: null, mensagemDoJobEhRobo: true, estado })).toBe(true);
+    // Validador: com dúvida, segundo_recado_robo não mata; segura responde
+    // curto e passa. Sem dúvida, robô segue barrado.
+    const base = ctx({ estado: 0, aberturaFria: false, donoConfirmado: false, recadoRoboDeixado: true, humanoRespondeuDepoisDoRecado: false, duvidaDoLead: true });
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: comDuvida, fatos });
+    expect(segura).toContain("perfil da empresa");
+    expect(codigos(segura, base)).not.toContain("segundo_recado_robo");
+    expect(validarMensagemAngulo(segura, base).ok).toBe(true);
+    expect(codigos("Obrigado pela ajuda!", { ...base, duvidaDoLead: false })).toContain("segundo_recado_robo");
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: comDuvida, fatos });
+    expect(bloco).toContain("responda a dúvida CURTO primeiro");
   });
 
   it("Eduardo: nome dado + card com número = fato exato, bem avaliado sozinho barra; caminho dor/link", () => {
