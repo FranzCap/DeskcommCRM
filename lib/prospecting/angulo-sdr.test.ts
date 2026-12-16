@@ -798,3 +798,106 @@ describe("vigia 10:27 — cópia literal, bolha no título, atendente que trata"
     expect(recado.ok).toBe(true);
   });
 });
+
+describe("vigia 13:27 — recado repetido, nome estranhado, site em criação", () => {
+  const fatos = fatosDoBrief(custom81);
+
+  it("recado já deixado ao robô não sai de novo para atendente que se oferece", () => {
+    const estado = {
+      estado: 0 as const,
+      recado_robo_em: "2026-12-16T12:40:00Z",
+      atendente_que_trata_em: "2026-12-16T13:08:00Z",
+    };
+    // Bloco: ramo da atendente vence o do robô e manda responder curto.
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("recado JÁ foi deixado");
+    expect(bloco).toContain("NUNCA deixe o mesmo recado de novo");
+    // Validador: deixar recado de novo barra; fato real para ela barra.
+    const base = {
+      estado: 0 as const, nomeAgente: "Gabriel", fatos,
+      donoConfirmado: false, atendenteQueTrata: true, recadoJaDeixado: true,
+    };
+    const repetido = validarMensagemAngulo(
+      "Perfeito! Deixo um recado para o responsável: sou o Gabriel, sobre o perfil no Google.",
+      base,
+    );
+    expect(repetido.motivos.map((m) => m.codigo)).toContain("recado_repetido");
+    const fato = validarMensagemAngulo(
+      "Vocês estão bem avaliados, nota 5,0 com 52 avaliações.",
+      base,
+    );
+    expect(fato.motivos.map((m) => m.codigo)).toContain("fato_para_atendente");
+    // Certo: responde curto, canal/horário uma vez, sem recado nem fato.
+    expect(validarMensagemAngulo(
+      "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?",
+      base,
+    ).ok).toBe(true);
+    // Segura com recado ao robô não deixa recado de novo.
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(segura).not.toMatch(/deixo um recado|nota|avalia/i);
+    expect(segura).toContain("perfil da empresa no Google");
+  });
+
+  it("nome estranhado: aceita correção, nunca insiste no nome do card", () => {
+    for (const t of [
+      "Não é esse o nome, agora somos a Auto Center Portosul",
+      "O nome certo é Auto Center Portosul",
+      "Mudou de nome, agora se chama Auto Center Portosul",
+    ])
+      expect(classificarInboundAngulo(t), t).toBe("nome_estranhado");
+    // Vizinhos: dono se apresentando continua dono.
+    expect(classificarInboundAngulo("Aqui é o Carlos Silva, sou eu")).toBe("nome_dono");
+    const patch = patchDoDesfecho(
+      "nome_estranhado", { estado: 0 }, "2026-12-16T13:10:00Z",
+      "Não é esse o nome, agora somos a Auto Center Portosul",
+    );
+    expect(patch?.nome_estranhado_em).toBeTruthy();
+    expect(patch?.nome_correto_empresa).toContain("Auto Center Portosul");
+    const estado = {
+      estado: 0 as const,
+      nome_estranhado_em: "2026-12-16T13:10:00Z",
+      nome_correto_empresa: "Auto Center Portosul",
+    };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("peça desculpa");
+    expect(bloco).toContain("NUNCA insista no nome do card");
+    const insistiu = validarMensagemAngulo(
+      "Não, é com a Centro Automotivo Gravataí mesmo.",
+      ctx({ nomeEstranhado: true }),
+    );
+    expect(insistiu.motivos.map((m) => m.codigo)).toContain("insistiu_nome_card");
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(segura).toContain("Desculpa");
+    expect(segura).toContain("Auto Center Portosul");
+  });
+
+  it("site em criação não encerra nem dá saída fácil; site no ar segue parada", () => {
+    for (const t of [
+      "Nosso site já está sendo criado, está quase pronto",
+      "Estamos fazendo o site, fica pronto semana que vem",
+      "Já contratei uma agência para fazer",
+    ])
+      expect(classificarInboundAngulo(t), t).toBe("site_em_criacao");
+    expect(classificarInboundAngulo("Já temos site")).toBe("ja_tem_site");
+    const patch = patchDoDesfecho("site_em_criacao", { estado: 1 }, "2026-12-16T13:06:00Z");
+    expect(patch?.site_em_criacao_em).toBeTruthy();
+    expect(patch?.estado).toBeUndefined();
+    const estado = {
+      estado: 1 as const, dono_nome: "Kevin",
+      dono_confirmado_em: "2026-12-16T13:06:00Z",
+      pesquisa_mostrada_em: "2026-12-16T13:07:00Z",
+      site_em_criacao_em: "2026-12-16T13:08:00Z",
+    };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("EM CRIAÇÃO");
+    expect(bloco).toContain("próximo passo com dia");
+    const saida = validarMensagemAngulo(
+      "Me manda o link para eu conferir? Se estiver tudo certo, não te incomodo mais.",
+      ctx({ estado: 1, donoConfirmado: true }),
+    );
+    expect(saida.motivos.map((m) => m.codigo)).toContain("saida_facil");
+    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(segura).toContain("Quando o de vocês entra no ar?");
+    expect(segura).not.toMatch(/não te incomodo/i);
+  });
+});

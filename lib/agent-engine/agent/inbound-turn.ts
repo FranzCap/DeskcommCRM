@@ -5641,7 +5641,10 @@ async function executarTurnoDoAgente(
           const recadoParaResponsavel =
             inboundEhRobo ||
             ((desfechoAngulo === 'atendente' || desfechoAngulo === 'atendente_que_trata') &&
-              !estadoAng?.recado_atendente_em);
+              !estadoAng?.recado_atendente_em &&
+              // Vigia 13:27: recado já deixado ao robô não sai de novo para
+              // a atendente que entrou depois oferecendo tratar.
+              !estadoAng?.recado_robo_em);
           // Guarda anti-repetição literal (vigia 10:27): última saída do
           // agente (bolhas do turno anterior) + lead respondeu algo novo
           // depois dela. Link/repetição a pedido do lead não é barrado.
@@ -5668,6 +5671,12 @@ async function executarTurnoDoAgente(
               inboundEhRobo,
             recadoParaResponsavel,
             atendenteQueTrata,
+            recadoJaDeixado: Boolean(
+              estadoAng?.recado_atendente_em || estadoAng?.recado_robo_em,
+            ),
+            nomeEstranhado:
+              desfechoAngulo === 'nome_estranhado' ||
+              Boolean(estadoAng?.nome_estranhado_em),
             ultimasBolhasAgente: ultimaSaida.bolhas,
             leadRespondeuDesdeUltimaSaida: ultimaSaida.leadRespondeu,
             repeticaoPedidaPeloLead,
@@ -5695,7 +5704,8 @@ async function executarTurnoDoAgente(
               desfechoAngulo === 'dono_preco' ||
               desfechoAngulo === 'confirmou_sem_site' ||
               desfechoAngulo === 'preco' ||
-              desfechoAngulo === 'ja_tem_site',
+              desfechoAngulo === 'ja_tem_site' ||
+              desfechoAngulo === 'site_em_criacao',
             valorCliente: estadoAng?.valor_cliente ?? null,
           });
           if (!veredito.ok) {

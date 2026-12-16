@@ -49,6 +49,19 @@ export interface EstadoDesfechoAngulo {
    */
   atendente_que_trata_em?: string;
   ja_tem_site_em?: string;
+  /**
+   * Nome da empresa estranhado/corrigido pelo lead (vigia 13:27): a
+   * secretária estranhou o nome do card e o agente insistiu nele. Nome
+   * corrigido é aceito na hora, com desculpa, e passa a ser o nome usado.
+   */
+  nome_estranhado_em?: string;
+  nome_correto_empresa?: string;
+  /**
+   * Site em criação/quase pronto (vigia 13:27, Kevin): não é site no ar,
+   * não encerra nem sai do follow-up — pergunta quando entra no ar e
+   * oferece a base sem custo para comparar, próximo passo com dia.
+   */
+  site_em_criacao_em?: string;
   preco_pedido_em?: string;
   preco_insistido_em?: string;
   ocupado_hora?: string;
@@ -242,19 +255,34 @@ export function blocoDoAngulo(input: {
     linhas.push("Ele RECUSOU: parada única. Uma despedida curta e respeitosa, sem pitch, sem link, sem preço — e nenhuma mensagem nova depois. Fora do follow-up.");
   } else if (e?.encerrado_em) {
     linhas.push("Ele ENCERROU (\"Agradecemos o contato\" e afins): no máximo uma despedida curta NA HORA, sem pitch, sem link, sem preço e sem \"fico no aguardo\". Nenhuma mensagem nova depois, nunca acordar após silêncio para insistir. Fora do follow-up.");
+  } else if (e?.nome_estranhado_em && !e?.dono_confirmado_em) {
+    // Vigia 13:27: secretária estranhou o nome do card e o agente insistiu
+    // nele ("Não, é com a Centro Automotivo Gravataí mesmo").
+    linhas.push(
+      `Ela estranhou/corrigiu o nome da empresa${e.nome_correto_empresa ? ` — o nome certo é ${e.nome_correto_empresa}` : ""}: peça desculpa curto, aceite o nome que ela disse na hora e confirme se é a mesma empresa do perfil no Google. NUNCA insista no nome do card nem corrija ela; daqui para frente use o nome dela. Confirmando que é a mesma, siga pedindo o responsável ou o recado, sem pitch.`,
+    );
+  } else if (e?.site_em_criacao_em && !e?.link_enviado_em) {
+    // Vigia 13:27 (Kevin): dono avançou até o fato real, disse que o site já
+    // está sendo criado e o agente deu saída fácil ("se estiver tudo certo,
+    // não te incomodo mais") — conversa morreu sem próximo passo.
+    linhas.push(
+      "O site dele está EM CRIAÇÃO, ainda não está no ar: isso não encerra a conversa nem sai do follow-up. Reconheça, pergunte quando entra no ar e ofereça mostrar a base já criada sem custo para ele comparar antes de fechar com o outro — sem falar mal de quem está fazendo. Termine com próximo passo com dia (ex.: retorno no dia combinado). NUNCA peça o link para conferir e sumir, e nunca diga \"se estiver tudo certo, não te incomodo mais\".",
+    );
   } else if (e?.ja_tem_site_em) {
-    linhas.push("Ele já tem site: não discuta nem repita que não achou. Agradeça, reconheça e encerre com respeito, fora do follow-up. Só mostre algo se ele pedir.");
+    linhas.push("Ele já tem site no ar: não discuta nem repita que não achou. Agradeça, reconheça e peça o link só para corrigir o cadastro aqui, sem saída fácil (nada de \"não te incomodo mais\"): deixe a porta aberta com retorno se ele quiser comparar ou melhorar. Só mostre algo se ele pedir.");
+  } else if (e?.atendente_que_trata_em && !e?.dono_confirmado_em && !e?.indicado_por) {
+    // Vigia 10:27 + 13:27: ela se ofereceu para tratar e o agente repetiu o
+    // pedido/recado já deixado (inclusive o recado deixado ao robô antes de
+    // ela entrar) — recusa na hora. Este ramo vem ANTES do recado ao robô:
+    // humano que entrou depois do recado não ouve o recado de novo.
+    linhas.push(
+      e.recado_atendente_em || e.recado_robo_em
+        ? "A atendente se ofereceu para tratar e o recado JÁ foi deixado (com ela ou com o robô/menu antes de ela entrar): responda curto ao que ela perguntou — assunto é só o perfil da empresa no Google — agradeça e pergunte UMA vez o melhor canal ou horário para o responsável, ou encerre curto. NUNCA deixe o mesmo recado de novo, nunca cite nota/avaliações para ela, nunca peça de novo para chamar o responsável nem o contato dele."
+        : "A atendente se ofereceu para tratar: aceite o caminho dela, agradeça e deixe UM recado curto sobre o perfil da empresa no Google para ela repassar. Sem pitch de site, sem link, sem preço e sem nota/avaliações antes de o responsável confirmar. NUNCA peça de novo para chamar o responsável nem o contato dele — ela já disse que trata com ela.",
+    );
   } else if (e?.recado_robo_em && !e?.dono_confirmado_em) {
     linhas.push(
-      "Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu. Confirmação automática de recado registrado também é robô: não responda, não agradeça de novo, silêncio.",
-    );
-  } else if (e?.atendente_que_trata_em && !e?.dono_confirmado_em && !e?.indicado_por) {
-    // Vigia 10:27: ela se ofereceu para tratar e o agente repetiu o pedido
-    // de chamar a responsável palavra por palavra — ela percebeu gravação.
-    linhas.push(
-      e.recado_atendente_em
-        ? "A atendente se ofereceu para tratar e o recado curto JÁ foi deixado com ela: agradeça curto e encerre. NUNCA peça de novo para chamar o responsável nem o contato dele, e nunca repita a mensagem anterior. Só volte a avançar se o responsável entrar ou ela trouxer a resposta."
-        : "A atendente se ofereceu para tratar: aceite o caminho dela, agradeça e deixe UM recado curto sobre o perfil da empresa no Google para ela repassar. Sem pitch de site, sem link e sem preço antes de o responsável confirmar. NUNCA peça de novo para chamar o responsável nem o contato dele — ela já disse que trata com ela.",
+      "Recado ao robô/menu já deixado: silêncio até um humano responder. Não converse com menu. Confirmação automática de recado registrado também é robô: não responda, não agradeça de novo, silêncio. Humano que entrar depois não ouve o recado de novo.",
     );
   } else if (e?.fechamento_em) {
     linhas.push(
@@ -406,6 +434,14 @@ export interface ContextoValidacao {
    * não barra. Despedida única (`despedida`) também não é barrada.
    */
   repeticaoPedidaPeloLead?: boolean;
+  /**
+   * Recado já deixado (robô/menu ou atendente) e humano entrou depois
+   * (vigia 13:27): deixar o mesmo recado de novo é barrado — responder
+   * curto, canal/horário uma vez ou encerrar.
+   */
+  recadoJaDeixado?: boolean;
+  /** Lead estranhou/corrigiu o nome da empresa: insistir no card é barrado. */
+  nomeEstranhado?: boolean;
 }
 
 export interface MotivoValidacao {
@@ -750,6 +786,46 @@ export function validarMensagemAngulo(
       "Já se sabe quem decide ou o recado já foi pedido: nunca pergunte de novo pelo responsável nem peça o contato dele. Agradeça curto e encerre, ou avance na etapa (apresentação, pesquisa, dor, link).",
     );
 
+  // Recado repetido para atendente que se ofereceu (vigia 13:27, Daniela):
+  // o recado já tinha sido deixado ao robô e saiu de novo para ela, que
+  // recusou. Recado é um só, para quem quer que seja.
+  if (
+    ctx.recadoJaDeixado &&
+    /(?:deixo|deixar|deixando|posso deixar|quer que eu deixe)\b[^.!?\n]{0,30}\brecado\b|\brecado para (?:o|a|ele|ela)\b/i.test(t)
+  )
+    add(
+      "recado_repetido",
+      "O recado já foi deixado (ao robô ou à atendente): nunca deixe o mesmo recado de novo. Responda curto ao que ela perguntou (só perfil no Google), pergunte uma vez o melhor canal ou horário, ou agradeça e encerre.",
+    );
+  // Fato real para atendente (vigia 13:27): nota/avaliações são do Passo 2,
+  // com o dono dentro. Para atendente é só perfil no Google.
+  if (
+    (ctx.donoConfirmado === false || (ctx.atendenteQueTrata && ctx.donoConfirmado !== true)) &&
+    !ctx.recadoParaResponsavel &&
+    (/\bnota\s*\d/i.test(t) || /\d[\d.]*\s*avalia[çc][õo]es/i.test(t))
+  )
+    add(
+      "fato_para_atendente",
+      "Nota, avaliações e \"bem avaliado\" são fato do Passo 2, só com o responsável dentro. Para atendente, assunto é só o perfil da empresa no Google: tire o fato e responda curto ou encerre.",
+    );
+  // Insistir no nome do card depois de estranhado (vigia 13:27, PORTOSUL):
+  // nunca é certo, com ou sem estado gravado.
+  if (
+    /\bn[ãa]o,?\s+[ée]\s+(?:com\s+)?(?:a|o)?\s*[^.!?\n]{2,50}\bmesmo\b/i.test(t) ||
+    (ctx.nomeEstranhado && /\b(?:nome certo [ée]|o nome [ée]|se chama)\b[^.!?\n]{0,50}\bmesmo\b/i.test(t))
+  )
+    add(
+      "insistiu_nome_card",
+      "Ela estranhou o nome da empresa: nunca insista no nome do card nem corrija ela. Peça desculpa curto, aceite o nome que ela disse, confirme se é a mesma empresa do perfil no Google e use o nome dela daqui para frente.",
+    );
+  // Saída fácil (vigia 13:27, Kevin; antes Luiz): pedir link para conferir
+  // e sumir mata dono que avançou até o fato real.
+  if (/n[ãa]o te incomodo mais|n[ãa]o incomodo mais|se estiver tudo certo/i.test(t))
+    add(
+      "saida_facil",
+      "Nunca dê saída fácil (\"se estiver tudo certo, não te incomodo mais\"): dono que avançou não ouve isso. Site em criação: pergunte quando entra no ar, ofereça a base sem custo para comparar e feche próximo passo com dia. Site no ar: peça o link para corrigir o cadastro e deixe a porta aberta.",
+    );
+
   // 4. Sem promessa de topo.
   if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,40}(google|topo|primeiro|ranking|posi[çc][ãa]o|nota|cliente|venda|resultado|aluno)|ranking[^.!?\n]{0,20}garant/i.test(t))
     add("promessa_de_topo", "Nunca garanta posição, nota, cliente ou resultado; fale em autoridade e chance com o tempo.");
@@ -865,9 +941,15 @@ export function mensagemSeguraAngulo(input: {
   // recado curto sobre o perfil no Google, sem pitch e sem pedir de novo
   // para chamar o responsável nem o contato dele. Recado já deixado:
   // agradece curto e encerra.
+  if (e?.nome_estranhado_em && !e?.dono_confirmado_em)
+    return e.nome_correto_empresa
+      ? `Desculpa pela confusão! Então é a ${e.nome_correto_empresa}, certo? É a mesma empresa do perfil no Google?`
+      : "Desculpa pela confusão! Como é o nome certo aí? É a mesma empresa do perfil no Google?";
+  if (e?.site_em_criacao_em && !e?.link_enviado_em)
+    return "Entendi, obrigado por me dizer! Quando o de vocês entra no ar?\n\nSe quiser, te mostro a base que já deixei pronta, sem custo, para você comparar antes de fechar. Posso te chamar no dia que combinarmos?";
   if (e?.atendente_que_trata_em && !e?.dono_confirmado_em)
-    return e.recado_atendente_em
-      ? "Perfeito, obrigado! Fico no aguardo por aqui."
+    return e.recado_atendente_em || e.recado_robo_em
+      ? "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?"
       : "Perfeito, obrigado por tratar comigo! Deixo um recado curto: queria falar sobre o perfil da empresa no Google. Pode repassar, por favor?";
   // Recado já pedido: segura agradece e encerra, nunca pede de novo.
   if (e?.recado_atendente_em && !e?.dono_confirmado_em)
@@ -1060,6 +1142,7 @@ export type DesfechoInbound =
   | "confirmou_sem_site" | "quer_ver" | "dono_quer_ver" | "dono_preco"
   | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
   | "aceitou" | "quer_pensar" | "golpe" | "quer_mudar" | "indicado" | "humano"
+  | "nome_estranhado" | "site_em_criacao"
   | null;
 
 const NAO_E_NOME = new Set([
@@ -1124,7 +1207,15 @@ export function classificarInboundAngulo(
   // humano falando do horário dele ("meu horário está apertado",
   // "que horário você prefere?", "nosso horário de almoço").
   if (/hor[áa]rio de (?:atendimento|funcionamento)|nosso hor[áa]rio\s*(?:de atendimento|de funcionamento|:|[ée]\b)|fora do (?:nosso )?hor[áa]rio|retornaremos/.test(t)) return "robo";
-  if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site/.test(t)) return "ja_tem_site";
+  // Nome da empresa estranhado/corrigido (vigia 13:27): aceitar na hora,
+  // nunca insistir no nome do card. Conservador: correção explícita.
+  if (/nome (?:errado|n[ãa]o [ée] esse)|n[ãa]o [ée] esse (?:o )?nome|empresa errada|ligou errado|chamou errado|n[ãa]o somos (?:a|o|essa|esse)\b|mudou (?:o|de) nome|agora (?:somos|se chama|[ée] a|[ée] o)\b|o nome (?:certo )?[ée]\s/.test(t) && !/aqui [ée] (?:o|a) (?:dono|dona|respons[áa]vel|diretor|gerente|s[óo]ci)/.test(t))
+    return "nome_estranhado";
+  // Site em criação/quase pronto (vigia 13:27, Kevin): NÃO é site no ar —
+  // não encerra, não sai do follow-up, próximo passo com dia.
+  if (/site[^.!?\n]{0,30}(?:sendo (?:criado|feito|montado)|em (?:cria[çc][ãa]o|constru[çc][ãa]o|desenvolvimento)|quase pronto|ficando pronto)|(?:est[áa]|t[áa]|estamos|estou) (?:sendo )?(?:criando|fazendo|montando) (?:o |um )?site|j[áa] contratei|ag[êe]ncia (?:est[áa]|t[áa]|estamos|estou) (?:fazendo|criando)|meu (?:sobrinho|filho|conhecido) (?:est[áa]|t[áa]|estamos|estou) (?:fazendo|criando)/.test(t))
+    return "site_em_criacao";
+  if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site (?:[ée]|j[áa] est[áa] no ar|est[áa] no ar)/.test(t)) return "ja_tem_site";
   if (/golpe|[ée] confi[áa]vel|como (?:sei|garante)|isso [ée] verdade|n[ãa]o confio/.test(t)) return "golpe";
   // Indicado: passou contato de quem decide (telefone ou "fala com o X").
   if (/(?:fala|fale|chama|procura) com (?:o|a) \w+|o (?:dono|respons[áa]vel) [ée] (?:o|a) \w+|(?:whats|telefone|n[úu]mero)(?: dele| dela)? [ée]?\s*[:\-]?\s*\(?\d{2}\)?\s*9?\d{4}/.test(t)) return "indicado";
@@ -1207,6 +1298,15 @@ export function classificarInboundAngulo(
   return null;
 }
 
+/** Nome certo da empresa dito na correção ("agora somos a X", "o nome é X"). */
+export function extrairNomeCorretoEmpresa(textoInbound: string): string | null {
+  const m = textoInbound.match(
+    /(?:agora (?:somos|se chama|[ée] a|[ée] o)|o nome (?:certo )?[ée](?: a| o)?|n[ãa]o somos (?:a|o)|somos (?:a|o))\s+([A-ZÀ-Þ][\wÀ-ÿ]+(?:\s+(?:[A-ZÀ-Þ][\wÀ-ÿ]+|de|da|do|e)){0,4})/i,
+  );
+  const nome = m?.[1]?.trim().replace(/[.!?,]+$/, "");
+  return nome && nome.length >= 3 ? nome : null;
+}
+
 /** Patch de etapa a partir do desfecho (null = nada a gravar). */
 export function patchDoDesfecho(
   desfecho: DesfechoInbound,
@@ -1228,6 +1328,16 @@ export function patchDoDesfecho(
       return atual?.recado_robo_em ? null : { recado_robo_em: agoraIso };
     case "ja_tem_site":
       return { estado: 4, ja_tem_site_em: agoraIso };
+    case "nome_estranhado": {
+      const nome = textoInbound ? extrairNomeCorretoEmpresa(textoInbound) : null;
+      return {
+        nome_estranhado_em: atual?.nome_estranhado_em ?? agoraIso,
+        ...(nome ? { nome_correto_empresa: nome } : {}),
+      };
+    }
+    case "site_em_criacao":
+      // Não vira estado 4 nem sai do follow-up: site ainda não está no ar.
+      return { site_em_criacao_em: atual?.site_em_criacao_em ?? agoraIso };
     case "dono": {
       const nome = textoInbound ? extrairNomeDono(textoInbound) : null;
       const nomeValido = nome && nome.split(/\s+/).length <= 2 ? nome : null;
