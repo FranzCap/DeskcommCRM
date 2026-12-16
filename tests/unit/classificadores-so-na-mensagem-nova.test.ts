@@ -58,6 +58,13 @@ describe("classificadoresDoTurno", () => {
     expect(classificadoresDoTurno({ ...base, ultimaMensagemDoCliente: "   " }).manipulacao).toBe(false);
   });
 
+  it("SDR com etapa própria no brief não paga classificador de estágio", () => {
+    expect(classificadoresDoTurno({ ...base, temEtapaPropria: true })).toEqual({
+      estagio: false,
+      manipulacao: true,
+    });
+  });
+
   it("knob e camada desligados continuam mandando", () => {
     expect(classificadoresDoTurno({ ...base, estagioLigado: false, manipulacaoLigada: false })).toEqual({
       estagio: false,

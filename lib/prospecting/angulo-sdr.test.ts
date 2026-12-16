@@ -6,6 +6,7 @@ import {
   dividirEmBolhas,
   fatosDoBrief,
   linhasDeDadosReais,
+  mensagemSeguraAngulo,
   patchDoDesfecho,
   validarMensagemAngulo,
   type ContextoValidacao,
@@ -335,5 +336,34 @@ describe("roteiro do dono (15/dez)", () => {
     expect(blocoPensar).toContain("próximo passo com dia certo");
     expect(classificarInboundAngulo("Bom dia")).toBe("humano");
     expect(classificarInboundAngulo("Pois não")).toBe("humano");
+  });
+});
+
+describe("cumprimento sozinho e versão segura (15/dez)", () => {
+  it("cumprimento sozinho barra; cumprimento com pergunta passa", () => {
+    const v = validarMensagemAngulo("Olá, tudo bem? Obrigado pela resposta!", ctx({ estado: 1 }));
+    expect(v.ok).toBe(false);
+    expect(v.motivos.map((m) => m.codigo)).toContain("cumprimento_sozinho");
+    expect(validarMensagemAngulo("Obrigado pela resposta! Falo com o responsável?", ctx({ estado: 1 })).ok).toBe(true);
+  });
+
+  it("versão segura avança e passa no validador em cada etapa", () => {
+    const fatos = fatosDoBrief(custom81);
+    const casos = [
+      { estado: { estado: 1 as const, dono_confirmado_em: "x" }, ctx: ctx({ estado: 1 }) },
+      { estado: { estado: 1 as const, dono_nome: "Carlos" }, ctx: ctx({ estado: 1 }) },
+      { estado: { estado: 2 as const, quer_ver_em: "x" }, ctx: ctx({ estado: 2 }) },
+      { estado: { estado: 0 as const }, ctx: ctx({ estado: 0, aberturaFria: false }) },
+    ];
+    for (const c of casos) {
+      const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: c.estado, fatos });
+      expect(segura.length).toBeGreaterThan(10);
+      expect(validarMensagemAngulo(segura, c.ctx).ok, segura).toBe(true);
+    }
+    const link = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: { estado: 2, quer_ver_em: "x" }, fatos });
+    expect(link).toContain(site);
+    const robo = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: { estado: 0 }, fatos, recadoParaResponsavel: true });
+    expect(robo).not.toContain(site);
+    expect(validarMensagemAngulo(robo, ctx({ recadoParaResponsavel: true })).ok).toBe(true);
   });
 });

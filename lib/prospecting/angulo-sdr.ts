@@ -426,6 +426,15 @@ export function validarMensagemAngulo(
   if (t === "") return { ok: false, motivos: [{ codigo: "vazio", mensagem: "Mensagem vazia." }] };
   const bs = bolhas(t);
 
+  // Cumprimento sozinho mata a conversa (Head Office/Dra. Priscila, 15/dez):
+  // primeira bolha já avança — cumprimento + pergunta na mesma resposta.
+  if (
+    !ctx.despedida &&
+    !ctx.recadoParaResponsavel &&
+    /^(ol[áa]|oi|bom dia|boa tarde|boa noite)[\s!?,.]*((tudo bem|como vai)[\s!?,.]*)?(obrigad[oa]( pela resposta| pelo retorno)?[\s!.]*)?$/i.test(t)
+  )
+    add("cumprimento_sozinho", "Não mande só cumprimento: avance na mesma resposta com a próxima pergunta do roteiro (responsável, nome, dor ou link, conforme a etapa).");
+
   // Forma não mata (diagnóstico 15/dez): quem divide em bolhas curtas é o
   // código (`dividirEmBolhas`); o validador só barra mentira provada/dano.
   if (ctx.despedida && bs.length > 1)
@@ -570,6 +579,46 @@ export function validarMensagemAngulo(
     );
 
   return { ok: motivos.length === 0, motivos };
+}
+
+/**
+ * Versão segura que AVANÇA quando o modelo insiste no veto (2º veto nunca
+ * mata em silêncio, 15/dez): texto determinístico da etapa, só fato do brief,
+ * sem pitch para robô/recusa. Passa no próprio validador.
+ */
+export function mensagemSeguraAngulo(input: {
+  nomeAgente: string | null;
+  estado: EstadoDesfechoAngulo | null;
+  fatos: FatosDoBrief;
+  recadoParaResponsavel?: boolean;
+  despedida?: boolean;
+}): string {
+  const e = input.estado;
+  const link = input.fatos.siteUrl;
+  if (input.despedida || e?.recusou_em)
+    return "Entendido, obrigado pelo retorno. Não te chamo mais por aqui. Tudo de bom para vocês!";
+  if (input.recadoParaResponsavel)
+    return "Olá! Pode me passar o contato do responsável, por favor? Queria falar direto com ele.";
+  if (e?.quer_ver_em && link && !e?.link_enviado_em)
+    return `Claro, te mando para você ver sem custo:\n\n${link}\n\nMe conta com sinceridade: o que achou e o que mudaria?`;
+  if (e?.preco_insistido_em && link && !e?.link_enviado_em)
+    return `Te mando primeiro para você ver sem custo:\n\n${link}\n\nUm site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros, e você só paga depois de aprovar do seu jeito. O que achou?`;
+  if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
+    const fato = [
+      input.fatos.nota ? `nota ${input.fatos.nota}` : null,
+      input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
+    ].filter(Boolean).join(", ");
+    return `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês bem avaliado${fato ? ` (${fato})` : ""}, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?`;
+  }
+  if (e?.dono_confirmado_em && !e?.dono_nome)
+    return `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Como é o seu nome?`;
+  if (e?.confirmou_sem_site_em && !e?.dor_mostrada_em)
+    return "Sem site, quem busca vocês no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade.\n\nFaz sentido para você?";
+  if (e?.dor_confirmada_em && !e?.solucao_apresentada_em)
+    return "Eu já criei um site com os dados públicos e serviços de vocês, e dá para deixar do seu jeito com logo, cores e fotos. A base é sem custo para apresentar.\n\nQuer que eu te mande para você ver?";
+  if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em)
+    return "Um site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros ou 5% à vista no Pix, com domínio e hospedagem de 1 ano. Você só paga depois de deixar do seu jeito e aprovar.\n\nPrefere parcelado ou à vista?";
+  return "Obrigado pela resposta! Falo com o responsável pela empresa?";
 }
 
 // ─── Estado por desfecho: leitura/escrita e classificação do inbound ───────

@@ -111,6 +111,7 @@ import {
   classificarInboundAngulo,
   ehContextoSdr,
   gravarEstadoAngulo,
+  mensagemSeguraAngulo,
   patchDoDesfecho,
   validarMensagemAngulo,
   type ContextoAnguloLead,
@@ -4844,10 +4845,11 @@ async function executarTurnoDoAgente(
   //
   // Memo POR CORPO e por evidências, por turno (`memoizarPorCandidata`): os
   // fail-safes de vocabulário e de promessa re-rodam a cadeia com o MESMO texto.
-  const classificadorMemoizado = camadaLigada(
-    camadas.promessa_semantica,
-    deps.knobs.promiseSemantic?.enabled === true,
-  )
+  // SDR simplificado igual ao 8513 (15/dez): promessa semântica desligada no
+  // contexto SDR — mentira provada quem barra é o validador do ângulo.
+  const classificadorMemoizado =
+    !contextoAngulo &&
+    camadaLigada(camadas.promessa_semantica, deps.knobs.promiseSemantic?.enabled === true)
     ? memoizarPorCandidata((candidate: string) =>
         classifyPromise(
           pool,
@@ -5567,7 +5569,7 @@ async function executarTurnoDoAgente(
         // SDR: o código divide em bolhas curtas antes de validar/enviar —
         // parágrafo único do modelo não morre no validador nem sai numa
         // bolha só. Fora do SDR, corpo intacto.
-        const body =
+        let body =
           !preview && contextoAngulo
             ? dividirEmBolhas(formatarParaWhatsApp(corpoDoModelo), {
                 despedida: desfechoAngulo === 'recusa',
@@ -5646,20 +5648,28 @@ async function executarTurnoDoAgente(
                 },
               ],
             });
-            return {
-              ok: false,
-              error: {
-                code: 'validacao_angulo',
-                message:
-                  vetosAnguloNoTurno === 1
-                    ? 'A mensagem foi barrada antes do envio: ' +
-                      veredito.motivos.map((m) => m.mensagem).join(' ') +
-                      ' Reescreva corrigindo isso e chame send_message de novo.'
-                    : 'A mensagem continua barrada (' +
-                      codigos.join(', ') +
-                      ') e NÃO será enviada. Não tente de novo neste turno; encerre sem mandar nada.',
-              },
-            };
+            if (vetosAnguloNoTurno === 1) {
+              return {
+                ok: false,
+                error: {
+                  code: 'validacao_angulo',
+                  message:
+                    'A mensagem foi barrada antes do envio: ' +
+                    veredito.motivos.map((m) => m.mensagem).join(' ') +
+                    ' Reescreva corrigindo isso e chame send_message de novo.',
+                },
+              };
+            }
+            // 2º veto NUNCA mata em silêncio (15/dez): sai a versão segura
+            // determinística da etapa, que avança sem mentira provada.
+            body = mensagemSeguraAngulo({
+              nomeAgente: nomeAgenteAngulo,
+              estado: estadoAng,
+              fatos: contextoAngulo.fatos,
+              recadoParaResponsavel: inboundEhRobo || desfechoAngulo === 'atendente',
+              despedida,
+            });
+            runLog.warn('validador do ângulo: 2º veto virou versão segura que avança', { codigos });
           }
         }
         // DUPLICATA PRÓXIMA NO MESMO TURNO (near-dup): o corpo é quase idêntico a algo
@@ -6222,12 +6232,15 @@ async function executarTurnoDoAgente(
               const sleep =
                 deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
               const jitter = () =>
-                // Piso no throttle anti-ban do número (1.2s default) — bolhas são
-                // mensagens físicas. Lê os knobs da CONEXÃO (throttle_ms + jitter_max_ms,
-                // 0499) e não o literal: desde a 0010 os dois já são configuração por
-                // número, e o call site estava cravando `1200 + rand*800` ignorando-a.
-                (pacingDoTurno?.knobs.throttleMs ?? 1200) +
-                Math.floor(Math.random() * (pacingDoTurno?.knobs.jitterMaxMs ?? 800));
+                // RESPOSTA a humano não dorme no throttle da fila (15/dez/2026):
+                // channel_knobs.throttle_ms carrega o ritmo de ABORDAGEM (180s no
+                // tenant 6) e vazava para entre bolhas da resposta, matando o
+                // avanço. Resposta usa só o piso físico 1,2s + jitter curto, igual
+                // aos demais tenants; follow-up/abordagem seguem nos knobs.
+                eResposta
+                  ? 1200 + Math.floor(Math.random() * 800)
+                  : (pacingDoTurno?.knobs.throttleMs ?? 1200) +
+                    Math.floor(Math.random() * (pacingDoTurno?.knobs.jitterMaxMs ?? 800));
               // A FRONTEIRA do envio (#4370, migration 9407): o `seq` da 1ª bolha
               // que este `send_message` vai emitir. `seq` ainda não avançou (quem
               // avança é o `enviar` abaixo, uma vez por mensagem física), então
@@ -7310,13 +7323,22 @@ async function executarTurnoDoAgente(
           ferramentasDoOperador: agentConfig.operatorToolIds,
           ferramentasDoConversador: agentConfig.toolIds,
         });
+        // SDR simplificado (15/dez): só as tools MCP usadas de verdade no
+        // roteiro; o resto é peso de contexto (Rudinei carregava 28).
+        const TOOLS_MCP_DO_SDR = new Set([
+          'crm_move_lead_stage',
+          'crm_update_lead',
+          'crm_get_lead',
+          'crm_create_task',
+        ]);
+        const toolIdsDoTurno = agentConfig.toolIds.filter(
+          (t) =>
+            !catalogoEntregue.includes(t) && (!contextoAngulo || TOOLS_MCP_DO_SDR.has(t)),
+        );
         const configDoTurno =
-          catalogoEntregue.length === 0
+          toolIdsDoTurno.length === agentConfig.toolIds.length
             ? agentConfig
-            : {
-                ...agentConfig,
-                toolIds: agentConfig.toolIds.filter((t) => !catalogoEntregue.includes(t)),
-              };
+            : { ...agentConfig, toolIds: toolIdsDoTurno };
         if (catalogoEntregue.length > 0) {
           runLog.info('capacidades de catálogo entregues ao operador', {
             entregues: catalogoEntregue,
@@ -7750,7 +7772,8 @@ async function executarTurnoDoAgente(
     // `skillSignal` leva a transcrição, a descrição ou o texto do PDF e a moldura
     // de instrução do agente, que o aceite ("cada mensagem, sozinha") não cobre
     // (R4). Mídia fica de fora da pergunta dele.
-    const manipulacaoLigada = camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined);
+    const manipulacaoLigada =
+      !contextoAngulo && camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined);
     const perguntaAoJev =
       manipulacaoLigada && !preview && job?.kind === 'inbound_turn'
         ? perguntarManipulacaoAoJev(
@@ -7788,6 +7811,7 @@ async function executarTurnoDoAgente(
       estagioLigado: deps.knobs.stageClassifier !== undefined,
       temQuemConfirmeOEstagio: rawTools.update_lead_state !== undefined,
       manipulacaoLigada,
+      temEtapaPropria: contextoAngulo !== null,
       ultimaMensagemDoCliente: skillSignal,
     });
     const inicioDosClassificadores = performance.now();
