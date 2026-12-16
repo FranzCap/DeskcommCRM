@@ -239,6 +239,7 @@ describe("iniciar_abordagem_indicado", () => {
     const indicacao = JSON.parse(item[16] as string) as Record<string, unknown>;
     expect(indicacao).toEqual({
       indicado_por_nome: "Maria da Cross",
+      nome_indicado: "João Cx",
       indicado_por_contact_id: "contato-remetente",
       conversa_origem_id: "conv-origem",
       mensagem_origem_id: "mensagem-1",
