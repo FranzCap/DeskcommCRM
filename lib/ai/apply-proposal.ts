@@ -10,6 +10,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { versionPayloadFrom } from "@/lib/ai/agents/duplicate";
 import { publishAgentVersion } from "@/lib/ai/agents/publish";
+import { regraAprendidaContradizTravaDura } from "@/lib/prospecting/angulo-sdr";
 
 /** Bullet entra como seção datável no FIM do prompt — diff auditável, nunca rewrite. */
 export function composeAppliedPrompt(basePrompt: string, bulletContent: string): string {
@@ -25,6 +26,7 @@ export type ApplyProposalResult =
 export type ApplyProposalErrorCode =
   | "proposal_not_found"
   | "proposal_already_applied"
+  | "contradiz_trava_dura"
   | "proposal_type_unsupported"
   | "agent_not_published"
   | "publish_failed"
@@ -53,6 +55,17 @@ export async function applyProposal(
       ok: false,
       code: "proposal_already_applied",
       message: "Proposta já foi aplicada.",
+    };
+  }
+  // Trava dura vence aprendizado (vigia 16/dez): nem memória ativa nem
+  // bullet no prompt podem mandar pitch de site para atendente/antes de o
+  // responsável confirmar — mesmo com clique/token aplicando.
+  if (regraAprendidaContradizTravaDura(proposal.content)) {
+    return {
+      ok: false,
+      code: "contradiz_trava_dura",
+      message:
+        "Proposta barrada: regra aprendida não pode mandar falar de site para atendente nem antes de o responsável confirmar. Antes disso é só perfil no Google e pedir o responsável.",
     };
   }
   if (proposal.type === "org_memory_entry") {

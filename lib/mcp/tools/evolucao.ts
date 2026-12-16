@@ -19,6 +19,7 @@ import {
   resolverAcervoDoAgente,
 } from "@/lib/ai/knowledge/busca";
 import { dataIsoNoFuso, fusoDaOrganizacao } from "@/lib/propostas/data-no-fuso";
+import { regraAprendidaContradizTravaDura } from "@/lib/prospecting/angulo-sdr";
 import type { McpToolDefinition } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -216,6 +217,14 @@ export const crmSaveOrgMemory: McpToolDefinition<typeof gravarMemoriaInputShape>
   requiresRole: "ai_operator",
   requiresScope: "mcp:write",
   handler: async (input, ctx) => {
+    // Trava dura vence aprendizado (vigia 16/dez): anotação do agente não
+    // nasce ativa mandando pitch de site para atendente/antes de o
+    // responsável confirmar.
+    if (regraAprendidaContradizTravaDura(`${input.titulo}: ${input.corpo}`)) {
+      throw new Error(
+        "anotacao_barrada_trava_dura: regra aprendida não pode mandar falar de site para atendente nem antes de o responsável confirmar; antes disso é só perfil no Google e pedir o responsável",
+      );
+    }
     const { data, error } = await ctx.supabase
       .from("org_memory_entries")
       .insert({

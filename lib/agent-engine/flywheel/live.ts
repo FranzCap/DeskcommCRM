@@ -7,6 +7,7 @@
 import type pg from 'pg';
 
 import { extrairJsonDoTexto } from '@/lib/agent-engine/texto/extrair-json-do-texto';
+import { regraAprendidaContradizTravaDura } from '@/lib/prospecting/angulo-sdr';
 
 import { runModelCall, type LlmEdgeConfig } from '../edge/llm/run-model-call';
 import type { Logger } from '../obs/logger';
@@ -222,6 +223,13 @@ export async function runFlywheelOnce(
         { log },
       );
       const proposal = parseJson<{ content: string; scope?: string }>(distilled.result.text);
+      // Trava dura vence aprendizado (vigia 16/dez): proposta que manda
+      // pitch de site para atendente/antes de o responsável confirmar nem
+      // nasce — era esse o caminho da entrada que venceu o roteiro.
+      if (regraAprendidaContradizTravaDura(proposal.content)) {
+        log.warn('flywheel: proposta barrada por contradizer trava dura (pitch antes do responsável)', { job_id: turn.job_id });
+        continue;
+      }
       const isOrg = proposal.scope?.toLowerCase().trim() === 'org';
       await pool.query(
         `insert into flywheel_distiller_proposals

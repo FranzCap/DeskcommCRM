@@ -8,6 +8,7 @@ import {
   linhasDeDadosReais,
   mensagemSeguraAngulo,
   patchDoDesfecho,
+  regraAprendidaContradizTravaDura,
   validarMensagemAngulo,
   type ContextoValidacao,
 } from "./angulo-sdr";
@@ -440,5 +441,20 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
     const normal = dividirEmBolhas("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
     expect(normal).toContain("Falo com o responsável pela empresa?");
     expect(normal.replace(/\n\n/g, " ")).toBe("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
+  });
+});
+
+describe("trava na origem do aprendizado (vigia 16/dez)", () => {
+  it("regra aprendida mandando pitch para atendente/antes de confirmar é barrada", () => {
+    expect(regraAprendidaContradizTravaDura("Atendente perguntou o assunto: diga site em uma frase")).toBe(true);
+    expect(regraAprendidaContradizTravaDura("Se a secretária perguntar, fale do site já criado para ela repassar")).toBe(true);
+    expect(regraAprendidaContradizTravaDura("Antes de confirmar o responsável, apresente o site para gerar curiosidade")).toBe(true);
+  });
+
+  it("regra alinhada e Passo 4 com dono dentro passam", () => {
+    expect(regraAprendidaContradizTravaDura("Atendente perguntou o assunto: diga que é sobre o perfil no Google e peça o responsável")).toBe(false);
+    expect(regraAprendidaContradizTravaDura("Nunca diga site para atendente; antes do responsável é só perfil no Google")).toBe(false);
+    expect(regraAprendidaContradizTravaDura("Quando o dono confirmar e reconhecer a dor, apresente o site já criado sem custo")).toBe(false);
+    expect(regraAprendidaContradizTravaDura("Se a atendente pedir, deixe recado curto sem pitch")).toBe(false);
   });
 });
