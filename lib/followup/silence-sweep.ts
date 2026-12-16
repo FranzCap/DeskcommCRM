@@ -1,3 +1,4 @@
+import { ehEncerramentoOuRecusa } from '@/lib/prospecting/encerramento';
 import { protecaoAgendaSupabase } from "@/lib/agenda/protecao-followup";
 import { assertServiceBoundarySupabase } from "@/lib/atendimento/origem";
 import { StaleServiceBoundaryError, parseServiceBoundary, assertCurrentServiceBoundary, type ServiceBoundary } from "@/lib/atendimento/fronteira";
@@ -647,7 +648,7 @@ type ContactEmbed =
  */
 type LinhaDaConversa = {
   id: string; service_revision: number; current_demanda_id: string | null; demandas: { revision: number; fechada_em: string | null } | null;
-  status: string; messages: Array<ServiceBoundary & { sent_at: string }>;
+  status: string; messages: Array<ServiceBoundary & { sent_at: string; body?: string | null }>;
   assignee_kind?: string | null; bot_silenced_until?: string | null;
   contact_id: string;
   last_inbound_at: string;
@@ -899,13 +900,18 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
               typeof row.channel_session_id === "string" && row.channel_session_id.length > 0
                 ? row.channel_session_id
                 : null,
+            // Encerramento/recusa na última inbound: follow-up de silêncio
+            // não reinscreve quem já encerrou (vigia 11:27).
+            encerrado: row.messages.some(
+              (m) => m.body && ehEncerramentoOuRecusa(m.body),
+            ),
           });
         }
       }
 
       const silentIds: string[] = [];
       for (const [contactId, v] of latest) {
-        if (v.blocked) continue;
+        if (v.blocked || v.encerrado) continue;
         // A mesma regra do atendimento de entrada vale antes de criar o
         // enrollment: no pré-go-live só testadores avançam; no allowlist comum
         // continua valendo a autorização temporária da origem.
@@ -1134,7 +1140,7 @@ async function consultarConversasDoSilencio(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, service_revision, current_demanda_id, demandas!conversations_current_demanda_id_fkey(revision,fechada_em), status, assignee_kind, bot_silenced_until, last_outbound_at, messages!messages_conversation_id_fkey(organization_id,contact_id,conversation_id,service_revision,demanda_id,demanda_revision,sent_at), contact_id, last_inbound_at, channel_session_id, contacts:contact_id(tags, is_blocked, ai_authorized_at, phone_number, social_identity, force_human, ai_opt_out), sessao:channel_session_id(metadata)",
+      "id, service_revision, current_demanda_id, demandas!conversations_current_demanda_id_fkey(revision,fechada_em), status, assignee_kind, bot_silenced_until, last_outbound_at, messages!messages_conversation_id_fkey(organization_id,contact_id,conversation_id,service_revision,demanda_id,demanda_revision,sent_at,body), contact_id, last_inbound_at, channel_session_id, contacts:contact_id(tags, is_blocked, ai_authorized_at, phone_number, social_identity, force_human, ai_opt_out), sessao:channel_session_id(metadata)",
     )
     .eq("organization_id", orgId).eq("demandas.organization_id", orgId)
     .eq("contacts.organization_id", orgId).eq("sessao.organization_id", orgId)

@@ -1,3 +1,4 @@
+import { splitIntoBubbles } from '@/lib/agent-engine/agent/split-message';
 import type pg from "pg";
 import { randomUUID } from "node:crypto";
 import { logger } from "@/lib/logger";
@@ -1745,7 +1746,7 @@ export async function processarItemFilaB2BNoTick(
       // idempotência do item; as demais não repetem o id.
       const bolhasDaAbordagem =
         !textoFixo && abordagem.ok && abordagem.anguloPatch
-          ? abordagem.texto.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean)
+          ? splitIntoBubbles(abordagem.texto, Number.POSITIVE_INFINITY)
           : [abordagem.texto];
       const itemIdEnvio = item.id;
       const conversaEnvio = item.conversation_id;

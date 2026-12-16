@@ -36,11 +36,7 @@ export function splitIntoBubbles(text: string, maxChars: number): string[] {
     const p = para.trim();
     if (p === "" || semConteudoVisivel(p)) continue;
     const anterior = paragrafos[paragrafos.length - 1];
-    if (
-      anterior !== undefined &&
-      (/\b(?:Dra|Dr|Sra|Sr|Srta|Profa|Prof)\.$/i.test(anterior) ||
-        /\b[A-ZÀ-Þ]\.$/.test(anterior))
-    )
+    if (anterior !== undefined && terminaEmTituloOuInicial(anterior))
       paragrafos[paragrafos.length - 1] = `${anterior} ${p}`;
     else paragrafos.push(p);
   }
@@ -72,7 +68,34 @@ export function splitIntoBubbles(text: string, maxChars: number): string[] {
     }
     if (cur !== "") bubbles.push(cur);
   }
-  return bubbles;
+  // Coalescência final: nenhuma bolha (menos a última, que o validador do
+  // SDR barra) termina em título/abreviação/inicial/artigo — nome nunca
+  // sai partido, mesmo se o fatiamento por sentença/palavra criou a fronteira.
+  const juntas: string[] = [];
+  for (const b of bubbles) {
+    const anterior = juntas[juntas.length - 1];
+    if (anterior !== undefined && terminaEmTituloOuInicial(anterior))
+      juntas[juntas.length - 1] = `${anterior} ${b}`;
+    else juntas.push(b);
+  }
+  return juntas;
+}
+
+/**
+ * Bolha termina onde um nome continua: título/abreviação (com ou sem
+ * ponto, com formatação do WhatsApp ou emoji no fim), inicial ou artigo.
+ */
+export function terminaEmTituloOuInicial(bolha: string): boolean {
+  const limpa = bolha
+    .trim()
+    .replace(/[\s*_~"'”’)]+$/u, "")
+    .replace(/\p{Extended_Pictographic}+$/u, "")
+    .trim();
+  return (
+    /\b(?:Dra|Dr|Drs|Dras|Sra|Sr|Srs|Sras|Srta|Srtas|Profa|Prof|Profs|Eng|Enga|Arq|Adv|Av|Ltda|Cia|Obs|Aprox|Exmo|Exma|Ilmo|Ilma)\.?$/i.test(limpa) ||
+    /\b[A-ZÀ-Þ]\.$/.test(limpa) ||
+    /\b(?:a|o|da|do|das|dos|de|para|com|ao|à)$/i.test(limpa)
+  );
 }
 
 /**

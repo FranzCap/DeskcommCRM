@@ -470,10 +470,14 @@ async function processEvent(
   const enc = encerramentoAtrasado[0];
   if (
     enc?.body &&
-    enc.silencio_ate &&
     ehEncerramentoOuRecusa(enc.body) &&
-    new Date(enc.inbound_em).getTime() <= new Date(enc.silencio_ate).getTime() &&
-    new Date(enc.silencio_ate).getTime() <= Date.now()
+    // Chegou durante o silêncio já vencido OU está velha demais para uma
+    // despedida fazer sentido (silêncio limpo no meio, worker parado):
+    // despedida curta só na hora, nunca insistência atrasada.
+    ((enc.silencio_ate &&
+      new Date(enc.inbound_em).getTime() <= new Date(enc.silencio_ate).getTime() &&
+      new Date(enc.silencio_ate).getTime() <= Date.now()) ||
+      Date.now() - new Date(enc.inbound_em).getTime() > 15 * 60 * 1000)
   ) {
     log.info('drain: encerramento/recusa durante o silêncio — não acorda depois (sem insistência)', {
       event_id: event.id,

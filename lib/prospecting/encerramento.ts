@@ -19,13 +19,17 @@ const ENCERRAMENTO =
 /** Menu/robô que agradece e pede dígito não é encerramento humano. */
 const MENU = /digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica|hor[áa]rio de atendimento|fora do hor[áa]rio/;
 
+const QUER_SEGUIR = /n[ãa]o quero perder|pode (?:mandar|enviar)|manda (?:o|a|pre[çc]o|link)|qual (?:o|a) (?:pre[çc]o|valor)/;
+
 export function ehRecusaDoLead(texto: string): boolean {
-  return RECUSA.test(texto.toLowerCase());
+  const t = texto.toLowerCase();
+  if (QUER_SEGUIR.test(t)) return false;
+  return RECUSA.test(t);
 }
 
 export function ehEncerramentoDoLead(texto: string): boolean {
   const t = texto.toLowerCase();
-  if (MENU.test(t)) return false;
+  if (MENU.test(t) || QUER_SEGUIR.test(t)) return false;
   return ENCERRAMENTO.test(t);
 }
 
