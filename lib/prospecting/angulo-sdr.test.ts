@@ -179,7 +179,8 @@ describe("validador por estado", () => {
 describe("estado por desfecho", () => {
   it("classifica e grava dono, preço insistido e recusa", () => {
     expect(classificarInboundAngulo("Sou eu, pode falar")).toBe("dono");
-    expect(classificarInboundAngulo("Não tenho interesse, obrigado")).toBe("recusa");
+    // Primeira vez é objeção suave (contorna); recusa seca é outra régua.
+    expect(classificarInboundAngulo("Não tenho interesse, obrigado")).toBe("objecao_nao_quero");
     expect(classificarInboundAngulo("Digite 1 para cardápio")).toBe("robo");
     const agora = "2026-12-14T21:00:00.000Z";
     expect(patchDoDesfecho("dono", null, agora)?.estado).toBe(1);
@@ -881,7 +882,9 @@ describe("vigia 13:27 — recado repetido, nome estranhado, site em criação", 
     expect(classificarInboundAngulo("Já temos site")).toBe("ja_tem_site");
     const patch = patchDoDesfecho("site_em_criacao", { estado: 1 }, "2026-12-16T13:06:00Z");
     expect(patch?.site_em_criacao_em).toBeTruthy();
-    expect(patch?.estado).toBeUndefined();
+    // Objeção suave: estado avança para o contorno com link, nunca 4/parada.
+    expect(patch?.estado).toBe(1);
+    expect(patch?.objecao_tipo).toBe("site_em_criacao");
     const estado = {
       estado: 1 as const, dono_nome: "Kevin",
       dono_confirmado_em: "2026-12-16T13:06:00Z",
@@ -961,5 +964,150 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     expect(codigos("Vi o perfil bem avaliado, mas não achei site.", ctx({ estado: 1, donoConfirmado: true, fatos: semNumero }))).toContain("fato_sem_numero_no_card");
     const seguraSem = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: semNumero });
     expect(seguraSem).not.toContain("bem avaliado");
+  });
+});
+
+describe("objeção suave contorna, recusa seca para (dono 16/dez 14:45)", () => {
+  const fatos = fatosDoBrief(custom81);
+  const agora = "2026-12-16T17:45:00.000Z";
+  const codigos = (texto: string, c: ContextoValidacao) =>
+    validarMensagemAngulo(texto, c).motivos.map((m) => m.codigo);
+  const contornoCtx = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true });
+
+  it("classifica os 4 tipos na primeira vez, sem virar parada", () => {
+    expect(classificarInboundAngulo("Não precisa, obrigado")).toBe("objecao_nao_precisa");
+    expect(classificarInboundAngulo("A gente não precisa de site")).toBe("objecao_nao_precisa");
+    expect(classificarInboundAngulo("Já temos site")).toBe("ja_tem_site");
+    expect(classificarInboundAngulo("Nosso site está quase pronto")).toBe("site_em_criacao");
+    expect(classificarInboundAngulo("Não quero")).toBe("objecao_nao_quero");
+    expect(classificarInboundAngulo("Não tenho interesse")).toBe("objecao_nao_quero");
+    for (const desfecho of ["objecao_nao_precisa", "objecao_nao_quero", "ja_tem_site", "site_em_criacao"] as const) {
+      const patch = patchDoDesfecho(desfecho, { estado: 1 }, agora);
+      expect(patch?.objecao_em, desfecho).toBe(agora);
+      expect(patch?.estado, desfecho).not.toBe(4);
+      expect(patch?.recusou_em, desfecho).toBeUndefined();
+    }
+    // Vizinhos que NÃO são objeção suave: preço, querer ver, atendente.
+    expect(classificarInboundAngulo("Não quero pagar caro")).not.toBe("objecao_nao_quero");
+    expect(classificarInboundAngulo("Não quero, tá muito caro")).toBe("objecao_preco");
+    expect(classificarInboundAngulo("Sou a recepcionista, não precisa")).toBe("atendente");
+  });
+
+  it("recusa seca vizinha continua parada única desde a primeira vez", () => {
+    for (const t of [
+      "Não me mande mais nada",
+      "Para de mandar mensagem",
+      "Não quero, para de mandar",
+      "Não me chame mais",
+      "Remova meu número",
+    ])
+      expect(classificarInboundAngulo(t), t).toBe("recusa");
+    expect(patchDoDesfecho("recusa", { estado: 1 }, agora)).toEqual({
+      estado: 4,
+      recusou_em: agora,
+    });
+    // Encerramento genérico sozinho também continua parada.
+    expect(classificarInboundAngulo("Agradecemos o contato")).toBe("encerramento");
+  });
+
+  it("bloco manda contornar: dor, comparar sem custo, link real, próximo passo", () => {
+    const estado = {
+      estado: 1 as const,
+      dono_confirmado_em: agora,
+      objecao_em: agora,
+      objecao_tipo: "nao_precisa" as const,
+    };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain("CONTORNE a objeção");
+    expect(bloco).toContain("concorrente");
+    expect(bloco).toContain("comparar sem custo");
+    expect(bloco).toContain(site);
+    expect(bloco).toContain("próximo passo com pergunta/dia");
+    expect(bloco).toContain("NUNCA agradeça e encerre");
+    expect(bloco).toContain("nunca peça o link do site dele");
+    // Sem link real: dor + comparar + dia, sem inventar link.
+    const semLink = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba" });
+    const blocoSem = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos: semLink });
+    expect(blocoSem).toContain("NÃO invente link");
+    expect(blocoSem).not.toContain("http");
+  });
+
+  it("validador barra aceitar objeção, pedir link do lead e saída fácil", () => {
+    expect(codigos("Entendido, obrigado pelo retorno! Tudo de bom para vocês.", contornoCtx)).toContain("aceitou_objecao");
+    // Dor sem link real (havendo link) também barra.
+    expect(
+      codigos("Entendo. Quem busca pode cair num concorrente com site e vocês ficam atrás em autoridade. Compara sem custo, posso te chamar amanhã?", contornoCtx),
+    ).toContain("aceitou_objecao");
+    expect(
+      codigos(`Entendo. Me manda o link do site de vocês para eu conferir?`, contornoCtx),
+    ).toContain("pediu_link_do_lead");
+    expect(
+      codigos("Entendido! Se mudar de ideia, qualquer coisa me chama.", contornoCtx),
+    ).toContain("saida_facil");
+    // Contorno completo passa, inclusive antes do dono confirmar pelo nome.
+    const contorno = `Entendo você dizer que não precisa.\n\nQuem busca no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.\n\nDeixei uma base pronta sem custo para você comparar:\n\n${site}\n\nO que achou? Posso te chamar amanhã?`;
+    expect(validarMensagemAngulo(contorno, contornoCtx).ok).toBe(true);
+    expect(
+      validarMensagemAngulo(contorno, ctx({ estado: 1, aberturaFria: false, donoConfirmado: false, objecaoSuave: true })).ok,
+    ).toBe(true);
+    // Sem link real: dor + comparar + dia passa, sem inventar link.
+    const semLink = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba" });
+    expect(
+      validarMensagemAngulo(
+        "Entendo. Quem busca pode cair num concorrente com site e vocês ficam atrás em autoridade.\n\nPosso te mostrar uma base sem custo para comparar? Me diz um dia bom que eu te mando.",
+        ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: semLink }),
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("mensagem segura contorna nos 4 tipos e passa no validador", () => {
+    for (const tipo of ["nao_precisa", "ja_tem_site", "site_em_criacao", "nao_quero"] as const) {
+      const estado = { estado: 1 as const, objecao_em: agora, objecao_tipo: tipo };
+      const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
+      expect(segura, tipo).toContain(site);
+      expect(segura, tipo).toContain("sem custo");
+      expect(segura, tipo).toContain("concorrente");
+      expect(validarMensagemAngulo(segura, contornoCtx).ok, `${tipo}: ${segura}`).toBe(true);
+    }
+    // Sem link real: segura não inventa link e ainda passa.
+    const semLink = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba" });
+    const seguraSem = mensagemSeguraAngulo({
+      nomeAgente: "Gabriel",
+      estado: { estado: 1, objecao_em: agora, objecao_tipo: "nao_quero" },
+      fatos: semLink,
+    });
+    expect(seguraSem).not.toContain("http");
+    expect(
+      validarMensagemAngulo(seguraSem, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: semLink })).ok,
+    ).toBe(true);
+  });
+
+  it("segunda objeção depois do contorno não entra em loop: despedida e silêncio", () => {
+    const contornada = {
+      estado: 2 as const,
+      objecao_em: agora,
+      objecao_tipo: "nao_quero" as const,
+      objecao_contornada_em: agora,
+      link_enviado_em: agora,
+    };
+    for (const t of ["Não quero", "Não tenho interesse", "Não precisa", "Já temos site", "O site está quase pronto"])
+      expect(classificarInboundAngulo(t, contornada), t).toBe("objecao_repetida");
+    const patch = patchDoDesfecho("objecao_repetida", contornada, agora);
+    expect(patch?.estado).toBe(4);
+    expect(patch?.recusou_em).toBe(agora);
+    expect(patch?.objecao_repetida_em).toBe(agora);
+    // Rajada: repetida vence igual à recusa; rajada da primeira objeção
+    // repetida na mesma rajada ainda contorna (contorno não saiu ainda).
+    expect(classificarRajadaAngulo(["Não quero", "sou eu"], contornada, agora).desfecho).toBe("objecao_repetida");
+    expect(classificarRajadaAngulo(["Não quero", "não quero mesmo"], { estado: 1 }, agora).desfecho).toBe("objecao_nao_quero");
+    expect(classificarRajadaAngulo(["Não quero", "para de mandar"], { estado: 1 }, agora).desfecho).toBe("recusa");
+    // Bloco depois da repetição é despedida única, sem pitch/link.
+    const bloco = blocoDoAngulo({
+      nomeAgente: "Gabriel",
+      estado: { ...contornada, estado: 4, recusou_em: agora, objecao_repetida_em: agora },
+      fatos,
+    });
+    expect(bloco).toContain("RECUSOU");
+    expect(bloco).toContain("despedida curta");
   });
 });

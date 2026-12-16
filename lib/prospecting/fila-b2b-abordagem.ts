@@ -516,6 +516,13 @@ export async function gerarAbordagemDaFila(
         input.indicacao,
     ),
     donoConfirmado: Boolean(estadoAtual?.dono_confirmado_em || input.indicacao),
+    // Objeção suave ainda sem contorno (turno imediato não saiu): o
+    // follow-up é o contorno — dor, comparar sem custo, link real.
+    objecaoSuave: Boolean(
+      input.finalidade === "followup" &&
+        estadoAtual?.objecao_em &&
+        !estadoAtual?.objecao_contornada_em,
+    ),
   };
   const limpar = (t: string): string => {
     let limpo = t.trim();
@@ -581,6 +588,7 @@ export async function gerarAbordagemDaFila(
           followups: [...followupsFeitos, ctx.followup ?? "d2"],
           fato_usado: ctx.followup ?? "d2",
           ...(candidato.includes(ctx.fatos.siteUrl ?? "\0") ? { link_enviado_em: agoraIso } : {}),
+          ...(ctx.objecaoSuave ? { objecao_contornada_em: agoraIso } : {}),
         }
       : { estado: 0 };
   return { ok: true, texto: candidato, anguloPatch };

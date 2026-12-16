@@ -27,6 +27,27 @@ export function ehRecusaDoLead(texto: string): boolean {
   return RECUSA.test(t);
 }
 
+/**
+ * Recusa SECA (dono, 16/dez 14:45): pedido de parar de mandar/chamar é
+ * parada única. Já "não precisa", "não quero" e "não tenho interesse"
+ * ditos UMA vez são objeção suave — o SDR contorna na resposta imediata
+ * (dor, comparar sem custo, link real, próximo passo) e só a repetição
+ * depois do contorno vira parada. Esta régua estreita é a do turno do
+ * SDR (`angulo-sdr.ts`); `ehRecusaDoLead` acima continua a régua larga
+ * de quem decide DESPERTAR depois do silêncio/follow-up (drain, varredura,
+ * resíduo): contorno é na hora, nunca insistência atrasada.
+ */
+const RECUSA_SECA =
+  /para de (?:mandar|enviar|me chamar|me ligar)|pare de (?:mandar|enviar|me chamar|me ligar)|n[ãa]o me (?:mande|chame|ligue|procure)(?: mais)?|n[ãa]o precisa (?:me )?(?:mandar|retornar|chamar|ligar)|remova meu|descadastr|tira meu (?:n[úu]mero|contato)|n[ãa]o quero (?:mais )?(?:contato|receber|mensagem)|sair da lista/;
+
+export function ehRecusaSecaDoLead(texto: string): boolean {
+  const t = texto.toLowerCase();
+  if (QUER_SEGUIR.test(t)) return false;
+  // "Não precisa mandar de novo, já recebi" é quem já tem, não quem manda parar.
+  if (/j[áa] (?:recebi|vi|chegou)/.test(t)) return false;
+  return RECUSA_SECA.test(t);
+}
+
 export function ehEncerramentoDoLead(texto: string): boolean {
   const t = texto.toLowerCase();
   if (MENU.test(t) || QUER_SEGUIR.test(t)) return false;

@@ -4705,6 +4705,10 @@ async function executarTurnoDoAgente(
   // sobre o histórico) somada à classificação conservadora do módulo.
   let desfechoAngulo: ReturnType<typeof classificarRajadaAngulo>["desfecho"] = null;
   let vetosAnguloNoTurno = 0;
+  // Contorno da objeção suave já saiu neste turno: a próxima bolha do
+  // mesmo turno não precisa repetir dor/link (o estado gravado só lê no
+  // turno seguinte).
+  let objecaoContornadaNoTurno = false;
   if (!preview && contextoAngulo && mensagemDoJob) {
     const rajada = classificarRajadaAngulo(
       inboundsPendentes.length > 0 ? inboundsPendentes : [mensagemDoJob],
@@ -5587,7 +5591,10 @@ async function executarTurnoDoAgente(
         let body =
           !preview && contextoAngulo
             ? dividirEmBolhas(formatarParaWhatsApp(corpoDoModelo), {
-                despedida: desfechoAngulo === 'recusa' || desfechoAngulo === 'encerramento',
+                despedida:
+                  desfechoAngulo === 'recusa' ||
+                  desfechoAngulo === 'encerramento' ||
+                  desfechoAngulo === 'objecao_repetida',
               })
             : formatarParaWhatsApp(corpoDoModelo);
         // O texto já existe mesmo se uma guarda barrar a candidata.
@@ -5630,7 +5637,10 @@ async function executarTurnoDoAgente(
             (mensagemDoJob ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages) : false);
           const estadoAng = contextoAngulo.estado;
           const despedida =
-            (desfechoAngulo === 'recusa' || desfechoAngulo === 'encerramento') &&
+            (desfechoAngulo === 'recusa' ||
+              desfechoAngulo === 'encerramento' ||
+              // Objeção repetida depois do contorno: despedida única igual.
+              desfechoAngulo === 'objecao_repetida') &&
             !estadoAng?.despedida_enviada_em;
           // Atendente que se ofereceu para tratar (vigia 10:27): recado
           // curto permitido, pitch barrado, nunca repetir o pedido de
@@ -5678,6 +5688,15 @@ async function executarTurnoDoAgente(
               desfechoAngulo === 'nome_estranhado' ||
               Boolean(estadoAng?.nome_estranhado_em),
             duvidaDoLead: desfechoAngulo === 'duvida',
+            // Primeira objeção suave (dono, 16/dez 14:45): o validador
+            // exige o contorno (dor, comparar sem custo, link real,
+            // próximo passo) e barra aceitar como fim/pedir link dele.
+            objecaoSuave:
+              !objecaoContornadaNoTurno &&
+              (desfechoAngulo === 'objecao_nao_precisa' ||
+                desfechoAngulo === 'objecao_nao_quero' ||
+                desfechoAngulo === 'ja_tem_site' ||
+                desfechoAngulo === 'site_em_criacao'),
             etapaPesquisa: Boolean(
               estadoAng?.dono_nome && !estadoAng?.pesquisa_mostrada_em,
             ),
@@ -5709,7 +5728,9 @@ async function executarTurnoDoAgente(
               desfechoAngulo === 'confirmou_sem_site' ||
               desfechoAngulo === 'preco' ||
               desfechoAngulo === 'ja_tem_site' ||
-              desfechoAngulo === 'site_em_criacao',
+              desfechoAngulo === 'site_em_criacao' ||
+              desfechoAngulo === 'objecao_nao_precisa' ||
+              desfechoAngulo === 'objecao_nao_quero',
             valorCliente: estadoAng?.valor_cliente ?? null,
           });
           if (!veredito.ok) {
@@ -6759,10 +6780,33 @@ async function executarTurnoDoAgente(
               !contextoAngulo.estado?.recado_atendente_em
                 ? { recado_atendente_em: agoraIso }
                 : {}),
-              ...(desfechoAngulo === 'recusa' || desfechoAngulo === 'encerramento'
+              ...(desfechoAngulo === 'recusa' ||
+              desfechoAngulo === 'encerramento' ||
+              desfechoAngulo === 'objecao_repetida'
                 ? { despedida_enviada_em: agoraIso }
                 : {}),
+              // Contorno da objeção suave saiu: grava para a repetição
+              // virar despedida (sem loop) e a dor como mostrada.
+              ...((desfechoAngulo === 'objecao_nao_precisa' ||
+                desfechoAngulo === 'objecao_nao_quero' ||
+                desfechoAngulo === 'ja_tem_site' ||
+                desfechoAngulo === 'site_em_criacao') &&
+              !contextoAngulo.estado?.objecao_contornada_em
+                ? {
+                    objecao_contornada_em: agoraIso,
+                    ...(contextoAngulo.estado?.dor_mostrada_em
+                      ? {}
+                      : { dor_mostrada_em: agoraIso }),
+                  }
+                : {}),
             });
+            if (
+              desfechoAngulo === 'objecao_nao_precisa' ||
+              desfechoAngulo === 'objecao_nao_quero' ||
+              desfechoAngulo === 'ja_tem_site' ||
+              desfechoAngulo === 'site_em_criacao'
+            )
+              objecaoContornadaNoTurno = true;
           }
           switch (outcome.kind) {
             case 'sent':

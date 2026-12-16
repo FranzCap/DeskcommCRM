@@ -29,7 +29,7 @@ import { logger } from "@/lib/logger";
 import {
   ehConfirmacaoAutomaticaDeRecado,
   ehEncerramentoDoLead,
-  ehRecusaDoLead,
+  ehRecusaSecaDoLead,
 } from "./encerramento";
 import { DADOS_REAIS_DO_LEAD } from "@/lib/agent-engine/agent/negocio-do-followup";
 
@@ -62,6 +62,19 @@ export interface EstadoDesfechoAngulo {
    * oferece a base sem custo para comparar, próximo passo com dia.
    */
   site_em_criacao_em?: string;
+  /**
+   * Objeção suave (dono, 16/dez 14:45): "não precisa", "já tem site",
+   * site quase pronto ou "não quero" ditos UMA vez não encerram — o SDR
+   * contorna na hora (reconhecer, dor, comparar sem custo, link real,
+   * próximo passo). `objecao_contornada_em` grava depois do envio aceito
+   * do contorno; objeção suave de novo depois disso é repetição: uma
+   * despedida respeitosa e silêncio, sem loop. Recusa seca ("não me
+   * mande mais") continua parada única desde a primeira vez.
+   */
+  objecao_em?: string;
+  objecao_tipo?: "nao_precisa" | "ja_tem_site" | "site_em_criacao" | "nao_quero";
+  objecao_contornada_em?: string;
+  objecao_repetida_em?: string;
   preco_pedido_em?: string;
   preco_insistido_em?: string;
   ocupado_hora?: string;
@@ -264,15 +277,32 @@ export function blocoDoAngulo(input: {
     linhas.push(
       `Ela estranhou/corrigiu o nome da empresa${e.nome_correto_empresa ? ` — o nome certo é ${e.nome_correto_empresa}` : ""}: peça desculpa curto, aceite o nome que ela disse na hora e confirme se é a mesma empresa do perfil no Google. NUNCA insista no nome do card nem corrija ela; daqui para frente use o nome dela. Confirmando que é a mesma, siga pedindo o responsável ou o recado, sem pitch.`,
     );
-  } else if (e?.site_em_criacao_em && !e?.link_enviado_em) {
-    // Vigia 13:27 (Kevin): dono avançou até o fato real, disse que o site já
-    // está sendo criado e o agente deu saída fácil ("se estiver tudo certo,
-    // não te incomodo mais") — conversa morreu sem próximo passo.
+  } else if (e?.objecao_em && !e?.objecao_contornada_em) {
+    // Dono, 16/dez 14:45: primeira objeção suave ("não precisa", "já tem
+    // site", site quase pronto, "não quero") NÃO é fim — contornar na
+    // hora. Agradecer e encerrar aqui é aceitar a objeção como fim.
+    const reconhece =
+      e.objecao_tipo === "ja_tem_site"
+        ? "Ele já tem site: não discuta nem repita que não achou. Reconheça o site dele"
+        : e.objecao_tipo === "site_em_criacao"
+          ? "O site dele está EM CRIAÇÃO, ainda não está no ar: reconheça, pergunte quando entra no ar (sem falar mal de quem está fazendo)"
+          : e.objecao_tipo === "nao_precisa"
+            ? "Ele disse que não precisa: reconheça sem discutir"
+            : "Ele disse que não quer: reconheça sem discutir";
     linhas.push(
-      "O site dele está EM CRIAÇÃO, ainda não está no ar: isso não encerra a conversa nem sai do follow-up. Reconheça, pergunte quando entra no ar e ofereça mostrar a base já criada sem custo para ele comparar antes de fechar com o outro — sem falar mal de quem está fazendo. Termine com próximo passo com dia (ex.: retorno no dia combinado). NUNCA peça o link para conferir e sumir, e nunca diga \"se estiver tudo certo, não te incomodo mais\".",
+      `${reconhece} e CONTORNE a objeção nesta resposta, em bolhas curtas: 1) dor — concorrente aqui de perto tem site, quem busca no Google pode cair nele e ele fica atrás em autoridade com cliente novo; 2) comparar sem custo — a base já está pronta para ele comparar, sem custo e sem compromisso de fechar; ${link && !e?.link_enviado_em ? `3) mande o link real dele NESTA resposta, em bolha própria — ${link}; 4) próximo passo com pergunta/dia (o que achou, posso te chamar amanhã?).` : link ? "3) o link já foi enviado: aponte para ele comparar por lá, sem mandar de novo; 4) próximo passo com pergunta/dia (o que achou, posso te chamar amanhã?)." : "3) sem link real no brief: NÃO invente link nem afirme site pronto — ofereça mostrar a base sem custo para comparar; 4) próximo passo com dia (me diz um dia bom que eu te mando)."} NUNCA agradeça e encerre, nunca peça o link do site dele e nunca dê saída fácil ("se mudar de ideia", "não te incomodo mais"). Se ele repetir a objeção depois deste contorno, aí sim é despedida respeitosa e silêncio.`,
     );
-  } else if (e?.ja_tem_site_em) {
-    linhas.push("Ele já tem site no ar: não discuta nem repita que não achou. Agradeça, reconheça e peça o link só para corrigir o cadastro aqui, sem saída fácil (nada de \"não te incomodo mais\"): deixe a porta aberta com retorno se ele quiser comparar ou melhorar. Só mostre algo se ele pedir.");
+  } else if (e?.site_em_criacao_em && !e?.link_enviado_em) {
+    // Legado (antes de objecao_em): vigia 13:27 (Kevin) — site em criação
+    // não encerra nem sai do follow-up, sem saída fácil.
+    linhas.push(
+      `O site dele está EM CRIAÇÃO, ainda não está no ar: isso não encerra a conversa nem sai do follow-up. Reconheça, pergunte quando entra no ar, responda a dor (concorrente tem site, cliente novo pode cair nele) e ofereça a base sem custo para ele comparar antes de fechar com o outro — sem falar mal de quem está fazendo.${link ? ` Mande o link real dele em bolha própria — ${link}.` : ""} Termine com próximo passo com dia (ex.: retorno no dia combinado). NUNCA peça o link dele para conferir e sumir, e nunca diga "se estiver tudo certo, não te incomodo mais".`,
+    );
+  } else if (e?.ja_tem_site_em && !e?.objecao_contornada_em) {
+    // Legado (antes de objecao_em): já tem site também contorna comparando.
+    linhas.push(
+      `Ele já tem site no ar: não discuta nem repita que não achou. Reconheça, responda a dor (autoridade e cliente novo que busca e cai em quem aparece melhor) e ofereça comparar sem custo com a base já pronta${link && !e?.link_enviado_em ? `, mandando o link real dele em bolha própria — ${link}` : ""}. Termine com próximo passo com pergunta/dia. Nunca peça o link dele, nunca agradeça e encerre, sem saída fácil (nada de "não te incomodo mais").`,
+    );
   } else if (e?.duvida_em && !e?.duvida_respondida_em && !e?.pesquisa_mostrada_em) {
     // Vigia 14:27 (Edison): "O que seria Franz?" ouviu "Como é seu nome?"
     // repetido, sem resposta. Dúvida se responde curto PRIMEIRO.
@@ -455,6 +485,14 @@ export interface ContextoValidacao {
   duvidaDoLead?: boolean;
   /** Etapa da pesquisa (nome dado, pesquisa não mostrada): fato com número. */
   etapaPesquisa?: boolean;
+  /**
+   * Primeira objeção suave neste turno (dono, 16/dez 14:45): a resposta
+   * tem que contornar — dor, comparar sem custo, link real (quando há e
+   * ainda não foi enviado) e próximo passo com pergunta/dia. Agradecer e
+   * encerrar, pedir o link do lead ou dar saída fácil é barrado. Link
+   * real fica liberado neste turno mesmo sem dor mostrada antes.
+   */
+  objecaoSuave?: boolean;
 }
 
 export interface MotivoValidacao {
@@ -729,6 +767,7 @@ export function validarMensagemAngulo(
     !ctx.recadoParaResponsavel &&
     !aberturaFria &&
     (ctx.permiteLink === true ||
+      ctx.objecaoSuave === true ||
       ctx.estado >= 1 ||
       ctx.precoPedido === true ||
       ctx.precoInsistido === true ||
@@ -770,7 +809,10 @@ export function validarMensagemAngulo(
   if (
     (ctx.donoConfirmado === false ||
       (ctx.atendenteQueTrata && ctx.donoConfirmado !== true)) &&
-    !ctx.recadoParaResponsavel
+    !ctx.recadoParaResponsavel &&
+    // Objeção suave abre o assunto site por quem respondeu (igual "já tem
+    // site"): o contorno com dor/link não é pitch antes do responsável.
+    !ctx.objecaoSuave
   ) {
     const semUrls = t.replace(/https?:\/\/\S+/gi, " ");
     const pitch =
@@ -862,11 +904,47 @@ export function validarMensagemAngulo(
     );
   // Saída fácil (vigia 13:27, Kevin; antes Luiz): pedir link para conferir
   // e sumir mata dono que avançou até o fato real.
-  if (/n[ãa]o te incomodo mais|n[ãa]o incomodo mais|se estiver tudo certo/i.test(t))
+  if (
+    /n[ãa]o te incomodo mais|n[ãa]o incomodo mais|se estiver tudo certo/i.test(t) ||
+    (ctx.objecaoSuave &&
+      /se mudar de ideia|qualquer coisa (?:me chama|[ée] s[óo] chamar)|fico [àa] disposi[çc][ãa]o|quando precisar[^.!?\n]{0,30}me chama/i.test(t))
+  )
     add(
       "saida_facil",
-      "Nunca dê saída fácil (\"se estiver tudo certo, não te incomodo mais\"): dono que avançou não ouve isso. Site em criação: pergunte quando entra no ar, ofereça a base sem custo para comparar e feche próximo passo com dia. Site no ar: peça o link para corrigir o cadastro e deixe a porta aberta.",
+      "Nunca dê saída fácil (\"se estiver tudo certo, não te incomodo mais\", \"se mudar de ideia me chama\"): objeção suave se contorna — dor, comparar sem custo, link real e próximo passo com pergunta/dia.",
     );
+  // Primeira objeção suave (dono, 16/dez 14:45): aceitar como fim é o
+  // defeito. O contorno precisa de dor + comparar sem custo + link real
+  // (quando há e ainda não saiu) + próximo passo com pergunta/dia.
+  if (ctx.objecaoSuave && !ctx.despedida) {
+    if (
+      /\bme (?:manda|mande|passa|passe|envia|envie)\b[^.!?\n]{0,25}\blink\b|\bqual (?:[ée] )?(?:o )?(?:link|site) de voc[êe]s\b|\bmanda o link (?:do|de) (?:seu|voc[êe]s)\b/i.test(t)
+    )
+      add(
+        "pediu_link_do_lead",
+        "Nunca peça o link do site dele: quem manda link é você — o link real deste lead, para ele comparar sem custo.",
+      );
+    const temDor =
+      /concorrente|autoridade|cliente novo|quem busca|busca no google|fica(?:r)? atr[áa]s|aparece(?:r)? (?:melhor|antes)/i.test(t);
+    const temComparar = /sem custo|comparar|d[áa] uma olhada|olha (?:a[íi]|s[óo])|ver sem/i.test(t);
+    const temLinkReal = Boolean(
+      ctx.fatos.siteUrl && urls.some((u) => u.replace(/[).,;]+$/, "") === ctx.fatos.siteUrl?.replace(/[).,;]+$/, "")),
+    );
+    const faltaLink = Boolean(ctx.fatos.siteUrl) && !ctx.linkJaEnviado && !temLinkReal;
+    const temProximoPasso = t.includes("?");
+    if (!temDor || !temComparar || faltaLink || !temProximoPasso) {
+      const faltou = [
+        !temDor ? "a dor (concorrente/autoridade/cliente novo que busca e cai em quem tem site)" : null,
+        !temComparar ? "comparar sem custo" : null,
+        faltaLink ? `o link real dele em bolha própria (${ctx.fatos.siteUrl})` : null,
+        !temProximoPasso ? "o próximo passo com pergunta/dia" : null,
+      ].filter(Boolean).join(", ");
+      add(
+        "aceitou_objecao",
+        `Primeira objeção suave não é fim: não agradeça e encerre. Contorne nesta resposta — faltou ${faltou}. Reconheça, responda a dor, ofereça comparar sem custo${ctx.fatos.siteUrl && !ctx.linkJaEnviado ? ", mande o link real dele" : ""} e termine com próximo passo com pergunta/dia.`,
+      );
+    }
+  }
 
   // 4. Sem promessa de topo.
   if (/primeiro lugar|topo do google|topo das buscas|garant\w+[^.!?\n]{0,40}(google|topo|primeiro|ranking|posi[çc][ãa]o|nota|cliente|venda|resultado|aluno)|ranking[^.!?\n]{0,20}garant/i.test(t))
@@ -987,8 +1065,30 @@ export function mensagemSeguraAngulo(input: {
     return e.nome_correto_empresa
       ? `Desculpa pela confusão! Então é a ${e.nome_correto_empresa}, certo? É a mesma empresa do perfil no Google?`
       : "Desculpa pela confusão! Como é o nome certo aí? É a mesma empresa do perfil no Google?";
-  if (e?.site_em_criacao_em && !e?.link_enviado_em)
-    return "Entendi, obrigado por me dizer! Quando o de vocês entra no ar?\n\nSe quiser, te mostro a base que já deixei pronta, sem custo, para você comparar antes de fechar. Posso te chamar no dia que combinarmos?";
+  // Contorno da primeira objeção suave (dono, 16/dez 14:45): reconhecer,
+  // dor, comparar sem custo, link real quando há (sem inventar quando não
+  // há) e próximo passo. Passa no validador com `objecaoSuave`.
+  if (
+    (e?.objecao_em || e?.ja_tem_site_em || e?.site_em_criacao_em) &&
+    !e?.objecao_contornada_em
+  ) {
+    const tipo = e?.objecao_tipo ?? (e?.ja_tem_site_em ? "ja_tem_site" : "site_em_criacao");
+    const reconhece =
+      tipo === "ja_tem_site"
+        ? "Entendo, vocês já têm site."
+        : tipo === "site_em_criacao"
+          ? "Entendi, o site de vocês já está em criação. Quando o de vocês entra no ar?"
+          : tipo === "nao_precisa"
+            ? "Entendo você dizer que não precisa."
+            : "Entendo você não querer agora.";
+    const dor =
+      "Só um ponto: quem busca no Google e não acha vocês pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.";
+    if (link && !e?.link_enviado_em)
+      return `${reconhece}\n\n${dor}\n\nDeixei uma base pronta sem custo para você comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta: o que achou? Posso te chamar amanhã para saber?`;
+    if (link)
+      return `${reconhece}\n\n${dor}\n\nCompara sem custo no link que te mandei, sem compromisso de fechar. O que você achou? Posso te chamar amanhã para saber?`;
+    return `${reconhece}\n\n${dor}\n\nPosso te mostrar uma base sem custo para você comparar antes de decidir? Me diz um dia bom que eu te mando.`;
+  }
   if (e?.duvida_em && !e?.duvida_respondida_em && !e?.dono_nome)
     return `Boa pergunta! Sou ${input.nomeAgente ?? "o agente"}. Vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?`;
   if (e?.atendente_que_trata_em && !e?.dono_confirmado_em)
@@ -1187,6 +1287,7 @@ export type DesfechoInbound =
   | "nome_dono" | "reconheceu_dor" | "gostou" | "objecao_preco" | "valor_cliente"
   | "aceitou" | "quer_pensar" | "golpe" | "quer_mudar" | "indicado" | "humano"
   | "nome_estranhado" | "site_em_criacao" | "duvida"
+  | "objecao_nao_precisa" | "objecao_nao_quero" | "objecao_repetida"
   | null;
 
 const NAO_E_NOME = new Set([
@@ -1230,23 +1331,71 @@ export function extrairValorCliente(textoInbound: string): number | null {
 }
 
 /**
+ * Objeção suave de palavras (dono, 16/dez 14:45): "não precisa" e "não
+ * quero/não tenho interesse" uma vez se contornam; recusa seca é outra
+ * régua (`ehRecusaSecaDoLead`). Guardas: quem pede preço/link, gostou ou
+ * reclama de preço na mesma mensagem não está objetando seco — é avanço
+ * ou objeção de preço, com desfecho próprio.
+ */
+function tipoObjecaoSuaveDePalavras(
+  t: string,
+): "nao_precisa" | "nao_quero" | null {
+  if (
+    /quanto custa|qual (?:o )?(?:valor|pre[çc]o)|quero ver|manda o link|pode mandar|gostei|muito caro|t[áa] caro|caro demais|sem dinheiro|sem cart[ãa]o|fora do (?:meu )?or[çc]amento/.test(t)
+  )
+    return null;
+  if (
+    /n[ãa]o (?:preciso|precisamos|precisa)(?: de (?:site|isso|nada))?\b|n[ãa]o (?:tenho|temos) necessidade|n[ãa]o [ée] necess[áa]rio/.test(t) &&
+    !/n[ãa]o precisa (?:pagar|se preocupar|ter pressa)/.test(t)
+  )
+    return "nao_precisa";
+  if (
+    /n[ãa]o (?:quero|queremos|vou querer|vamos querer|tenho interesse|temos interesse|me interessa|nos interessa|estou interessad[oa]|estamos interessad[oa]s?)\b|\bsem interesse\b|\bdispenso\b/.test(t) &&
+    !/n[ãa]o quero (?:pagar|perder|ficar sem|mudar)/.test(t)
+  )
+    return "nao_quero";
+  return null;
+}
+
+/**
+ * Objeção suave depois do contorno já enviado é repetição (despedida e
+ * silêncio, sem loop); antes do contorno é a primeira, que se contorna.
+ */
+function desfechoDaObjecaoSuave(
+  tipo: NonNullable<EstadoDesfechoAngulo["objecao_tipo"]>,
+  atual?: EstadoDesfechoAngulo | null,
+): DesfechoInbound {
+  if (atual?.objecao_contornada_em) return "objecao_repetida";
+  switch (tipo) {
+    case "nao_precisa":
+      return "objecao_nao_precisa";
+    case "nao_quero":
+      return "objecao_nao_quero";
+    case "ja_tem_site":
+      return "ja_tem_site";
+    case "site_em_criacao":
+      return "site_em_criacao";
+  }
+}
+
+/**
  * Classificação do inbound para gravar a etapa (guia, não porta). Conservadora
- * nas paradas (recusa/robô/já tem site) e aberta no avanço: qualquer humano
- * que não recusa avança — quem pula etapa (quer ver, preço, gostou, valor) é
- * classificado na etapa dele, sem precisar passar pelas anteriores.
+ * nas paradas (recusa seca/robô) e aberta no avanço: qualquer humano que não
+ * recusa seco avança — objeção suave contorna, e quem pula etapa (quer ver,
+ * preço, gostou, valor) é classificado na etapa dele.
  */
 export function classificarInboundAngulo(
   textoInbound: string,
   atual?: EstadoDesfechoAngulo | null,
 ): DesfechoInbound {
   const t = textoInbound.toLowerCase();
-  if (ehRecusaDoLead(textoInbound)) return "recusa";
+  // Recusa SECA ("não me mande mais", "para de mandar"): parada única
+  // desde a primeira vez. "Não precisa/não quero/não tenho interesse"
+  // uma vez é objeção suave e contorna mais abaixo (dono, 16/dez 14:45).
+  if (ehRecusaSecaDoLead(textoInbound)) return "recusa";
   // Confirmação automática de recado (vigia 12:27): também é robô, não
   // humano que respondeu depois do recado — silêncio, sem agradecer.
   if (ehConfirmacaoAutomaticaDeRecado(textoInbound)) return "robo_confirmacao";
-  // Encerramento claro (vigia 11:27): parada única igual à recusa. Menu
-  // automático que agradece e pede dígito continua robô (guarda no módulo).
-  if (ehEncerramentoDoLead(textoInbound)) return "encerramento";
   if (/digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica|obrigado pelo contato!?\s*(?:digite|escolha)/.test(t)) return "robo";
   // Robô de horário (vigia 16/dez, Center Car): resposta automática de
   // horário de atendimento/funcionamento. Conservador para não pegar
@@ -1257,11 +1406,13 @@ export function classificarInboundAngulo(
   // nunca insistir no nome do card. Conservador: correção explícita.
   if (/nome (?:errado|n[ãa]o [ée] esse)|n[ãa]o [ée] esse (?:o )?nome|empresa errada|ligou errado|chamou errado|n[ãa]o somos (?:a|o|essa|esse)\b|mudou (?:o|de) nome|agora (?:somos|se chama|[ée] a|[ée] o)\b|o nome (?:certo )?[ée]\s/.test(t) && !/aqui [ée] (?:o|a) (?:dono|dona|respons[áa]vel|diretor|gerente|s[óo]ci)/.test(t))
     return "nome_estranhado";
-  // Site em criação/quase pronto (vigia 13:27, Kevin): NÃO é site no ar —
-  // não encerra, não sai do follow-up, próximo passo com dia.
+  // Site em criação/quase pronto (vigia 13:27, Kevin) e já tem site:
+  // objeção suave — contorna comparando sem custo, não encerra. Depois
+  // do contorno enviado, repetir vira despedida (sem loop).
   if (/site[^.!?\n]{0,30}(?:sendo (?:criado|feito|montado)|em (?:cria[çc][ãa]o|constru[çc][ãa]o|desenvolvimento)|quase pronto|ficando pronto)|(?:est[áa]|t[áa]|estamos|estou) (?:sendo )?(?:criando|fazendo|montando) (?:o |um )?site|j[áa] contratei|ag[êe]ncia (?:est[áa]|t[áa]|estamos|estou) (?:fazendo|criando)|meu (?:sobrinho|filho|conhecido) (?:est[áa]|t[áa]|estamos|estou) (?:fazendo|criando)/.test(t))
-    return "site_em_criacao";
-  if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site (?:[ée]|j[áa] est[áa] no ar|est[áa] no ar)/.test(t)) return "ja_tem_site";
+    return desfechoDaObjecaoSuave("site_em_criacao", atual);
+  if (/j[áa] (?:tenho|temos) site|temos site|meu site [ée]|nosso site (?:[ée]|j[áa] est[áa] no ar|est[áa] no ar)/.test(t))
+    return desfechoDaObjecaoSuave("ja_tem_site", atual);
   if (/golpe|[ée] confi[áa]vel|como (?:sei|garante)|isso [ée] verdade|n[ãa]o confio/.test(t)) return "golpe";
   // Indicado: passou contato de quem decide (telefone ou "fala com o X").
   if (/(?:fala|fale|chama|procura) com (?:o|a) \w+|o (?:dono|respons[áa]vel) [ée] (?:o|a) \w+|(?:whats|telefone|n[úu]mero)(?: dele| dela)? [ée]?\s*[:\-]?\s*\(?\d{2}\)?\s*9?\d{4}/.test(t)) return "indicado";
@@ -1291,6 +1442,15 @@ export function classificarInboundAngulo(
   // responder curto primeiro, nunca repetir só a pergunta do nome.
   if (/o que seria|sobre o que (?:seria|[ée])|do que se trata|quem [ée] voc[êe]|o que voc[êe] quer|qual o motivo|como assim\?/.test(t) && !atual?.pesquisa_mostrada_em)
     return "duvida";
+  // Objeção suave de palavras (dono, 16/dez 14:45), depois de atendente
+  // declarada (contorno com link não sai para atendente) e ANTES do
+  // encerramento genérico: "não precisa, obrigado" contorna na primeira
+  // vez; "agradecemos o contato" sozinho continua parada única.
+  const objecaoPalavras = tipoObjecaoSuaveDePalavras(t);
+  if (objecaoPalavras) return desfechoDaObjecaoSuave(objecaoPalavras, atual);
+  // Encerramento claro (vigia 11:27): parada única igual à recusa seca.
+  // Menu automático que agradece e pede dígito já caiu em robô acima.
+  if (ehEncerramentoDoLead(textoInbound)) return "encerramento";
   // Apresentação (vigia 09:27): nome dito ("sou o Carlos", "meu nome é
   // Carlos", "aqui é Carlos") ou cargo de quem decide (diretor/gerente/
   // sócio/proprietário) = dono dentro, mesmo sem a palavra "responsável"
@@ -1380,7 +1540,28 @@ export function patchDoDesfecho(
       // Humano que falar depois continua avançando normalmente.
       return atual?.recado_robo_em ? null : { recado_robo_em: agoraIso };
     case "ja_tem_site":
-      return { estado: 4, ja_tem_site_em: agoraIso };
+      // Objeção suave: não é estado 4 nem parada — contorna comparando.
+      return {
+        estado: max(1),
+        ja_tem_site_em: atual?.ja_tem_site_em ?? agoraIso,
+        objecao_em: atual?.objecao_em ?? agoraIso,
+        objecao_tipo: "ja_tem_site",
+      };
+    case "objecao_nao_precisa":
+    case "objecao_nao_quero":
+      return {
+        estado: max(1),
+        objecao_em: atual?.objecao_em ?? agoraIso,
+        objecao_tipo: desfecho === "objecao_nao_precisa" ? "nao_precisa" : "nao_quero",
+      };
+    case "objecao_repetida":
+      // Repetiu depois do contorno: despedida única e silêncio (mesma
+      // parada da recusa), fora do follow-up — sem insistir em loop.
+      return {
+        estado: 4,
+        objecao_repetida_em: atual?.objecao_repetida_em ?? agoraIso,
+        recusou_em: atual?.recusou_em ?? agoraIso,
+      };
     case "nome_estranhado": {
       const nome = textoInbound ? extrairNomeCorretoEmpresa(textoInbound) : null;
       return {
@@ -1390,7 +1571,12 @@ export function patchDoDesfecho(
     }
     case "site_em_criacao":
       // Não vira estado 4 nem sai do follow-up: site ainda não está no ar.
-      return { site_em_criacao_em: atual?.site_em_criacao_em ?? agoraIso };
+      return {
+        estado: max(1),
+        site_em_criacao_em: atual?.site_em_criacao_em ?? agoraIso,
+        objecao_em: atual?.objecao_em ?? agoraIso,
+        objecao_tipo: "site_em_criacao",
+      };
     case "dono": {
       const nome = textoInbound ? extrairNomeDono(textoInbound) : null;
       const nomeValido = nome && nome.split(/\s+/).length <= 2 ? nome : null;
@@ -1501,6 +1687,7 @@ export function classificarRajadaAngulo(
     if (
       desfechoFinal !== "recusa" &&
       desfechoFinal !== "encerramento" &&
+      desfechoFinal !== "objecao_repetida" &&
       !(
         desfecho === "robo_confirmacao" &&
         desfechoFinal !== null &&
@@ -1513,7 +1700,11 @@ export function classificarRajadaAngulo(
       patchFinal = { ...(patchFinal ?? {}), ...patch };
       estadoAtual = { estado: 0, ...(estadoAtual ?? {}), ...patch };
     }
-    if (desfecho === "recusa" || desfecho === "encerramento")
+    if (
+      desfecho === "recusa" ||
+      desfecho === "encerramento" ||
+      desfecho === "objecao_repetida"
+    )
       desfechoFinal = desfecho;
   }
   return { desfecho: desfechoFinal, patch: patchFinal };
