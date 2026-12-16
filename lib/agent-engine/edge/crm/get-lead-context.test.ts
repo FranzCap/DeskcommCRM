@@ -203,6 +203,6 @@ describe("historicoComOModeloFixado — abertura + modelo não duplicam", () => 
     const { historicoComOModeloFixado } = await import("./get-lead-context");
     const linha = (id: string, fixado: boolean) => ({ id, fixado }) as never;
     const out = historicoComOModeloFixado([linha("in", false), linha("oferta", true), linha("oferta", true)]);
-    expect(out.map((l: { id: string }) => l.id)).toEqual(["oferta", "in"]);
+    expect(out.map((l) => l.id)).toEqual(["oferta", "in"]);
   });
 });
