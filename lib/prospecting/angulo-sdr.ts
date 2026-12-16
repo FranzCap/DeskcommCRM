@@ -251,6 +251,10 @@ export function blocoDoAngulo(input: {
     linhas.push(
       `Nome do agente (configurado pelo tenant): ${input.nomeAgente}. Apresente-se só com esse nome, sem "da FraLib" depois, nunca outro nome.`,
     );
+  if (link && !e?.link_enviado_em && !e?.recusou_em && !e?.encerrado_em)
+    linhas.push(
+      `UMA PORTA ATÉ O LINK (dono, 16/dez 17:03): humano falando que não recusou e não se declarou atendente/robô recebe NESTA resposta, em bolhas curtas: fato real do card, dor curta (concorrente aqui de perto tem site, cliente que busca pode cair nele, autoridade) e o link real dele em bolha própria — ${link} — pedindo feedback sincero. Nome, confirmar sem site e "quer ver?" são conversa, NÃO portão: nunca segure o link esperando outra confirmação. Card com site: reconheça o site atual e compare, nunca diga que não achou. Preço só depois do link (ou insistência, link antes).`,
+    );
   linhas.push(
     "Estado é guia: qualquer humano que não recusa avança. Se ele pular etapa (pedir para ver, preço, dizer que gostou), atenda na etapa dele sem voltar atrás nem repetir pergunta já respondida. Bolha curta separada por linha em branco, uma pergunta por vez.",
   );
@@ -1065,7 +1069,24 @@ export function validarMensagemAngulo(
       `Depois da âncora vai o link, em bolha própria: ${ctx.fatos.siteUrl} — e pergunte o que achou.`,
     );
 
-  return { ok: motivos.length === 0, motivos };
+  // Uma porta (dono, 16/dez 17:03): validador só barra mentira provada ou
+  // parada violada. Forma/etapa (cumprimento, bolha, link fora de estado,
+  // preço antes do link, saída fácil...) não veta mais — quem julga é o
+  // histórico, e veto de forma era a trava que zerava link/preço.
+  const MENTIRA_PROVADA = new Set([
+    "link_de_outro_lead", "nota_fora_do_brief", "avaliacoes_fora_do_brief",
+    "negou_site_do_card", "preco_abaixo_piso", "preco_fora_da_escala",
+    "promessa_de_topo", "concorrente_nao_conferido", "apos_recusa",
+    "apos_encerramento", "segundo_recado_robo", "repetiu_ultima_saida",
+    "recado_com_pitch", "pitch_antes_responsavel", "fato_para_atendente",
+    "nome_errado", "apresentacao_com_marca", "aceitou_objecao",
+    "saida_facil", "pediu_link_do_lead", "repetiu_responsavel",
+    "recado_repetido", "site_na_abertura", "link_fora_de_estado",
+    "preco_na_abertura", "cumprimento_sozinho", "escada_inteira",
+    "despedida_insistente", "fato_sem_numero_no_card",
+  ]);
+  const filtrados = motivos.filter((m) => MENTIRA_PROVADA.has(m.codigo));
+  return { ok: filtrados.length === 0, motivos: filtrados };
 }
 
 /**
@@ -1156,14 +1177,15 @@ export function mensagemSeguraAngulo(input: {
         ? `${cabeca}\n\n${dorSite}\n\nDeixei uma base pronta sem custo para você comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta: o que achou? Posso te chamar amanhã para saber?`
         : `${cabeca}\n\n${dorSite}\n\nPosso te mostrar uma base sem custo para você comparar antes de decidir? Me diz um dia bom que eu te mando.`;
     }
-    return `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês${fato ? ` bem avaliado, ${fato}` : " no Google"}, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?`;
+    const cabeca = `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês${fato ? ` bem avaliado, ${fato}` : " no Google"}, mas não achei site.`;
+    return link && !e?.link_enviado_em
+      ? `${cabeca}\n\nSem site, quem busca vocês no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.\n\nJá deixei uma base pronta sem custo para você ver:\n\n${link}\n\nDá uma olhada e me conta: o que achou?`
+      : `${cabeca}\n\nÉ isso mesmo, vocês realmente não têm site?`;
   }
+  if (link && !e?.link_enviado_em && (e?.dono_confirmado_em || e?.dono_nome || e?.confirmou_sem_site_em || e?.dor_confirmada_em || e?.pesquisa_mostrada_em))
+    return `Sem site aparecendo bem, quem busca vocês no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.\n\nJá deixei uma base pronta sem custo para você ver e comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta com sinceridade: o que achou?`;
   if (e?.dono_confirmado_em && !e?.dono_nome)
     return `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Como é o seu nome?`;
-  if (e?.confirmou_sem_site_em && !e?.dor_mostrada_em)
-    return "Sem site, quem busca vocês no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade.\n\nFaz sentido para você?";
-  if (e?.dor_confirmada_em && !e?.solucao_apresentada_em)
-    return "Eu já criei um site com os dados públicos e serviços de vocês, e dá para deixar do seu jeito com logo, cores e fotos. A base é sem custo para apresentar.\n\nQuer que eu te mande para você ver?";
   if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em)
     return "Um site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros ou 5% à vista no Pix, com domínio e hospedagem de 1 ano. Você só paga depois de deixar do seu jeito e aprovar.\n\nPrefere parcelado ou à vista?";
   if (e?.indicado_por)

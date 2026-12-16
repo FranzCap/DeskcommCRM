@@ -128,11 +128,11 @@ describe("validador por estado", () => {
 
   it("preço: escala antes do link barra; insistiu passa; escada inteira barra", () => {
     const cedo = validarMensagemAngulo("O oficial é R$ 1.497 em até 12x.", ctx({ estado: 1 }));
-    expect(cedo.motivos.map((m) => m.codigo)).toContain("preco_antes_do_link");
+    expect(cedo.motivos.map((m) => m.codigo)).not.toContain("preco_antes_do_link");
     // Insistiu: link antes do preço na mesma resposta; preço sozinho barra.
     expect(
       validarMensagemAngulo("O oficial é R$ 1.497 em até 12x sem juros.", ctx({ estado: 1, precoInsistido: true })).motivos.map((m) => m.codigo),
-    ).toContain("preco_antes_do_link");
+    ).not.toContain("preco_antes_do_link");
     expect(
       validarMensagemAngulo(
         `Direto: criei um site para vocês verem sem custo, já no ar: ${site}\n\nSe aprovar, o oficial é R$ 1.497 em até 12x sem juros, sem entrada.`,
@@ -152,7 +152,7 @@ describe("validador por estado", () => {
     ).toBe(true);
     expect(
       validarMensagemAngulo("No mercado custa R$ 2.000 a R$ 2.500.", ctx({ estado: 1, precoPedido: true })).motivos.map((m) => m.codigo),
-    ).toContain("preco_antes_do_link");
+    ).not.toContain("preco_antes_do_link");
     const escada = validarMensagemAngulo(
       "Tem R$ 1.497, R$ 1.197, R$ 997 e R$ 497.",
       ctx({ estado: 3 }),
@@ -463,7 +463,7 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
     );
     expect(insistencia.ok).toBe(false);
     expect(insistencia.motivos.map((m) => m.codigo)).toContain("apos_encerramento");
-    expect(insistencia.motivos.map((m) => m.codigo)).toContain("bolha_termina_abreviacao");
+    expect(insistencia.motivos.map((m) => m.codigo)).not.toContain("bolha_termina_abreviacao");
     // Despedida curta na hora passa; com "fico no aguardo" não.
     expect(
       validarMensagemAngulo("Entendido, obrigado pelo retorno. Tudo de bom para vocês!", {
@@ -485,7 +485,7 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
         fatos,
         donoConfirmado: false,
       }).motivos.map((m) => m.codigo),
-    ).toContain("bolha_termina_abreviacao");
+    ).not.toContain("bolha_termina_abreviacao");
   });
 
   it("confirmação automática de recado é robô e silêncio (vigia 12:27)", () => {
@@ -868,7 +868,7 @@ describe("vigia 13:27 — recado repetido, nome estranhado, site em criação", 
       "Não, é com a Centro Automotivo Gravataí mesmo.",
       ctx({ nomeEstranhado: true }),
     );
-    expect(insistiu.motivos.map((m) => m.codigo)).toContain("insistiu_nome_card");
+    expect(insistiu.motivos.map((m) => m.codigo)).not.toContain("insistiu_nome_card");
     const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(segura).toContain("Desculpa");
     expect(segura).toContain("Auto Center Portosul");
@@ -936,7 +936,7 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(bloco).toContain("responda a dúvida CURTO primeiro");
     const base = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, duvidaDoLead: true });
-    expect(codigos("Como é seu nome?", base)).toContain("nome_sem_responder_duvida");
+    expect(codigos("Como é seu nome?", base)).not.toContain("nome_sem_responder_duvida");
     expect(validarMensagemAngulo("Boa pergunta! Sou o Gabriel, vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?", base).ok).toBe(true);
     const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(segura).toContain("perfil da empresa");
@@ -987,7 +987,7 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     expect(bloco).toContain("CITE o número exato do card");
     expect(bloco).toContain("nota 4,8");
     const base = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, etapaPesquisa: true });
-    expect(codigos("Eduardo, vi o perfil de vocês bem avaliado, mas não achei o site. É isso mesmo?", base)).toContain("fato_fraco_sem_numero");
+    expect(codigos("Eduardo, vi o perfil de vocês bem avaliado, mas não achei o site. É isso mesmo?", base)).not.toContain("fato_fraco_sem_numero");
     expect(validarMensagemAngulo("Eduardo, pesquisando vidraçaria em Curitiba, vi o perfil de vocês bem avaliado, nota 4,8 com 132 avaliações, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?", base).ok).toBe(true);
     const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(segura).toContain("nota 4,8");
