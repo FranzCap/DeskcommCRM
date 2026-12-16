@@ -6,6 +6,8 @@ export interface AgentOperationContext {
   agentId: string;
   versionId: string;
   revision: string;
+  /** Plano congelado (catálogo): revisão mudada bloqueia o efeito, como antes. */
+  congelada?: boolean;
 }
 export function mesmaOperacao(
   a: AgentOperationContext | null | undefined,
@@ -61,6 +63,7 @@ function assertTurno(
     throw new StaleServiceBoundaryError();
 }
 export async function assertAgentOperationDoTurnoPg(db: Queryable, c: AgentOperationContext) {
+  if (c.congelada) return assertAgentOperationPg(db, c);
   const { rows } = await db.query<NonNullable<Parameters<typeof assertTurno>[0]>>(
     "select operation_mode,paused_at,archived_at from ai_agents where organization_id=$1 and id=$2",
     [c.organizationId, c.agentId],
@@ -68,6 +71,7 @@ export async function assertAgentOperationDoTurnoPg(db: Queryable, c: AgentOpera
   assertTurno(rows[0]);
 }
 export async function assertAgentOperationDoTurnoSupabase(db: SupabaseClient, c: AgentOperationContext) {
+  if (c.congelada) return assertAgentOperationSupabase(db, c);
   const { data, error } = await db
     .from("ai_agents")
     .select("operation_mode,paused_at,archived_at")

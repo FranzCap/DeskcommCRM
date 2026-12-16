@@ -173,6 +173,7 @@ export async function resumePersistedCatalogPresentation(
   if (operation !== snapshot.agent_operation && !(await apresentacaoLigadaPg(pool, job.organization_id))) {
     operation = snapshot.agent_operation;
   }
+  operation = { ...operation, congelada: true };
   setExecutionAgentOperation(operation);
 
   let paused = false;
