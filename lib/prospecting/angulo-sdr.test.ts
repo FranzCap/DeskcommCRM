@@ -439,14 +439,20 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
     expect(inicialParagrafos.split("\n\n").some((b) => b.endsWith("E."))).toBe(false);
     const inicialFrase = dividirEmBolhas("Vi o perfil da Calhas E. M Funilaria no Google. Falo com o responsável?");
     expect(inicialFrase).toContain("Calhas E. M Funilaria");
+    // Vizinho sem regressão: frase normal continua partindo e o texto fica inteiro.
+    const normal = dividirEmBolhas("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
+    expect(normal).toContain("Falo com o responsável pela empresa?");
+    expect(normal.replace(/\n\n/g, " ")).toBe("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
+  });
 
   it("encerramento é parada única e bolha em Dra. é barrada (vigia 11:27)", () => {
     expect(classificarInboundAngulo("Agradecemos o contato")).toBe("encerramento");
     expect(classificarInboundAngulo("Obrigado pelo contato! Digite 1 para falar com a recepção")).toBe("robo");
-    expect(patchDoDesfecho("encerramento", { estado: 0 }, agora)).toEqual({
+    expect(patchDoDesfecho("encerramento", { estado: 0 }, "2026-12-16T14:47:00.000Z")).toEqual({
       estado: 4,
-      encerrado_em: agora,
+      encerrado_em: "2026-12-16T14:47:00.000Z",
     });
+    const fatos = fatosDoBrief(custom81);
     const base = { estado: 4 as const, nomeAgente: "Franz", fatos, encerrado: true };
     const insistencia = validarMensagemAngulo(
       "Obrigado, Gizelle! Fico no aguardo por aqui se a Dra.\n\nRaquel puder me chamar. Bom dia a vocês",
@@ -479,11 +485,6 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
     ).toContain("bolha_termina_abreviacao");
   });
 
-    // Vizinho sem regressão: frase normal continua partindo e o texto fica inteiro.
-    const normal = dividirEmBolhas("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
-    expect(normal).toContain("Falo com o responsável pela empresa?");
-    expect(normal.replace(/\n\n/g, " ")).toBe("Bom dia, tudo bem? Sou o Gabriel. Falo com o responsável pela empresa?");
-  });
 });
 
 describe("trava na origem do aprendizado (vigia 16/dez)", () => {

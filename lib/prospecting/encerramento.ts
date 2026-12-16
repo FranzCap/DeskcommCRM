@@ -14,10 +14,10 @@ const RECUSA =
   /n[ãa]o tenho interesse|n[ãa]o quero|para de (?:mandar|enviar)|n[ãa]o me (?:mande|chame)|remova meu|descadastr|sem interesse|n[ãa]o precisamos|n[ãa]o vou querer|\bdispenso\b/;
 
 const ENCERRAMENTO =
-  /(?:agradecemos|agrade[çc]o|obrigad[oa])\s+(?:pelo contato|pela aten[çc][ãa]o|pelo retorno)|agrade[çc]o\s+(?:o\s+)?contato|encerramos por aqui|pode encerrar|n[ãa]o precisa (?:retornar|me chamar|ligar)|n[ãa]o precisa,? obrigad[oa]/;
+  /(?:agradecemos|agrade[çc]o|obrigad[oa])\s+(?:o contato|pelo contato|pela aten[çc][ãa]o|pelo retorno)|encerramos por aqui|pode encerrar|n[ãa]o precisa (?:retornar|me chamar|ligar)|n[ãa]o precisa,? obrigad[oa]/;
 
 /** Menu/robô que agradece e pede dígito não é encerramento humano. */
-const MENU = /digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica/;
+const MENU = /digite \d|menu|op[çc][ãa]o \d|atendimento autom[áa]tico|mensagem autom[áa]tica|resposta autom[áa]tica|hor[áa]rio de atendimento|fora do hor[áa]rio/;
 
 export function ehRecusaDoLead(texto: string): boolean {
   return RECUSA.test(texto.toLowerCase());
@@ -39,4 +39,4 @@ export function ehEncerramentoOuRecusa(texto: string): boolean {
  * que insere o despertar — sem leitura-depois-escrita.
  */
 export const PADRAO_SQL_ENCERRAMENTO_OU_RECUSA =
-  "(n[ãa]o tenho interesse|n[ãa]o quero|para de (mandar|enviar)|n[ãa]o me (mande|chame)|remova meu|descadastr|sem interesse|n[ãa]o precisamos|n[ãa]o vou querer|dispenso|(agradecemos|agrade[çc]o|obrigad[oa]) (pelo contato|pela aten[çc][ãa]o|pelo retorno)|agrade[çc]o (o )?contato|encerramos por aqui|pode encerrar|n[ãa]o precisa (retornar|me chamar|ligar))";
+  "(n[ãa]o tenho interesse|n[ãa]o quero|para de (mandar|enviar)|n[ãa]o me (mande|chame)|remova meu|descadastr|sem interesse|n[ãa]o precisamos|n[ãa]o vou querer|dispenso|(agradecemos|agrade[çc]o|obrigad[oa]) (o contato|pelo contato|pela aten[çc][ãa]o|pelo retorno)|encerramos por aqui|pode encerrar|n[ãa]o precisa (retornar|me chamar|ligar))";
