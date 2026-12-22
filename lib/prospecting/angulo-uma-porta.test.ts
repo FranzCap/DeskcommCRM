@@ -6,6 +6,8 @@ import {
   mensagemSeguraAngulo,
   tiposFatoCitados,
   validarMensagemAngulo,
+  type ContextoValidacao,
+  type EstadoDesfechoAngulo,
 } from "./angulo-sdr";
 
 // Regra 22/dez (substitui "uma porta até o link"): fato real primeiro nos
@@ -18,7 +20,7 @@ const fatos = fatosDoBrief({
   qtd_avaliacoes: "50",
   site_url: link,
 });
-const ctx: any = { estado: 1, nomeAgente: "Franz", fatos, donoConfirmado: true };
+const ctx: ContextoValidacao = { estado: 1, nomeAgente: "Franz", fatos, donoConfirmado: true };
 
 describe("etapas + fato real + link autorizado (22/dez)", () => {
   it("abertura cita nome, serviço, cidade, nota e reviews antes de site", () => {
@@ -48,7 +50,7 @@ describe("etapas + fato real + link autorizado (22/dez)", () => {
   it("segura do dono com nome cita fato e confirma site, sem link", () => {
     const kevin = mensagemSeguraAngulo({
       nomeAgente: "Franz",
-      estado: { dono_nome: "Kevin", dono_confirmado_em: "x" } as any,
+      estado: { dono_nome: "Kevin", dono_confirmado_em: "x" } as EstadoDesfechoAngulo,
       fatos,
     });
     expect(kevin).toContain("nota 5,0");
@@ -59,7 +61,7 @@ describe("etapas + fato real + link autorizado (22/dez)", () => {
   it("confirmou sem site: A dor sem concorrente inventado; B decisão sem risco", () => {
     const a = mensagemSeguraAngulo({
       nomeAgente: "Franz",
-      estado: { confirmou_sem_site_em: "x" } as any,
+      estado: { confirmou_sem_site_em: "x" } as EstadoDesfechoAngulo,
       fatos,
       variante: "A",
     });
@@ -67,7 +69,7 @@ describe("etapas + fato real + link autorizado (22/dez)", () => {
     expect(a).not.toContain("concorrente");
     const b = mensagemSeguraAngulo({
       nomeAgente: "Franz",
-      estado: { confirmou_sem_site_em: "x" } as any,
+      estado: { confirmou_sem_site_em: "x" } as EstadoDesfechoAngulo,
       fatos,
       variante: "B",
     });
@@ -81,7 +83,7 @@ describe("etapas + fato real + link autorizado (22/dez)", () => {
     for (const variante of ["A", "B"] as const) {
       const bloco = blocoDoAngulo({
         nomeAgente: "Franz",
-        estado: { dono_confirmado_em: "x" } as any,
+        estado: { dono_confirmado_em: "x" } as EstadoDesfechoAngulo,
         fatos,
         variante,
       });
@@ -91,7 +93,7 @@ describe("etapas + fato real + link autorizado (22/dez)", () => {
     }
     const blocoB = blocoDoAngulo({
       nomeAgente: "Franz",
-      estado: { confirmou_sem_site_em: "x" } as any,
+      estado: { confirmou_sem_site_em: "x" } as EstadoDesfechoAngulo,
       fatos,
       variante: "B",
     });
@@ -150,7 +152,7 @@ describe("etapas + fato real + link autorizado (22/dez)", () => {
   it("recusa despedida sem link; pitch para atendente barra", () => {
     const recusa = mensagemSeguraAngulo({
       nomeAgente: "Franz",
-      estado: { recusou_em: "x" } as any,
+      estado: { recusou_em: "x" } as EstadoDesfechoAngulo,
       fatos,
     });
     expect(recusa).not.toContain(link);
