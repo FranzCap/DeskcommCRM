@@ -273,7 +273,7 @@ describe("gerarAbordagemDaFila", () => {
     const brief = (chamada.messages as { content: string }[])[0]?.content ?? "";
     expect(brief).toContain("Concorrente (conferido, tem site): Igreen Energy – Rio Verde");
     expect(brief).toContain("Avaliação: Joao Batista 5★");
-    expect(brief).toContain("Use os dados do card acima");
+    expect(brief).toContain("Use um fato real do card acima");
   });
 
   it("follow-up sem campos liberados: o brief não cita concorrente nem avaliação", async () => {

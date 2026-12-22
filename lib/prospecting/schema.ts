@@ -188,6 +188,19 @@ export const campaignConfigSchema = z
     // FraLib gravava a chave — e a campanha pausava sozinha com «Falha
     // inesperada no envio» (10/dez, tenant 6).
     followup_days: z.number().int().min(1).max(30).optional(),
+    // EXPERIMENTO A/B DO SDR (dono, 22/dez/2026): A é o `agent_id` da
+    // campanha; B é o clone com o script de decisão sem risco. A alocação
+    // estável mora no enqueue (`experimento-sdr.ts`) e o teto diário segue
+    // sendo o da campanha — A+B não dobram volume. Opcional: campanha sem
+    // a chave segue só com o A, byte a byte como antes.
+    experimento_sdr: z
+      .object({
+        ativo: z.boolean(),
+        agent_id_b: uuidPostgresSchema,
+        pct_b: z.number().int().min(0).max(100).default(50),
+      })
+      .strict()
+      .optional(),
     interval_minutes: INTERVALO_MINUTOS.default(15),
     /**
      * A JANELA DA CAMPANHA (#4830, saída 1) — dias e horas em que ESTA campanha

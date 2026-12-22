@@ -88,7 +88,7 @@ function fakePool(): unknown {
     }
     // O agente da campanha (conserto multi-tenant): lido na ingestão.
     if (String(sql).includes("prospecting_campaigns")) {
-      return { rows: h.agenteDaCampanha ? [{ agent_id: h.agenteDaCampanha }] : [] };
+      return { rows: h.agenteDaCampanha ? [{ config: { agent_id: h.agenteDaCampanha } }] : [] };
     }
     throw new Error(`SQL de pool não previsto no dublê: ${String(sql).slice(0, 80)}`);
   });

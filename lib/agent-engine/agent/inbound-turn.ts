@@ -116,10 +116,12 @@ import {
   gravarEstadoDoContexto,
   inboundEhRoboAngulo,
   mensagemSeguraAngulo,
+  tiposFatoCitados,
   ultimaSaidaAntesDoInboundNovo,
   validarMensagemAngulo,
   type ContextoAnguloLead,
 } from '@/lib/prospecting/angulo-sdr';
+import { varianteDoPrompt } from '@/lib/prospecting/experimento-sdr';
 import { detectUrgencySignal } from '../guardrails/sinal-de-urgencia';
 import { buildNativeMediaParts } from './media-parts';
 import {
@@ -4653,12 +4655,17 @@ async function executarTurnoDoAgente(
                       new Date().toISOString(),
                     ).patch
                   : null;
+              const varianteSdr = varianteDoPrompt(agentConfig?.systemPrompt);
               const bloco = blocoDoAngulo({
                 nomeAgente,
-                estado: patchPrevio
-                  ? { estado: 0, ...(contexto.estado ?? {}), ...patchPrevio }
-                  : contexto.estado,
+                estado: {
+                  estado: 0,
+                  ...(contexto.estado ?? {}),
+                  ...(patchPrevio ?? {}),
+                  variante_sdr: varianteSdr,
+                },
                 fatos: contexto.fatos,
+                variante: varianteSdr,
               });
               return [
                 origem,
@@ -4714,7 +4721,11 @@ async function executarTurnoDoAgente(
   if (!preview && contextoAngulo && mensagemDoJob) {
     const rajada = classificarRajadaAngulo(
       inboundsPendentes.length > 0 ? inboundsPendentes : [mensagemDoJob],
-      contextoAngulo.estado,
+      {
+        estado: 0,
+        ...(contextoAngulo.estado ?? {}),
+        variante_sdr: varianteDoPrompt(agentConfig?.systemPrompt),
+      },
       new Date().toISOString(),
     );
     desfechoAngulo = rajada.desfecho;
@@ -5741,6 +5752,13 @@ async function executarTurnoDoAgente(
               desfechoAngulo === 'objecao_nao_quero' ||
               desfechoAngulo === 'objecao_resposta_vaga',
             valorCliente: estadoAng?.valor_cliente ?? null,
+            variante: varianteDoPrompt(agentConfig?.systemPrompt),
+            linkAutorizado: Boolean(
+              estadoAng?.quer_ver_em ||
+                estadoAng?.preco_insistido_em ||
+                desfechoAngulo === 'quer_ver' ||
+                desfechoAngulo === 'dono_quer_ver',
+            ),
           });
           if (!veredito.ok) {
             vetosAnguloNoTurno += 1;
@@ -5794,6 +5812,7 @@ async function executarTurnoDoAgente(
               fatos: contextoAngulo.fatos,
               recadoParaResponsavel,
               despedida,
+              variante: varianteDoPrompt(agentConfig?.systemPrompt),
             });
             // Mas a segura também não pode ser cópia literal da última
             // saída depois de o lead responder algo novo (vigia 10:27):
@@ -6771,7 +6790,16 @@ async function executarTurnoDoAgente(
             });
             const siteUrlAng = contextoAngulo.fatos.siteUrl;
             const linkSaiu = Boolean(siteUrlAng && body.includes(siteUrlAng));
+            const fatosCitadosTurno = tiposFatoCitados(
+              body,
+              contextoAngulo.fatos.empresa,
+              contextoAngulo.fatos,
+            );
             await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, {
+              variante_sdr: varianteDoPrompt(agentConfig?.systemPrompt),
+              ...(fatosCitadosTurno.length > 0 && !contextoAngulo.estado?.fato_citado_em
+                ? { fato_citado_em: agoraIso, fatos_citados: fatosCitadosTurno }
+                : {}),
               ...(linkSaiu
                 ? { link_enviado_em: agoraIso, estado: Math.max(contextoAngulo.estado?.estado ?? 0, 2) as 0 | 1 | 2 | 3 | 4 }
                 : {}),
