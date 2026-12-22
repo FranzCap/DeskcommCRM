@@ -248,7 +248,7 @@ describe("roteiro do dono (15/dez)", () => {
     const patchNome = patchDoDesfecho("nome_dono", comNome, agora, "Carlos");
     expect(patchNome?.dono_nome).toBe("Carlos");
     const blocoPesquisa = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { ...comNome, ...patchNome }, fatos });
-    expect(blocoPesquisa).toContain("pesquisando vidraçaria em Curitiba");
+    expect(blocoPesquisa).toContain("vidraçaria, em Curitiba");
     expect(blocoPesquisa).toContain("nota 4,8");
     expect(blocoPesquisa).toContain("não achei site");
   });
@@ -400,9 +400,13 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
 
   it("dono dentro até dor/link passa; já tem site passa; undefined mantém o antigo", () => {
     const donoDentro = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true });
-    expect(validarMensagemAngulo("Pesquisando vidraçaria em Curitiba, vi o perfil bem avaliado, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?", donoDentro).ok).toBe(true);
-    expect(validarMensagemAngulo("Sem site, quem busca vocês pode cair num concorrente que tem site.\n\nFaz sentido?", donoDentro).ok).toBe(true);
-    expect(validarMensagemAngulo(`Já criei um site com os dados públicos de vocês, base sem custo para apresentar.\n\n${site}\n\nO que achou?`, ctx({ estado: 2, donoConfirmado: true })).ok).toBe(true);
+    expect(validarMensagemAngulo("Vi vidraçaria em Curitiba, nota 4,8 com 132 avaliações no Google, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?", donoDentro).ok).toBe(true);
+    // Fato genérico sem número e concorrente sem prova barram (22/dez).
+    expect(validarMensagemAngulo("Pesquisando vidraçaria em Curitiba, vi o perfil bem avaliado, mas não achei site.\n\nÉ isso mesmo?", donoDentro).ok).toBe(false);
+    expect(validarMensagemAngulo("Sem site, quem busca vocês pode cair num concorrente que tem site.\n\nFaz sentido?", donoDentro).ok).toBe(false);
+    // Link sem autorização barra; autorizado passa.
+    expect(validarMensagemAngulo(`Já criei um site com os dados públicos de vocês, base sem custo para apresentar.\n\n${site}\n\nO que achou?`, ctx({ estado: 2, donoConfirmado: true, linkAutorizado: false })).ok).toBe(false);
+    expect(validarMensagemAngulo(`Já criei um site com os dados públicos de vocês, base sem custo para apresentar.\n\n${site}\n\nO que achou?`, ctx({ estado: 2, donoConfirmado: true, linkAutorizado: true })).ok).toBe(true);
     // Desfecho já_tem_site entra como donoConfirmado=true no turno inbound.
     expect(classificarInboundAngulo("Já temos site, obrigado")).toBe("ja_tem_site");
     expect(validarMensagemAngulo("Entendi que vocês já têm site, obrigado pelo retorno!", ctx({ estado: 4, donoConfirmado: true })).ok).toBe(true);
@@ -987,7 +991,7 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     expect(bloco).toContain("CITE o número exato do card");
     expect(bloco).toContain("nota 4,8");
     const base = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, etapaPesquisa: true });
-    expect(codigos("Eduardo, vi o perfil de vocês bem avaliado, mas não achei o site. É isso mesmo?", base)).not.toContain("fato_fraco_sem_numero");
+    expect(codigos("Eduardo, vi o perfil de vocês bem avaliado, mas não achei o site. É isso mesmo?", base)).toContain("fato_fraco_sem_numero");
     expect(validarMensagemAngulo("Eduardo, pesquisando vidraçaria em Curitiba, vi o perfil de vocês bem avaliado, nota 4,8 com 132 avaliações, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?", base).ok).toBe(true);
     const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(segura).toContain("nota 4,8");
@@ -1046,7 +1050,7 @@ describe("objeção suave contorna, recusa seca para (dono 16/dez 14:45)", () =>
     expect(classificarInboundAngulo("Agradecemos o contato")).toBe("encerramento");
   });
 
-  it("bloco manda contornar: dor, comparar sem custo, link real, próximo passo", () => {
+  it("bloco manda contornar sem empurrar link: fato, permissão, saída", () => {
     const estado = {
       estado: 1 as const,
       dono_confirmado_em: agora,
@@ -1054,43 +1058,38 @@ describe("objeção suave contorna, recusa seca para (dono 16/dez 14:45)", () =>
       objecao_tipo: "nao_precisa" as const,
     };
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
-    expect(bloco).toContain("CONTORNE a objeção");
-    expect(bloco).toContain("concorrente");
-    expect(bloco).toContain("comparar sem custo");
-    expect(bloco).toContain(site);
-    expect(bloco).toContain("próximo passo com pergunta/dia");
-    expect(bloco).toContain("NUNCA agradeça e encerre");
-    expect(bloco).toContain("nunca peça o link do site dele");
-    // Sem link real: dor + comparar + dia, sem inventar link.
+    expect(bloco).toContain("Não empurre link depois de objeção");
+    expect(bloco).toContain("sem custo para ver");
+    expect(bloco).not.toContain(site);
+    expect(bloco).toContain("próximo passo com dia");
+    expect(bloco).toContain("encerro por aqui");
+    expect(bloco).toContain("Nunca peça o link do site dele");
     const semLink = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba" });
     const blocoSem = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos: semLink });
-    expect(blocoSem).toContain("NÃO invente link");
     expect(blocoSem).not.toContain("http");
   });
 
   it("validador barra aceitar objeção, pedir link do lead e saída fácil", () => {
     expect(codigos("Entendido, obrigado pelo retorno! Tudo de bom para vocês.", contornoCtx)).toContain("aceitou_objecao");
-    // Dor sem link real (havendo link) também barra.
+    // Concorrente genérico sem prova barra.
     expect(
-      codigos("Entendo. Quem busca pode cair num concorrente com site e vocês ficam atrás em autoridade. Compara sem custo, posso te chamar amanhã?", contornoCtx),
-    ).toContain("aceitou_objecao");
+      codigos("Entendo. Quem busca pode cair num concorrente com site. Posso te mostrar sem custo? Se preferir, encerro por aqui.", contornoCtx),
+    ).toContain("concorrente_sem_prova");
     expect(
       codigos(`Entendo. Me manda o link do site de vocês para eu conferir?`, contornoCtx),
     ).toContain("pediu_link_do_lead");
     expect(
       codigos("Entendido! Se mudar de ideia, qualquer coisa me chama.", contornoCtx),
     ).toContain("saida_facil");
-    // Contorno completo passa, inclusive antes do dono confirmar pelo nome.
-    const contorno = `Entendo você dizer que não precisa.\n\nQuem busca no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.\n\nDeixei uma base pronta sem custo para você comparar:\n\n${site}\n\nO que achou? Posso te chamar amanhã?`;
+    // Contorno completo passa SEM link: fato + permissão + saída.
+    const contorno = `Entendo você dizer que não precisa.\n\nVi vidraçaria em Curitiba, nota 4,8 com 132 avaliações no Google. Posso te mostrar a versão pronta só como referência, sem custo para ver? Se preferir, encerro por aqui.`;
     expect(validarMensagemAngulo(contorno, contornoCtx).ok).toBe(true);
-    expect(
-      validarMensagemAngulo(contorno, ctx({ estado: 1, aberturaFria: false, donoConfirmado: false, objecaoSuave: true })).ok,
-    ).toBe(true);
-    // Sem link real: dor + comparar + dia passa, sem inventar link.
+    // Link empurrado na objeção barra.
+    expect(validarMensagemAngulo(`${contorno}\n\n${site}`, contornoCtx).ok).toBe(false);
     const semLink = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba" });
     expect(
       validarMensagemAngulo(
-        "Entendo. Quem busca pode cair num concorrente com site e vocês ficam atrás em autoridade.\n\nPosso te mostrar uma base sem custo para comparar? Me diz um dia bom que eu te mando.",
+        "Entendo. Posso te mostrar uma base sem custo para comparar? Se preferir, encerro por aqui.",
         ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: semLink }),
       ).ok,
     ).toBe(true);
@@ -1100,9 +1099,9 @@ describe("objeção suave contorna, recusa seca para (dono 16/dez 14:45)", () =>
     for (const tipo of ["nao_precisa", "ja_tem_site", "site_em_criacao", "nao_quero"] as const) {
       const estado = { estado: 1 as const, objecao_em: agora, objecao_tipo: tipo };
       const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
-      expect(segura, tipo).toContain(site);
+      expect(segura, tipo).not.toContain(site);
       expect(segura, tipo).toContain("sem custo");
-      expect(segura, tipo).toContain("concorrente");
+      expect(segura, tipo).toContain("nota 4,8");
       expect(validarMensagemAngulo(segura, contornoCtx).ok, `${tipo}: ${segura}`).toBe(true);
     }
     // Sem link real: segura não inventa link e ainda passa.
@@ -1215,15 +1214,15 @@ describe("resposta vaga pós-pesquisa + card com site (Luiz, elétrica, 16/dez)"
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: estadoNome, fatos: fatosLuiz });
     expect(bloco).toContain("já têm site");
     expect(bloco).toContain("NUNCA diga que não achou site");
-    expect(bloco).toContain("comparar sem custo");
-    expect(bloco).toContain(linkLuiz);
+    expect(bloco).toContain("nota 5,0");
+    expect(bloco).not.toContain(linkLuiz);
     expect(bloco).not.toContain("mas não achei site");
     const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: estadoNome, fatos: fatosLuiz });
     expect(segura).toContain("já têm site");
-    expect(segura).toContain(linkLuiz);
+    expect(segura).not.toContain(linkLuiz);
     expect(segura).not.toContain("não achei");
     expect(
-      validarMensagemAngulo(segura, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosLuiz })).ok,
+      validarMensagemAngulo(segura, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, fatos: fatosLuiz })).ok,
     ).toBe(true);
   });
 
@@ -1238,18 +1237,18 @@ describe("resposta vaga pós-pesquisa + card com site (Luiz, elétrica, 16/dez)"
     expect(codigos("Perfeito, Luiz. Então não te incomodo mais.", contornoCtx)).toContain("aceitou_objecao");
   });
 
-  it("bloco e segura do contorno vago: responde curto, dor, comparar, link uma vez", () => {
+  it("bloco e segura do contorno vago: fato, permissão, sem link", () => {
     const estado = { ...donoPesquisa, objecao_em: agora, objecao_tipo: "resposta_vaga" as const };
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosLuiz });
-    expect(bloco).toContain("CONTORNE a objeção");
+    expect(bloco).toContain("Não empurre link depois de objeção");
     expect(bloco).toContain("busca foi no Google");
     expect(bloco).toContain("reconheça o site atual");
-    expect(bloco).toContain(linkLuiz);
+    expect(bloco).not.toContain(linkLuiz);
     const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosLuiz });
     expect(segura).toContain("já têm site");
-    expect(segura).toContain("concorrente");
+    expect(segura).toContain("nota 5,0");
     expect(segura).toContain("sem custo");
-    expect(segura.split(linkLuiz).length - 1).toBe(1);
+    expect(segura).not.toContain(linkLuiz);
     expect(
       validarMensagemAngulo(segura, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosLuiz })).ok,
     ).toBe(true);
@@ -1257,6 +1256,6 @@ describe("resposta vaga pós-pesquisa + card com site (Luiz, elétrica, 16/dez)"
     const fatosSem = fatosDoBrief({ cidade: "campinas", segmento: "Eletricista", site_url: linkLuiz });
     const seguraSem = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosSem });
     expect(seguraSem).toContain("está tudo certo");
-    expect(seguraSem).toContain(linkLuiz);
+    expect(seguraSem).not.toContain(linkLuiz);
   });
 });

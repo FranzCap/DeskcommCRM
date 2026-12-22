@@ -835,6 +835,7 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
           respondido: boolean;
           /** Número da conversa do inbound vencedor — a que o enrollment pinará (#3852). */
           canal: string | null;
+          encerrado: boolean;
         }
       >();
       for (const row of data) {

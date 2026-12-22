@@ -267,8 +267,8 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   if (s.includes("config->>'followup_days'"))
     return { rows: [{ followup_days: mocks.followupDays }] };
   // O agente da campanha (conserto multi-tenant): lido na ingestão e no envio.
-  if (s.includes("config->>'agent_id'"))
-    return { rows: mocks.agenteDaCampanha ? [{ agent_id: mocks.agenteDaCampanha }] : [] };
+  if (s.includes("FROM public.prospecting_campaigns"))
+    return { rows: mocks.agenteDaCampanha ? [{ config: { agent_id: mocks.agenteDaCampanha } }] : [] };
   // Kanban automático, parte C (item 2): o harness do contato.
   if (s.includes("from lead_state where organization_id"))
     return { rows: mocks.leadStateRow ? [mocks.leadStateRow] : [] };

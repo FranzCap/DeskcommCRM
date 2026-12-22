@@ -1,17 +1,13 @@
 /**
- * ROTEIRO DO SDR (dono, 15/dez/2026): abertura só pedindo o responsável pela
- * empresa; dono entra, agente se apresenta e pergunta o nome; pesquisa do
- * nicho/cidade com fato real e "não achei site"; cliente confirma, dor do
- * concorrente antes da solução; reconhece, solução instantânea (site já
- * criado com dados públicos, base sem custo para apresentar); pede para ver,
- * link real + feedback; gostou/preço, âncora e oficial; objeção, "quanto
- * considera justo?" com piso de R$ 497; aceitou, coleta mudanças/dados e só
- * depois do alterado aprovado vem pagamento. Estado é GUIA, não porta:
- * qualquer humano que não recusa avança (quem pula etapa é atendido na etapa
- * dele) e o validador só barra mentira provada (link de outro lead, fato
- * fora do brief, preço fora da régua/piso, promessa garantida, nome errado,
- * pitch/link para robô/atendente, mensagem após recusa). Link nunca na
- * abertura fria nem para robô/atendente.
+ * ROTEIRO DO SDR (dono, 15/dez + 22/dez/2026): fato real primeiro, genérico
+ * nunca — abertura e primeiras mensagens citam nome, cidade, nota/reviews,
+ * serviço/categoria e fato do card ANTES de falar de site ou concorrente.
+ * Concorrente só com prova conferida no card; sem prova, nem genérico.
+ * Uma etapa por resposta: responsável → fato + confirma site → (A) dor sem
+ * inventar concorrente / (B) decisão sem risco → pede permissão → link só
+ * autorizado ou pedido → feedback → preço/fechamento. Estado é GUIA, não
+ * porta: quem pula etapa é atendido na etapa dele, mas link sem permissão,
+ * após recusa ou para robô/atendente é barrado pelo validador.
  *
  * Genérico para todos os tenants: nenhum tenant (nem o 2) tem ajuste manual
  * aqui — o nome certo é o configurado pelo tenant e "Franz" só passa quando
@@ -111,11 +107,17 @@ export interface EstadoDesfechoAngulo {
   golpe_suspeita_em?: string;
   followups?: string[];
   fato_usado?: string;
+  /** Braço do experimento A/B gravado na abertura (follow-up/resposta herdam). */
+  variante_sdr?: "A" | "B";
+  /** Primeira citação de fato real do card (métrica fato_citado). */
+  fato_citado_em?: string;
+  fatos_citados?: string[];
   /** Motivos do validador já registrados (medição, nunca texto do lead). */
   validacao?: { em: string; codigos: string[]; desfecho: "reescreveu" | "barrou" }[];
 }
 
 export interface FatosDoBrief {
+  empresa?: string | null;
   nota: string | null;
   avaliacoes: string | null;
   /** Só quando conferido de verdade; senão null e o campo some do brief. */
@@ -126,6 +128,7 @@ export interface FatosDoBrief {
   temSite: boolean | null;
   segmento: string | null;
   cidade: string | null;
+  comentariosResumo?: string | null;
 }
 
 function texto(v: unknown): string | null {
@@ -139,6 +142,27 @@ function texto(v: unknown): string | null {
 export function concorrenteConferido(custom: Record<string, unknown>): string | null {
   if (custom.concorrente_conferido !== true) return null;
   return texto(custom.concorrente);
+}
+
+const UFS = new Set([
+  "ac","al","ap","am","ba","ce","df","es","go","ma","mt","ms","mg","pa","pb",
+  "pr","pe","pi","rj","rn","rs","ro","rr","sc","sp","se","to",
+]);
+
+/**
+ * Cidade citável do card: "Estreito, Florianópolis" → Florianópolis;
+ * "Guara, brasilia" → Brasilia; "MT"/"SP" (UF solta) → null. Citar UF como
+ * cidade é fato errado disfarçado de personalização.
+ */
+export function cidadeLimpa(bruta: string | null | undefined): string | null {
+  const t = texto(bruta);
+  if (!t) return null;
+  const partes = t.split(",").map((x) => x.trim()).filter(Boolean);
+  const candidata = partes.length > 1 ? partes[partes.length - 1] : t;
+  if (!candidata || candidata.length <= 2) return null;
+  if (UFS.has(candidata.toLowerCase())) return null;
+  if (/^\d+$/.test(candidata)) return null;
+  return candidata.charAt(0).toUpperCase() + candidata.slice(1);
 }
 
 export function fatosDoBrief(
@@ -155,7 +179,8 @@ export function fatosDoBrief(
     concorrenteNaoConferido: conferido ? null : texto(c.concorrente),
     siteUrl: texto(c.site_url) ?? siteUrlFallback ?? null,
     segmento: texto(c.segmento),
-    cidade: texto(c.cidade),
+    cidade: cidadeLimpa(texto(c.cidade)),
+    comentariosResumo: texto(c.comentarios_resumo),
     // `tem_site` chutado (texto livre) não é fato: só booleano ou sim/não exato.
     temSite:
       typeof temSiteBruto === "boolean"
@@ -220,20 +245,88 @@ export function ehContextoSdr(custom: Record<string, unknown> | null | undefined
   return texto(c.site_url) !== null || lerEstadoAngulo(c) !== null;
 }
 
-/** Abertura fria do roteiro: SÓ isto, uma bolha, sem pitch/link/preço/nome. */
+/**
+ * Frase de fato real do card, na ordem do dono (22/dez): nome, serviço/
+ * categoria, cidade, nota/reviews. Só entra o que o card tem — fato
+ * ausente é omitido, nunca inventado. Devolve também os tipos citados
+ * para a métrica `fato_citado`.
+ */
+export function fraseFatosReais(
+  empresa: string | null | undefined,
+  fatos: FatosDoBrief | null | undefined,
+): { texto: string | null; tipos: string[] } {
+  const f = fatos ?? ({} as FatosDoBrief);
+  const nome = empresa?.trim() || f.empresa?.trim() || null;
+  const tipos: string[] = [];
+  const partes: string[] = [];
+  if (nome) {
+    partes.push(`a ${nome}`);
+    tipos.push("nome");
+  }
+  if (f.segmento) {
+    partes.push(f.segmento.charAt(0).toLowerCase() + f.segmento.slice(1));
+    tipos.push("segmento");
+  }
+  const cidade = cidadeLimpa(f.cidade);
+  if (cidade) {
+    partes.push(`em ${cidade}`);
+    tipos.push("cidade");
+  }
+  const notaReviews = [
+    f.nota ? `nota ${f.nota}` : null,
+    f.avaliacoes ? `${f.avaliacoes} avaliações` : null,
+  ].filter(Boolean).join(" com ");
+  if (notaReviews) {
+    partes.push(`${notaReviews} no Google`);
+    if (f.nota) tipos.push("nota");
+    if (f.avaliacoes) tipos.push("reviews");
+  }
+  if (partes.length === 0) return { texto: null, tipos };
+  return { texto: partes.join(", "), tipos };
+}
+
+/** Tipos de fato do card efetivamente citados num texto (métrica). */
+export function tiposFatoCitados(
+  textoMsg: string,
+  empresa: string | null | undefined,
+  fatos: FatosDoBrief | null | undefined,
+): string[] {
+  const f = fatos ?? ({} as FatosDoBrief);
+  const norm = (x: string) =>
+    x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const t = norm(textoMsg);
+  const tipos: string[] = [];
+  const nome = empresa?.trim() || f.empresa?.trim();
+  if (nome && t.includes(norm(nome))) tipos.push("nome");
+  const cidade = cidadeLimpa(f.cidade);
+  if (cidade && t.includes(norm(cidade))) tipos.push("cidade");
+  if (f.segmento && t.includes(norm(f.segmento))) tipos.push("segmento");
+  if (f.nota && t.includes(norm(f.nota))) tipos.push("nota");
+  if (f.avaliacoes && t.includes(norm(f.avaliacoes))) tipos.push("reviews");
+  return tipos;
+}
+
+/**
+ * Abertura fria do roteiro: fato real primeiro, uma bolha, sem pitch de
+ * site/link/preço. "Olá, tudo bem? Vi a {empresa}, {segmento} em {cidade},
+ * nota X com Y avaliações no Google. Falo com o responsável?"
+ */
 export function aberturaSdr(
   empresa: string | null,
   indicadoPor?: string | null,
   nomeIndicado?: string | null,
+  fatos?: FatosDoBrief | null,
 ): string {
+  const fato = fraseFatosReais(empresa, fatos);
   // Indicado: já se sabe que é ele quem decide — abertura NUNCA re-pergunta
-  // o responsável (vigia 09:27: dizia "é você quem decide" e perguntava
-  // "falo com o responsável?" na mesma bolha).
+  // o responsável (vigia 09:27).
   if (indicadoPor?.trim()) {
     const nome = nomeIndicado?.trim() ? `, ${nomeIndicado.trim().split(/\s+/)[0]}` : "";
-    const sobre = empresa?.trim() ? ` sobre a ${empresa.trim()}` : "";
+    const sobre = fato.texto ? ` sobre ${fato.texto}` : empresa?.trim() ? ` sobre a ${empresa.trim()}` : "";
     return `Olá${nome}, tudo bem? ${indicadoPor.trim()} me passou seu contato e disse que é você quem decide${sobre}. Posso te contar rapidinho o motivo?`;
   }
+  if (fato.texto && fato.tipos.length >= 2)
+    return `Olá, tudo bem? Vi ${fato.texto}. Falo com o responsável?`;
   const alvo = empresa?.trim() ? `o responsável pela ${empresa.trim()}` : "o responsável";
   return `Olá, tudo bem? Falo com ${alvo}?`;
 }
@@ -243,17 +336,24 @@ export function blocoDoAngulo(input: {
   nomeAgente: string | null;
   estado: EstadoDesfechoAngulo | null;
   fatos: FatosDoBrief;
+  variante?: "A" | "B";
 }): string {
   const e = input.estado;
   const link = input.fatos.siteUrl;
+  const variante = input.variante ?? e?.variante_sdr ?? "A";
   const linhas = ["[ROTEIRO DO DONO — ETAPA DA CONVERSA (guia, não porta)]"];
   if (input.nomeAgente)
     linhas.push(
       `Nome do agente (configurado pelo tenant): ${input.nomeAgente}. Apresente-se só com esse nome, sem "da FraLib" depois, nunca outro nome.`,
     );
-  if (link && !e?.link_enviado_em && !e?.recusou_em && !e?.encerrado_em)
+  // FATO REAL PRIMEIRO (dono, 22/dez): vale A e B, acima de memória/KB.
+  const fatoFrase = fraseFatosReais(input.fatos.empresa, input.fatos);
+  linhas.push(
+    `FATO REAL PRIMEIRO: nas primeiras mensagens cite os dados reais do card ANTES de falar de site ou concorrente — nome, serviço/categoria, cidade, nota/reviews e fato do card${fatoFrase.texto ? `: ${fatoFrase.texto}` : " (card sem fato citável: não invente, use só o nome da empresa)"}. Genérico ("empresas como a sua", "bem avaliado" sem número, dor pronta) é proibido. Fato ausente se omite. Uma etapa por resposta, máximo 2 bolhas curtas, pare e espere. Link só depois de autorização explícita ou pedido dele para ver; recusa, robô/menu ou atendente não responsável: nunca link nem pitch completo.`,
+  );
+  if (variante === "B")
     linhas.push(
-      `UMA PORTA ATÉ O LINK (dono, 16/dez 17:03): humano falando que não recusou e não se declarou atendente/robô recebe NESTA resposta, em bolhas curtas: fato real do card, dor curta (concorrente aqui de perto tem site, cliente que busca pode cair nele, autoridade) e o link real dele em bolha própria — ${link} — pedindo feedback sincero. Nome, confirmar sem site e "quer ver?" são conversa, NÃO portão: nunca segure o link esperando outra confirmação. Card com site: reconheça o site atual e compare, nunca diga que não achou. Preço só depois do link (ou insistência, link antes).`,
+      "VARIANTE B — DECISÃO SEM RISCO: depois do fato real e de ele confirmar que não tem site (ou responder sem recusar), substitua dor genérica por: sei que oferta de site virou mensagem repetida; por isso não vim vender promessa, montei uma versão com os dados de vocês para você julgar pronta. Ver não custa; só tem custo se decidir publicar. Posso te mostrar? Pare e espere, sem link junto e sem preço nesta etapa.",
     );
   linhas.push(
     "Estado é guia: qualquer humano que não recusa avança. Se ele pular etapa (pedir para ver, preço, dizer que gostou), atenda na etapa dele sem voltar atrás nem repetir pergunta já respondida. Bolha curta separada por linha em branco, uma pergunta por vez.",
@@ -264,14 +364,20 @@ export function blocoDoAngulo(input: {
       `Contato indicado por ${e.indicado_por}${e.nome_indicado ? `, e quem decide é ${e.nome_indicado}` : ", e é ele quem decide"}: JÁ se sabe quem decide — nunca pergunte pelo responsável nem peça contato de outra pessoa. Cite quem indicou e avance (apresentação, pesquisa, dor, link conforme a etapa).`,
     );
   if (e?.followups?.length) linhas.push(`Follow-ups já enviados: ${e.followups.join(", ")}. Fato já usado não repete; follow-up traz fato novo, sem repetir a abertura.`);
-  if (!input.fatos.concorrenteConferido)
-    linhas.push("Sem concorrente conferido no brief: nunca cite nome de concorrente; diga só \"concorrente aqui de perto\" e só afirme que ele tem site se isso estiver no brief.");
+  if (input.fatos.concorrenteConferido)
+    linhas.push(
+      `Concorrente conferido no card: ${input.fatos.concorrenteConferido}. Só este pode ser citado, com o fato conferido; nenhum outro.`,
+    );
+  else
+    linhas.push(
+      "Sem concorrente conferido no card: NÃO fale de concorrente, nem genérico (\"concorrente aqui de perto tem site\", \"cliente cai em quem aparece\"). Dor sem concorrente: quem procura no Google e não acha vocês não tem como chamar vocês.",
+    );
 
   const fatoReal = [
     input.fatos.nota ? `nota ${input.fatos.nota}` : null,
     input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
   ].filter(Boolean).join(", ");
-  const pesquisaBase = `pesquisando ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, o perfil dele está bem avaliado${fatoReal ? ` — CITE o número exato do card nesta resposta: ${fatoReal}; nunca só \"bem avaliado\" sem nota/número quando o card tem` : " (sem número conferido no card: NÃO diga \"bem avaliado\" nem invente nota/avaliação; diga só que achou o perfil no Google)"}`;
+  const pesquisaBase = `cite primeiro o fato real do card${fatoFrase.texto ? ` (${fatoFrase.texto})` : ""}${fatoReal ? `, CITE o número exato do card: ${fatoReal}` : " (sem nota/reviews no card: NÃO diga \"bem avaliado\" nem invente número)"}, e só depois fale de site`;
   // Card diz que JÁ TEM site (Luiz, elétrica, 16/dez): afirmar "não achei
   // site" contra o próprio card nasceu a conversa errada. Reconhece o
   // site atual e compara — nunca nega o card.
@@ -304,18 +410,18 @@ export function blocoDoAngulo(input: {
                 ? `Ele respondeu vago ou estranhou a busca depois da pesquisa (\"não achou?\", \"busca foi por onde?\", \"está tudo certo\"): responda curto o que ele perguntou — a busca foi no Google por ${input.fatos.segmento ?? "empresas do nicho dele"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""} e o perfil bem avaliado você achou${input.fatos.temSite === true ? "; o card confirma que ele já tem site, então reconheça o site atual e NUNCA repita que não achou site" : ""} — sem discutir, sem pedir o link dele e sem oferecer saída`
                 : "Ele disse que não quer: reconheça sem discutir";
     linhas.push(
-      `${reconhece} e CONTORNE a objeção nesta resposta, em bolhas curtas: 1) dor — concorrente aqui de perto tem site, quem busca no Google pode cair nele e ele fica atrás em autoridade com cliente novo; 2) comparar sem custo — a base já está pronta para ele comparar, sem custo e sem compromisso de fechar; ${link && !e?.link_enviado_em ? `3) mande o link real dele NESTA resposta, em bolha própria — ${link}; 4) próximo passo com pergunta/dia (o que achou, posso te chamar amanhã?).` : link ? "3) o link já foi enviado: aponte para ele comparar por lá, sem mandar de novo; 4) próximo passo com pergunta/dia (o que achou, posso te chamar amanhã?)." : "3) sem link real no brief: NÃO invente link nem afirme site pronto — ofereça mostrar a base sem custo para comparar; 4) próximo passo com dia (me diz um dia bom que eu te mando)."} NUNCA agradeça e encerre, nunca peça o link do site dele e nunca dê saída fácil ("se mudar de ideia", "não te incomodo mais"). Se ele repetir a objeção depois deste contorno, aí sim é despedida respeitosa e silêncio.`,
+      `${reconhece}. Não empurre link depois de objeção: valide, cite um fato real do card se ainda não citou, e peça permissão uma vez — ${variante === "B" ? "\"posso te mostrar a versão pronta só como referência para o futuro, sem custo para ver? Se preferir, encerro por aqui.\"" : "\"posso te mostrar uma base pronta para comparar, sem custo para ver? Se preferir, encerro por aqui.\""} Pare e espere e feche o próximo passo com dia se ele aceitar ver. Se recusar de novo, agradeça e encerre sem link. Nunca peça o link do site dele.`,
     );
   } else if (e?.site_em_criacao_em && !e?.link_enviado_em) {
     // Legado (antes de objecao_em): vigia 13:27 (Kevin) — site em criação
     // não encerra nem sai do follow-up, sem saída fácil.
     linhas.push(
-      `O site dele está EM CRIAÇÃO, ainda não está no ar: isso não encerra a conversa nem sai do follow-up. Reconheça, pergunte quando entra no ar, responda a dor (concorrente tem site, cliente novo pode cair nele) e ofereça a base sem custo para ele comparar antes de fechar com o outro — sem falar mal de quem está fazendo.${link ? ` Mande o link real dele em bolha própria — ${link}.` : ""} Termine com próximo passo com dia (ex.: retorno no dia combinado). NUNCA peça o link dele para conferir e sumir, e nunca diga "se estiver tudo certo, não te incomodo mais".`,
+      "O site dele está EM CRIAÇÃO, ainda não está no ar: reconheça, pergunte quando entra no ar e peça permissão para mostrar a base pronta só como comparação, sem custo para ver — sem link junto, sem falar mal de quem está fazendo. Feche o próximo passo com dia se ele aceitar ver. Pare e espere.",
     );
   } else if (e?.ja_tem_site_em && !e?.objecao_contornada_em) {
     // Legado (antes de objecao_em): já tem site também contorna comparando.
     linhas.push(
-      `Ele já tem site no ar: não discuta nem repita que não achou. Reconheça, responda a dor (autoridade e cliente novo que busca e cai em quem aparece melhor) e ofereça comparar sem custo com a base já pronta${link && !e?.link_enviado_em ? `, mandando o link real dele em bolha própria — ${link}` : ""}. Termine com próximo passo com pergunta/dia. Nunca peça o link dele, nunca agradeça e encerre, sem saída fácil (nada de "não te incomodo mais").`,
+      "Ele já tem site no ar: não discuta nem repita que não achou. Reconheça o site atual, cite o fato real do card e peça permissão para mostrar a base pronta só para comparar, sem custo para ver — sem link junto. Pare e espere.",
     );
   } else if (e?.duvida_em && !e?.duvida_respondida_em && !e?.pesquisa_mostrada_em) {
     // Vigia 14:27 (Edison): "O que seria Franz?" ouviu "Como é seu nome?"
@@ -349,17 +455,17 @@ export function blocoDoAngulo(input: {
     );
   } else if (e?.valor_abaixo_piso_em) {
     linhas.push(
-      "O valor que ele disse ficou abaixo do piso de R$ 497: NÃO feche abaixo do piso e não invente desconto. Reforce o ganho (autoridade, cliente que busca e cai no concorrente) e o risco zero (só paga depois de aprovado, no ar, domínio e hospedagem de 1 ano). Se não chegar ao piso, próximo passo com dia e encerre com respeito.",
+      "O valor que ele disse ficou abaixo do piso de R$ 497: NÃO feche abaixo do piso e não invente desconto. Reforce o ganho (autoridade e cliente que procura no Google) e o risco zero (só paga depois de aprovado, no ar, domínio e hospedagem de 1 ano). Se não chegar ao piso, próximo passo com dia e encerre com respeito.",
     );
   } else if (e?.golpe_suspeita_em) {
     linhas.push(
-      `Ele suspeitou de golpe: responda com prova, sem discutir — o site já está no ar para ele ver${link ? ` (${link})` : ""}, ele não paga nada adiantado e só paga depois de aprovar, do jeito dele, com domínio e hospedagem de 1 ano. Pergunte o que achou do site.`,
+      "Ele suspeitou de golpe: responda com prova, sem discutir — não paga nada adiantado, ver não custa e só paga depois de aprovar do jeito dele. Peça permissão para mostrar; link só se ele autorizar ou pedir.",
     );
   } else if (e?.quer_pensar_em) {
     linhas.push("Ele quer pensar: não pressione. Feche um próximo passo com dia certo (ex.: \"posso te chamar quinta para saber o que achou?\") e confirme o dia. Sem desconto para destravar.");
   } else if (e?.objecao_preco_em && e?.link_enviado_em) {
     linhas.push(
-      "Objeção de preço depois de ver: pergunte quanto ele considera justo, ligando ao ganho e ao momento (época em que cliente procura e cai em quem aparece). Não baixe sozinho nem ofereça a escada. Valor dele a partir de R$ 497 fecha; abaixo disso é o piso. Sem cartão: Pix recorrente. Entrada + mensalidade só como última cartada no follow-up, com objeção de preço e falta de cartão/dinheiro.",
+      "Objeção de preço depois de ver: pergunte quanto ele considera justo, ligando ao ganho e ao momento. Não baixe sozinho nem ofereça a escada. Valor dele a partir de R$ 497 fecha; abaixo disso é o piso. Sem cartão: Pix recorrente. Entrada + mensalidade só como última cartada no follow-up, com objeção de preço e falta de cartão/dinheiro.",
     );
   } else if (e?.preco_insistido_em && link && !e?.link_enviado_em) {
     linhas.push(
@@ -367,7 +473,9 @@ export function blocoDoAngulo(input: {
     );
   } else if (e?.preco_pedido_em && !e?.link_enviado_em) {
     linhas.push(
-      "Ele pediu preço antes de ver: dor antes do preço, em bolhas curtas — concorrente próximo tem site e quem busca pode cair nele; você já resolveu isso e criou o site com dados públicos, base sem custo para apresentar. Pergunte se quer ver. Se ele insistir no preço, aí sim link real antes do preço, na mesma resposta.",
+      variante === "B"
+        ? "Ele pediu preço antes de ver: transparência curta — ver a versão pronta não custa; colocar no ar tem custo, mas só faz sentido falar de valor depois que ele ver e disser se serve. Posso te mandar? Pare e espere. Se insistir no preço, responda direto com link antes do preço."
+        : "Ele pediu preço antes de ver: dor antes do preço — responda curto que ver não custa e o valor só faz sentido depois de ver se serve; peça permissão para mandar o link e pare. Se insistir no preço, responda direto com link antes do preço.",
     );
   } else if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em) {
     linhas.push(
@@ -381,18 +489,22 @@ export function blocoDoAngulo(input: {
     linhas.push("A solução já foi apresentada: responda ao que ele disse e convide para ver o site (\"quer que eu te mande para você ver?\"). Pedindo para ver, o link real sai na mesma resposta. Sem preço antes de ele ver.");
   } else if (e?.dor_confirmada_em && !e?.solucao_apresentada_em) {
     linhas.push(
-      "Ele reconheceu a dor: resolva na hora, em bolhas curtas — você já criou um site com os dados públicos e serviços dele, dá para melhorar logo, cores e fotos, e a base é sem custo para apresentar. Balão do ganho: palavras-chave locais e intenção de busca, perfil e autoridade, tráfego que hoje pode ir para o concorrente, mais clientes, ajustes do jeito dele e domínio + hospedagem hoje. NUNCA garanta posição, nota ou cliente. Termine perguntando se quer ver.",
+      variante === "B"
+        ? "Ele respondeu sem recusar: etapa B — reconheça a saturação, diga que montou uma versão com os dados deles para julgar pronta, ver não custa e só tem custo se decidir publicar. Posso te mostrar? Pare e espere, sem link e sem preço."
+        : "Ele reconheceu a dor: solução sem link ainda, em bolhas curtas — já criou um site com os dados públicos de vocês, base pronta sem custo para ver e comparar, com palavras-chave locais; ela melhora com logo, cores e fotos de vocês. NUNCA garanta posição, nota ou cliente. Posso te mandar o link? Pare e espere. Sem preço nesta etapa.",
     );
   } else if (e?.confirmou_sem_site_em && !e?.dor_confirmada_em) {
     linhas.push(
-      "Ele confirmou que não tem site (ou respondeu à pesquisa): dor antes da solução, em bolhas curtas — concorrente próximo/conferido tem site, sem site ele pode ficar atrás em autoridade e o aluno/cliente que busca pode cair no concorrente. Pergunte se faz sentido. Sem link e sem preço ainda; quem pula e pede para ver/preço é atendido na hora.",
+      variante === "B"
+        ? "Ele confirmou que não tem site: etapa B direto, sem dor genérica — oferta de site virou mensagem repetida, por isso montei uma versão com os dados de vocês para julgar pronta; ver não custa, só tem custo se decidir publicar. Posso te mostrar? Pare e espere, sem link e sem preço."
+        : `Ele confirmou que não tem site: dor antes da solução, dor curta sem inventar concorrente, com o fato do card${input.fatos.segmento || input.fatos.cidade ? ` — quem procura ${input.fatos.segmento ?? "esse serviço"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""} no Google e não acha site de vocês não tem como chamar vocês` : ""}. Pergunte: hoje cliente novo chega mais por indicação ou pelo Google? Pare e espere. Sem solução, link ou preço nesta etapa.`,
     );
   } else if (e?.pesquisa_mostrada_em && !e?.confirmou_sem_site_em) {
-    linhas.push("A pesquisa já foi contada: responda ao que ele disse sem repetir. Confirmando que não tem site, a próxima etapa é a dor do concorrente. Quem pede para ver ou preço é atendido na hora.");
+    linhas.push("A pesquisa já foi contada: responda ao que ele disse sem repetir. Confirmando que não tem site, a próxima etapa é a dor sem concorrente inventado (A) ou a decisão sem risco (B). Quem pede para ver ou preço é atendido na hora.");
   } else if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
     linhas.push(
       input.fatos.temSite === true
-        ? `Ele disse o nome: responda usando o nome dele e conte a pesquisa em bolhas curtas — ${pesquisa}. Depois reconheça sem falar mal do site dele, mostre a dor (concorrente aqui de perto aparece com site, autoridade e cliente novo que busca pode cair nele) e ofereça comparar sem custo com a base já pronta${link && !e?.link_enviado_em ? `, mandando o link real dele em bolha própria — ${link}` : ""}. Termine com próximo passo com pergunta/dia. Sem preço ainda.`
+        ? `Ele disse o nome: responda usando o nome dele, ${pesquisa}. Reconheça o site atual sem falar mal dele e pergunte se ele traz cliente novo pelo Google. Pare e espere. Sem link e sem preço nesta etapa.`
         : `Ele disse o nome: responda usando o nome dele e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link, sem preço e sem dizer que criou site ainda.`,
     );
   } else if (e?.recado_atendente_em && !e?.dono_confirmado_em && !e?.indicado_por) {
@@ -402,12 +514,12 @@ export function blocoDoAngulo(input: {
   } else if (e?.indicado_por && !e?.pesquisa_mostrada_em && !e?.dono_nome) {
     linhas.push(
       input.fatos.temSite === true
-        ? `Ele foi indicado como quem decide: NÃO pergunte pelo responsável. Apresente-se (sou ${input.nomeAgente ?? "o agente configurado"}), cite quem indicou e conte a pesquisa em bolhas curtas — ${pesquisa}. Reconheça o site atual sem falar mal dele, dor de autoridade/cliente novo e comparar sem custo${link && !e?.link_enviado_em ? ` com o link real dele em bolha própria — ${link}` : ""}, próximo passo com pergunta/dia. Sem preço ainda.`
+        ? `Ele foi indicado como quem decide: NÃO pergunte pelo responsável. Apresente-se (sou ${input.nomeAgente ?? "o agente configurado"}), cite quem indicou, ${pesquisa}. Reconheça o site atual e pergunte se ele traz cliente novo pelo Google. Pare e espere. Sem link e sem preço ainda.`
         : `Ele foi indicado como quem decide: NÃO pergunte pelo responsável. Apresente-se (sou ${input.nomeAgente ?? "o agente configurado"}), cite quem indicou e conte a pesquisa em bolhas curtas — ${pesquisa}. Pergunte se é isso mesmo, se realmente não têm site. Sem link e sem preço ainda.`,
     );
   } else if (e?.dono_confirmado_em && !e?.dono_nome) {
     linhas.push(
-      `O responsável JÁ entrou ("sou eu"): NÃO peça o responsável de novo. Responda só: prazer, sou ${input.nomeAgente ?? "o agente configurado"}, e pergunte como é o nome dele. Uma bolha curta, sem pitch, sem link, sem preço.`,
+      `O responsável JÁ entrou ("sou eu"): NÃO peça o responsável de novo. Apresente-se — "prazer, sou ${input.nomeAgente ?? "o agente configurado"}" — cite o fato real do card${fatoFrase.texto ? ` (${fatoFrase.texto})` : ""} ANTES de falar de site, e pergunte como é o nome dele. Máximo 2 bolhas curtas, sem link e sem preço. Pare e espere.`,
     );
   } else {
     linhas.push(
@@ -415,7 +527,7 @@ export function blocoDoAngulo(input: {
     );
   }
   linhas.push(
-    "Nunca garanta posição no Google, nota ou cliente. Link só o real deste lead, nunca na abertura fria nem para robô/atendente. Preço só depois de ver (ou insistência, com link antes).",
+    "Nunca garanta posição no Google, nota ou cliente. Concorrente só com prova conferida no card. Link só o real deste lead, só com autorização ou pedido, nunca na abertura fria nem para robô/atendente/recusa. Preço só depois de ver e interessar (ou insistência, com link antes).",
   );
   return linhas.join("\n");
 }
@@ -511,6 +623,14 @@ export interface ContextoValidacao {
    * real fica liberado neste turno mesmo sem dor mostrada antes.
    */
   objecaoSuave?: boolean;
+  /** Braço A/B (mesmo freio e mesmo fato primeiro nos dois). */
+  variante?: "A" | "B";
+  /**
+   * Link autorizado neste turno: lead pediu para ver ou disse sim depois
+   * do pedido de permissão. `false` explícito barra link mesmo com dono
+   * dentro/objeção/follow-up. Preço insistido é a exceção declarada.
+   */
+  linkAutorizado?: boolean;
 }
 
 export interface MotivoValidacao {
@@ -786,17 +906,19 @@ export function validarMensagemAngulo(
   const linkLiberado =
     !ctx.recadoParaResponsavel &&
     !aberturaFria &&
-    (ctx.permiteLink === true ||
-      ctx.objecaoSuave === true ||
-      ctx.estado >= 1 ||
-      ctx.precoPedido === true ||
+    !ctx.recusou &&
+    !ctx.encerrado &&
+    !(ctx.objecaoSuave && ctx.linkAutorizado !== true) &&
+    (ctx.linkAutorizado === true ||
+      ctx.permiteLink === true ||
       ctx.precoInsistido === true ||
-      ctx.followup === "d7" ||
-      (ctx.followup != null && (ctx.dorJaMostrada === true || ctx.linkJaEnviado === true)));
+      // Chamadores antigos sem o campo: mantém o comportamento anterior.
+      (ctx.linkAutorizado === undefined &&
+        (ctx.estado >= 1 || ctx.precoPedido === true)));
   for (const url of urls) {
     const limpa = url.replace(/[).,;]+$/, "");
     if (!linkLiberado)
-      add("link_fora_de_estado", "Link antes da dor confirmada: tire o link desta mensagem.");
+      add("link_fora_de_estado", "Link sem autorização: tire o link, peça permissão em bolha curta e espere a resposta. Recusa, robô ou atendente nunca recebe link.");
     else if (!ctx.fatos.siteUrl || limpa !== ctx.fatos.siteUrl.replace(/[).,;]+$/, ""))
       add("link_de_outro_lead", "Só o link do site deste lead pode sair; qualquer outra URL é proibida.");
   }
@@ -814,8 +936,14 @@ export function validarMensagemAngulo(
     add("recado_com_pitch", "Recado para robô/atendente é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço.");
   else if (afirmaSite && aberturaFria)
     add("site_na_abertura", "Na abertura só peça o responsável pela empresa: sem pitch, sem site, sem link, sem preço.");
-  else if (afirmaSite && urls.length === 0 && !ctx.linkJaEnviado && ctx.estado >= 2 && ctx.fatos.siteUrl)
-    add("site_sem_link_junto", `Ele já pediu para ver: mande o link real junto, em bolha própria: ${ctx.fatos.siteUrl} — e peça feedback sincero.`);
+  else if (
+    afirmaSite &&
+    urls.length === 0 &&
+    !ctx.linkJaEnviado &&
+    ctx.linkAutorizado === true &&
+    ctx.fatos.siteUrl
+  )
+    add("site_sem_link_junto", `Ele autorizou ver: mande o link real junto, em bolha própria: ${ctx.fatos.siteUrl} — e peça feedback sincero.`);
 
   // Recado sem pitch também sem afirmar site: link/preço/palavra "site" vazam pitch.
   if (ctx.recadoParaResponsavel && !afirmaSite && (urls.length > 0 || /\bsite\b|R\$/i.test(t)))
@@ -886,9 +1014,9 @@ export function validarMensagemAngulo(
   // Fato fraco (vigia 14:27, Eduardo): nome dado, card TEM nota/número e a
   // pesquisa saiu só "bem avaliado" — fato real é o número exato do card.
   if (
-    ctx.etapaPesquisa &&
+    (ctx.etapaPesquisa || ctx.donoConfirmado === true) &&
     (ctx.fatos.nota || ctx.fatos.avaliacoes) &&
-    /bem avaliado|perfil/i.test(t) &&
+    /bem avaliado/i.test(t) &&
     !/\bnota\s*\d/i.test(t) &&
     !/\d[\d.]*\s*avalia[çc][õo]es/i.test(t)
   )
@@ -896,6 +1024,28 @@ export function validarMensagemAngulo(
       "fato_fraco_sem_numero",
       `Fato fraco: o card tem ${[ctx.fatos.nota ? `nota ${ctx.fatos.nota}` : null, ctx.fatos.avaliacoes ? `${ctx.fatos.avaliacoes} avaliações` : null].filter(Boolean).join(" e ")} — cite o número exato na pesquisa, nunca só "bem avaliado".`,
     );
+  // FATO PRIMEIRO (22/dez): na etapa da pesquisa, citar pelo menos 2 fatos
+  // reais do card (nome/cidade/segmento/nota/reviews) ANTES de site ou
+  // concorrente. Genérico não passa quando o card tem fato.
+  if (ctx.etapaPesquisa && !ctx.despedida) {
+    const disponiveis = fraseFatosReais(ctx.fatos.empresa, ctx.fatos).tipos;
+    const citados = tiposFatoCitados(t, ctx.fatos.empresa, ctx.fatos);
+    const exigidos = Math.min(2, disponiveis.length);
+    if (exigidos > 0 && citados.length < exigidos)
+      add(
+        "fato_nao_citado",
+        `Cite fato real do card antes de falar de site: ${fraseFatosReais(ctx.fatos.empresa, ctx.fatos).texto}. Nome, cidade, nota/reviews e serviço/categoria do card — genérico não passa.`,
+      );
+    const posSite = t.search(/\bsite\b|concorrente/i);
+    if (posSite >= 0 && citados.length > 0) {
+      const antes = tiposFatoCitados(t.slice(0, posSite), ctx.fatos.empresa, ctx.fatos);
+      if (antes.length < exigidos)
+        add(
+          "fato_depois_do_site",
+          "Fato real vem ANTES de site/concorrente: abra com nome, cidade, nota/reviews e serviço do card, só depois fale de site.",
+        );
+    }
+  }
   // Sem número no card, "bem avaliado" é fato fingido.
   if (/bem avaliado/i.test(t) && !ctx.fatos.nota && !ctx.fatos.avaliacoes && !ctx.despedida)
     add(
@@ -926,12 +1076,11 @@ export function validarMensagemAngulo(
   // e sumir mata dono que avançou até o fato real.
   if (
     /n[ãa]o te incomodo mais|n[ãa]o incomodo mais|se estiver tudo certo/i.test(t) ||
-    (ctx.objecaoSuave &&
-      /se mudar de ideia|qualquer coisa (?:me chama|[ée] s[óo] chamar)|fico [àa] disposi[çc][ãa]o|quando precisar[^.!?\n]{0,30}me chama/i.test(t))
+    /se mudar de ideia|qualquer coisa (?:me chama|[ée] s[óo] chamar)|fico [àa] disposi[çc][ãa]o|quando precisar[^.!?\n]{0,30}me chama/i.test(t)
   )
     add(
       "saida_facil",
-      "Nunca dê saída fácil (\"se estiver tudo certo, não te incomodo mais\", \"se mudar de ideia me chama\"): objeção suave se contorna — dor, comparar sem custo, link real e próximo passo com pergunta/dia.",
+      "Nunca dê saída fácil genérica: na objeção, a saída é só \"se preferir, encerro por aqui\" junto do pedido de permissão para mostrar sem custo.",
     );
   // Primeira objeção suave (dono, 16/dez 14:45): aceitar como fim é o
   // defeito. O contorno precisa de dor + comparar sem custo + link real
@@ -942,26 +1091,21 @@ export function validarMensagemAngulo(
     )
       add(
         "pediu_link_do_lead",
-        "Nunca peça o link do site dele: quem manda link é você — o link real deste lead, para ele comparar sem custo.",
+        "Nunca peça o link do site dele: peça permissão para mostrar o seu, sem mandar link ainda.",
       );
-    const temDor =
-      /concorrente|autoridade|cliente novo|quem busca|busca no google|fica(?:r)? atr[áa]s|aparece(?:r)? (?:melhor|antes)/i.test(t);
-    const temComparar = /sem custo|comparar|d[áa] uma olhada|olha (?:a[íi]|s[óo])|ver sem/i.test(t);
-    const temLinkReal = Boolean(
-      ctx.fatos.siteUrl && urls.some((u) => u.replace(/[).,;]+$/, "") === ctx.fatos.siteUrl?.replace(/[).,;]+$/, "")),
-    );
-    const faltaLink = Boolean(ctx.fatos.siteUrl) && !ctx.linkJaEnviado && !temLinkReal;
-    const temProximoPasso = t.includes("?");
-    if (!temDor || !temComparar || faltaLink || !temProximoPasso) {
+    const temComparar = /sem custo|comparar|refer[êe]ncia|ver sem/i.test(t);
+    const pedePermissao =
+      /posso te (?:mandar|mostrar|enviar)|quer que eu (?:mande|mostre|envie)|posso mandar/i.test(t);
+    const temSaida = /encerro por aqui|se preferir/i.test(t);
+    if (!temComparar || !pedePermissao || !temSaida) {
       const faltou = [
-        !temDor ? "a dor (concorrente/autoridade/cliente novo que busca e cai em quem tem site)" : null,
-        !temComparar ? "comparar sem custo" : null,
-        faltaLink ? `o link real dele em bolha própria (${ctx.fatos.siteUrl})` : null,
-        !temProximoPasso ? "o próximo passo com pergunta/dia" : null,
+        !temComparar ? "mostrar sem custo para ver/comparar" : null,
+        !pedePermissao ? "pedir permissão (posso te mostrar?)" : null,
+        !temSaida ? "saída fácil se preferir encerrar" : null,
       ].filter(Boolean).join(", ");
       add(
         "aceitou_objecao",
-        `Primeira objeção suave não é fim: não agradeça e encerre. Contorne nesta resposta — faltou ${faltou}. Reconheça, responda a dor, ofereça comparar sem custo${ctx.fatos.siteUrl && !ctx.linkJaEnviado ? ", mande o link real dele" : ""} e termine com próximo passo com pergunta/dia.`,
+        `Objeção suave não recebe link empurrado: valide, ofereça mostrar sem custo só como referência, peça permissão e deixe a saída — faltou ${faltou}. Sem link nesta resposta.`,
       );
     }
   }
@@ -976,7 +1120,7 @@ export function validarMensagemAngulo(
   )
     add(
       "negou_site_do_card",
-      "O card confirma que ele JÁ TEM site: nunca diga que não achou site nem pergunte se têm site. Reconheça o site atual sem falar mal dele, mostre a dor de autoridade/cliente novo e ofereça comparar sem custo com o link real dele.",
+      "O card confirma que ele JÁ TEM site: nunca diga que não achou site nem pergunte se têm site. Reconheça o site atual sem falar mal dele, cite o fato real e peça permissão para comparar sem custo, sem link ainda.",
     );
 
   // 4. Sem promessa de topo.
@@ -1004,7 +1148,17 @@ export function validarMensagemAngulo(
     ctx.fatos.concorrenteNaoConferido &&
     t.toLowerCase().includes(ctx.fatos.concorrenteNaoConferido.toLowerCase())
   )
-    add("concorrente_nao_conferido", "Concorrente citado não está conferido: use \"concorrente aqui da região\", sem nome.");
+    add("concorrente_nao_conferido", "Concorrente citado não está conferido no card: não cite concorrente nenhum, nem genérico.");
+  // CONCORRENTE SÓ COM PROVA (22/dez): sem conferido, nem genérico.
+  if (
+    !ctx.fatos.concorrenteConferido &&
+    !ctx.despedida &&
+    /concorrente|outra empresa[^.!?\n]{0,40}(?:site|aparece)|quem aparece (?:melhor|antes)|cai(?:r)? em quem|fica(?:r)? atr[áa]s/i.test(t)
+  )
+    add(
+      "concorrente_sem_prova",
+      "Concorrente só com prova conferida no card. Sem prova, tire concorrente/genérico e fale do fato real: quem procura no Google e não acha vocês não tem como chamar vocês.",
+    );
 
   // 6. Nome certo: o do tenant, nunca Franz fixo em SDR de outro tenant.
   if (ctx.nomeAgente) {
@@ -1040,12 +1194,17 @@ export function validarMensagemAngulo(
     add(
       "preco_antes_do_link",
       ctx.fatos.siteUrl
-        ? `Preço da escala só depois do link ou se ele insistir: agora é âncora curta + link em bolha própria (${ctx.fatos.siteUrl}) e perguntar o que achou.`
-        : "Preço da escala só depois do link visto ou se ele insistir no preço; antes, âncora + link.",
+        ? "Preço da escala só depois de ver e interessar, ou se ele insistir: antes, transparência curta e peça permissão para mostrar."
+        : "Preço da escala só depois de ver e interessar, ou se ele insistir no preço.",
     );
   // Link antes do preço também quando o preço pode sair: sem link já
   // enviado, a bolha do link vem ANTES da bolha do preço na mesma resposta.
-  if (daEscala.length > 0 && !ctx.linkJaEnviado && ctx.followup == null) {
+  if (
+    daEscala.length > 0 &&
+    !ctx.linkJaEnviado &&
+    ctx.followup == null &&
+    (ctx.linkAutorizado === true || ctx.precoInsistido === true)
+  ) {
     const posPreco = t.search(/R\$\s*[\d.]+/);
     const posLink = t.search(/https?:\/\//i);
     if (posLink === -1 && ctx.fatos.siteUrl)
@@ -1062,7 +1221,8 @@ export function validarMensagemAngulo(
     urls.length === 0 &&
     !ctx.linkJaEnviado &&
     ctx.fatos.siteUrl &&
-    linkLiberado
+    linkLiberado &&
+    (ctx.linkAutorizado === true || ctx.precoInsistido === true)
   )
     add(
       "preco_antes_do_link",
@@ -1084,6 +1244,7 @@ export function validarMensagemAngulo(
     "recado_repetido", "site_na_abertura", "link_fora_de_estado",
     "preco_na_abertura", "cumprimento_sozinho", "escada_inteira",
     "despedida_insistente", "fato_sem_numero_no_card",
+    "concorrente_sem_prova", "fato_nao_citado", "fato_depois_do_site", "fato_fraco_sem_numero",
   ]);
   const filtrados = motivos.filter((m) => MENTIRA_PROVADA.has(m.codigo));
   return { ok: filtrados.length === 0, motivos: filtrados };
@@ -1100,7 +1261,10 @@ export function mensagemSeguraAngulo(input: {
   fatos: FatosDoBrief;
   recadoParaResponsavel?: boolean;
   despedida?: boolean;
+  variante?: "A" | "B";
 }): string {
+  const variante = input.variante ?? input.estado?.variante_sdr ?? "A";
+  const fatoFrase = fraseFatosReais(input.fatos.empresa, input.fatos);
   const e = input.estado;
   const link = input.fatos.siteUrl;
   if (e?.encerrado_em && !e?.recusou_em)
@@ -1132,18 +1296,13 @@ export function mensagemSeguraAngulo(input: {
             ? "Entendo você dizer que não precisa."
             : tipo === "resposta_vaga"
               ? input.fatos.temSite === true
-                ? "Boa pergunta! A busca foi no Google e o perfil de vocês eu achei bem avaliado. E vi que vocês já têm site."
+                ? `Boa pergunta! ${fatoFrase.texto ? `Vi ${fatoFrase.texto}` : "Vi o perfil de vocês no Google"} e vi que vocês já têm site.`
                 : "Entendi, está tudo certo por aí."
               : "Entendo você não querer agora.";
-    const dor =
-      input.fatos.temSite === true
-        ? "Só um ponto: quem busca no Google pode cair num concorrente aqui de perto que aparece melhor com site, e vocês ficam atrás em autoridade com cliente novo."
-        : "Só um ponto: quem busca no Google e não acha vocês pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.";
-    if (link && !e?.link_enviado_em)
-      return `${reconhece}\n\n${dor}\n\nDeixei uma base pronta sem custo para você comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta: o que achou? Posso te chamar amanhã para saber?`;
-    if (link)
-      return `${reconhece}\n\n${dor}\n\nCompara sem custo no link que te mandei, sem compromisso de fechar. O que você achou? Posso te chamar amanhã para saber?`;
-    return `${reconhece}\n\n${dor}\n\nPosso te mostrar uma base sem custo para você comparar antes de decidir? Me diz um dia bom que eu te mando.`;
+    const fato = fatoFrase.texto ? `Vi ${fatoFrase.texto}. ` : "";
+    if (e?.link_enviado_em)
+      return `${reconhece}\n\n${fato}Compara sem custo no link que te mandei, sem compromisso de fechar. O que você achou?`;
+    return `${reconhece}\n\n${fato}Posso te mostrar a versão pronta só como referência para o futuro, sem custo para ver? Se preferir, encerro por aqui.`;
   }
   // Dúvida nunca fica sem resposta (vigia 16:27): segura responde curto
   // mesmo depois do recado ao robô; nome já dado não é perguntado de novo.
@@ -1165,27 +1324,24 @@ export function mensagemSeguraAngulo(input: {
   if (e?.preco_insistido_em && link && !e?.link_enviado_em)
     return `Te mando primeiro para você ver sem custo:\n\n${link}\n\nUm site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros, e você só paga depois de aprovar do seu jeito. O que achou?`;
   if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
-    const fato = [
-      input.fatos.nota ? `nota ${input.fatos.nota}` : null,
-      input.fatos.avaliacoes ? `${input.fatos.avaliacoes} avaliações` : null,
-    ].filter(Boolean).join(", ");
-    if (input.fatos.temSite === true) {
-      const cabeca = `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês${fato ? ` bem avaliado, ${fato}` : " no Google"} e vi que vocês já têm site.`;
-      const dorSite =
-        "Só um ponto: quem busca no Google pode cair num concorrente aqui de perto que aparece melhor com site, e vocês ficam atrás em autoridade com cliente novo.";
-      return link && !e?.link_enviado_em
-        ? `${cabeca}\n\n${dorSite}\n\nDeixei uma base pronta sem custo para você comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta: o que achou? Posso te chamar amanhã para saber?`
-        : `${cabeca}\n\n${dorSite}\n\nPosso te mostrar uma base sem custo para você comparar antes de decidir? Me diz um dia bom que eu te mando.`;
-    }
-    const cabeca = `${e.dono_nome}, pesquisando ${input.fatos.segmento ?? "empresas do seu nicho"}${input.fatos.cidade ? ` em ${input.fatos.cidade}` : ""}, vi o perfil de vocês${fato ? ` bem avaliado, ${fato}` : " no Google"}, mas não achei site.`;
-    return link && !e?.link_enviado_em
-      ? `${cabeca}\n\nSem site, quem busca vocês no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.\n\nJá deixei uma base pronta sem custo para você ver:\n\n${link}\n\nDá uma olhada e me conta: o que achou?`
-      : `${cabeca}\n\nÉ isso mesmo, vocês realmente não têm site?`;
+    const fato = fatoFrase.texto ? `vi ${fatoFrase.texto}` : "vi o perfil de vocês no Google";
+    if (input.fatos.temSite === true)
+      return `${e.dono_nome}, ${fato} e vi que vocês já têm site.\n\nEle traz cliente novo pelo Google?`;
+    return `${e.dono_nome}, ${fato}, mas não achei site de vocês.\n\nÉ isso mesmo?`;
   }
-  if (link && !e?.link_enviado_em && (e?.dono_confirmado_em || e?.dono_nome || e?.confirmou_sem_site_em || e?.dor_confirmada_em || e?.pesquisa_mostrada_em))
-    return `Sem site aparecendo bem, quem busca vocês no Google pode cair num concorrente aqui de perto que tem site, e vocês ficam atrás em autoridade com cliente novo.\n\nJá deixei uma base pronta sem custo para você ver e comparar, sem compromisso de fechar:\n\n${link}\n\nDá uma olhada e me conta com sinceridade: o que achou?`;
+  if (e?.confirmou_sem_site_em || e?.dor_confirmada_em || e?.solucao_apresentada_em) {
+    if (variante === "B")
+      return "Sei que oferta de site virou mensagem repetida. Por isso não vim vender promessa: montei uma versão com os dados de vocês para você julgar pronta.\n\nVer não custa. Só tem custo se decidir publicar. Posso te mostrar?";
+    if (e?.dor_confirmada_em || e?.solucao_apresentada_em)
+      return "Já deixei uma base pronta com os dados públicos de vocês, sem custo para ver e comparar.\n\nEla melhora com logo, cores e fotos de vocês. Posso te mandar o link?";
+    const servico = input.fatos.segmento ?? "esse serviço";
+    const cidade = input.fatos.cidade ? ` em ${input.fatos.cidade}` : "";
+    return `Quem procura ${servico}${cidade} no Google e não acha site de vocês não tem como chamar vocês.\n\nHoje cliente novo chega mais por indicação ou pelo Google?`;
+  }
   if (e?.dono_confirmado_em && !e?.dono_nome)
-    return `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Como é o seu nome?`;
+    return fatoFrase.texto
+      ? `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Vi ${fatoFrase.texto}.\n\nComo é o seu nome?`
+      : `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Como é o seu nome?`;
   if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em)
     return "Um site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros ou 5% à vista no Pix, com domínio e hospedagem de 1 ano. Você só paga depois de deixar do seu jeito e aprovar.\n\nPrefere parcelado ou à vista?";
   if (e?.indicado_por)
@@ -1217,8 +1373,12 @@ export async function carregarContextoAnguloPorContato(
   contactId: string,
 ): Promise<ContextoAnguloLead | null> {
   try {
-    const { rows } = await pool.query<{ id: string; custom_fields: Record<string, unknown> | null }>(
-      `select id, custom_fields from crm_leads
+    const { rows } = await pool.query<{
+      id: string;
+      title: string | null;
+      custom_fields: Record<string, unknown> | null;
+    }>(
+      `select id, title, custom_fields from crm_leads
         where organization_id = $1 and contact_id = $2
         order by updated_at desc limit 1`,
       [organizationId, contactId],
@@ -1226,7 +1386,12 @@ export async function carregarContextoAnguloPorContato(
     const row = rows?.[0];
     const custom = row?.custom_fields ?? {};
     if (row && ehContextoSdr(custom)) {
-      return { leadId: row.id, custom, fatos: fatosDoBrief(custom), estado: lerEstadoAngulo(custom) };
+      return {
+        leadId: row.id,
+        custom,
+        fatos: { ...fatosDoBrief(custom), empresa: row.title },
+        estado: lerEstadoAngulo(custom),
+      };
     }
     // INDICADO (vigia 09:27): o item da fila aponta lead=empresa de origem
     // e contato=indicado; o card do indicado nasce vazio (sem site_url nem
@@ -1271,13 +1436,21 @@ export async function carregarContextoAnguloPorContato(
       return {
         leadId: it.lead_id,
         custom: empresaCustom,
-        fatos: fatosDoBrief(empresaCustom, it.site_url),
+        fatos: {
+          ...fatosDoBrief(empresaCustom, it.site_url),
+          empresa: it.empresa_title,
+        },
         estado,
         contatoIdEstado: contactId,
       };
     }
     if (!row) return null;
-    return { leadId: row.id, custom, fatos: fatosDoBrief(custom), estado: lerEstadoAngulo(custom) };
+    return {
+      leadId: row.id,
+      custom,
+      fatos: { ...fatosDoBrief(custom), empresa: row.title },
+      estado: lerEstadoAngulo(custom),
+    };
   } catch (err) {
     logger.warn("[angulo-sdr] contexto do lead não lido; turno segue sem o ângulo", {
       organization_id: organizationId,
@@ -1638,6 +1811,15 @@ export function classificarInboundAngulo(
   if (atual?.pesquisa_mostrada_em && !atual?.confirmou_sem_site_em &&
       /^(sim|isso|verdade|pois [ée]|faz sentido|[ée] verdade|realmente|exatamente|pior que [ée])\b/.test(t.trim()))
     return "confirmou_sem_site";
+  // Sim depois do pedido de permissão = autorização do link. No B, a
+  // etapa depois de confirmar sem site já é o pedido de permissão.
+  if (
+    (atual?.solucao_apresentada_em ||
+      (atual?.variante_sdr === "B" && atual?.dor_mostrada_em)) &&
+    !atual?.link_enviado_em &&
+    /^(sim|pode|pode sim|manda|manda sim|quero|quero sim|claro|ok|beleza|pode mandar|pode mostrar|mostra|envia|manda a[íi])\b/.test(t.trim())
+  )
+    return "quer_ver";
   if (atual?.dor_mostrada_em && !atual?.solucao_apresentada_em &&
       /^(sim|isso|verdade|pois [ée]|faz sentido|[ée] verdade|realmente|exatamente|pior que [ée])\b/.test(t.trim()))
     return "reconheceu_dor";

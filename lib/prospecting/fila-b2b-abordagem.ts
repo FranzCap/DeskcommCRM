@@ -45,6 +45,7 @@ import {
   runModelCall,
 } from "@/lib/agent-engine/edge/llm/run-model-call";
 import type { FinalidadeFilaB2B } from "./fila-b2b-regras";
+import { varianteDoPrompt } from "./experimento-sdr";
 import {
   aberturaSdr,
   blocoDoAngulo,
@@ -53,6 +54,7 @@ import {
   gravarEstadoAngulo,
   lerEstadoAngulo,
   linhasDeDadosReais,
+  tiposFatoCitados,
   validarMensagemAngulo,
   type ContextoValidacao,
   type EstadoDesfechoAngulo,
@@ -195,7 +197,7 @@ export async function lerDadosDoLeadParaAbordagem(
       cidade: c?.city?.trim() || null,
       estado: c?.state?.trim() || null,
       camposDoNegocio,
-      fatos: fatosDoBrief(custom),
+      fatos: { ...fatosDoBrief(custom), empresa: l?.title ?? nomeDoContato(c) },
       // Indicado: estado mora no contato; card da empresa é o fallback.
       estadoAngulo: lerEstadoAngulo(c?.custom_fields ?? {}) ?? lerEstadoAngulo(custom),
       customFields: custom,
@@ -267,6 +269,7 @@ function montarBriefDaAbordagem(
   input: GerarAbordagemInput,
   dados: DadosDoLeadParaAbordagem,
   nomeAgente: string | null,
+  variante: "A" | "B" = "A",
 ): string {
   // No item indicado, o contato do item é o INDICADO — o nome dele não é o
   // nome da empresa. A empresa vem da indicação, composta pelo tick.
@@ -288,7 +291,12 @@ function montarBriefDaAbordagem(
     blocoDoAngulo({
       nomeAgente,
       estado: dados.estadoAngulo,
-      fatos: { ...dados.fatos, siteUrl: dados.fatos.siteUrl ?? input.siteUrl },
+      fatos: {
+        ...dados.fatos,
+        empresa: nomeEmpresa,
+        siteUrl: dados.fatos.siteUrl ?? input.siteUrl,
+      },
+      variante,
     }),
   );
   if (input.indicacao) {
@@ -318,7 +326,7 @@ function montarBriefDaAbordagem(
     );
     if (dados.camposDoNegocio.length > 0) {
       linhas.push(
-        "Use os dados do card acima (concorrente, avaliação) como o elemento novo — são dados reais deste lead; não invente outros.",
+        "Use um fato real do card acima como elemento novo (nome, cidade, nota/reviews, serviço/categoria); concorrente só se estiver conferido no card. Sem link sem autorização.",
       );
     }
   } else if (input.siteUrl) {
@@ -393,21 +401,29 @@ export async function gerarAbordagemDaFila(
     return { ok: false, reason: "sem_nome_agente" };
   }
 
-  // ABERTURA DO ROTEIRO (dono 15/dez): uma bolha só, texto do código, sem
-  // modelo — "Olá, tudo bem? Falo com o responsável pela {empresa}?" (indicado
-  // cita quem indicou). Pitch/fato/link/preço só depois que o dono entrar.
+  const variante = varianteDoPrompt(agent.systemPrompt);
+  // ABERTURA DO ROTEIRO (dono 22/dez): fato real primeiro, uma bolha só,
+  // texto do código, sem modelo e sem pitch de site/link/preço.
   if (ehSdr && input.finalidade !== "followup") {
     const empresa = input.indicacao?.empresa ?? dados.nomeEmpresa;
+    const textoAbertura = aberturaSdr(
+      empresa,
+      input.indicacao?.indicado_por_nome,
+      input.indicacao?.nome_indicado,
+      { ...dados.fatos, empresa },
+    );
+    const fatosCitados = tiposFatoCitados(textoAbertura, empresa, dados.fatos);
+    const agoraAbertura = new Date().toISOString();
     return {
       ok: true,
-      texto: aberturaSdr(
-        empresa,
-        input.indicacao?.indicado_por_nome,
-        input.indicacao?.nome_indicado,
-      ),
+      texto: textoAbertura,
       anguloPatch: {
         estado: 0,
-        abertura_em: new Date().toISOString(),
+        abertura_em: agoraAbertura,
+        variante_sdr: variante,
+        ...(fatosCitados.length > 0
+          ? { fato_citado_em: agoraAbertura, fatos_citados: fatosCitados }
+          : {}),
         ...(input.indicacao
           ? {
               indicado_por: input.indicacao.indicado_por_nome,
@@ -445,7 +461,7 @@ export async function gerarAbordagemDaFila(
     "nada de texto genérico que serviria para qualquer empresa. " +
     "Apresente-se só pelo seu nome, sem nome de empresa depois dele.";
 
-  const brief = montarBriefDaAbordagem(input, dados, nomeAgente);
+  const brief = montarBriefDaAbordagem(input, dados, nomeAgente, variante);
   const chamarModelo = async (messages: ModelMessage[]): Promise<string> => {
     const cfg = llmEdgeConfigFromEnv(env);
     const { result } = await runModelCall(pool, cfg, {
@@ -490,7 +506,15 @@ export async function gerarAbordagemDaFila(
   const ctx: ContextoValidacao = {
     estado: input.finalidade === "followup" ? (estadoAtual?.estado ?? 0) : 0,
     nomeAgente,
-    fatos: { ...dados.fatos, siteUrl: dados.fatos.siteUrl ?? input.siteUrl },
+    fatos: {
+      ...dados.fatos,
+      empresa: input.indicacao?.empresa ?? dados.nomeEmpresa,
+      siteUrl: dados.fatos.siteUrl ?? input.siteUrl,
+    },
+    variante,
+    linkAutorizado: Boolean(
+      estadoAtual?.quer_ver_em || estadoAtual?.preco_insistido_em,
+    ),
     followup:
       input.finalidade === "followup"
         ? followupsFeitos.length === 0
@@ -516,8 +540,8 @@ export async function gerarAbordagemDaFila(
         input.indicacao,
     ),
     donoConfirmado: Boolean(estadoAtual?.dono_confirmado_em || input.indicacao),
-    // Objeção suave ainda sem contorno (turno imediato não saiu): o
-    // follow-up é o contorno — dor, comparar sem custo, link real.
+    // Objeção suave ainda sem contorno: follow-up pede permissão para
+    // mostrar sem custo, sem empurrar link.
     objecaoSuave: Boolean(
       input.finalidade === "followup" &&
         estadoAtual?.objecao_em &&
@@ -587,6 +611,17 @@ export async function gerarAbordagemDaFila(
           estado: estadoAtual?.estado ?? 0,
           followups: [...followupsFeitos, ctx.followup ?? "d2"],
           fato_usado: ctx.followup ?? "d2",
+          variante_sdr: variante,
+          ...(() => {
+            const citados = tiposFatoCitados(
+              candidato,
+              input.indicacao?.empresa ?? dados.nomeEmpresa,
+              dados.fatos,
+            );
+            return citados.length > 0 && !estadoAtual?.fato_citado_em
+              ? { fato_citado_em: agoraIso, fatos_citados: citados }
+              : {};
+          })(),
           ...(candidato.includes(ctx.fatos.siteUrl ?? "\0") ? { link_enviado_em: agoraIso } : {}),
           ...(ctx.objecaoSuave ? { objecao_contornada_em: agoraIso } : {}),
         }

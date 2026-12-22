@@ -44,10 +44,12 @@ import {
 } from "@/lib/followup/turn-bridge";
 import {
   carregarKnobsDaFila,
-  lerAgenteDaCampanha,
+  garantirExperimentoSdr,
+  lerConfigAgenteDaCampanha,
   lerFollowUpDiasDaCampanha,
   type KnobsDaFila,
 } from "./tenant-config-fralib";
+import { agenteDoEnqueue, agenteDoTick } from "./experimento-sdr";
 import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
 import { consultaPelaConexao } from "./whatsapp";
 import { marcarAbordadoNoKanban, registrarFollowUpEnviadoNoCard } from "./fila-b2b-kanban";
@@ -340,15 +342,44 @@ export async function enfileirarItemFilaB2B(
   // cai para o mapa fixo por origem. O agentId do chamador continua sem
   // mandar — a origem e a campanha decidem (foi assim que os 240 hunter
   // nasceram como SDR).
-  const agenteDaCampanha = input.campaignId
-    ? await lerAgenteDaCampanha(pool, input.organizationId, input.campaignId)
-    : null;
+  const configCampanha = input.campaignId
+    ? await lerConfigAgenteDaCampanha(pool, input.organizationId, input.campaignId)
+    : { agentId: null, experimento: null };
+  const agenteDaCampanha = configCampanha.agentId;
+  // EXPERIMENTO A/B (22/dez): só site_gerado sorteia, estável por contato;
+  // follow-up herda o braço do item inicial. A primeira abordagem garante o
+  // clone B (provisiona/religa); desligado na config, não religa.
+  let experimento = configCampanha.experimento;
+  if (
+    input.origin === "site_gerado" &&
+    finalidade === "abordagem_inicial" &&
+    !experimento &&
+    input.campaignId
+  ) {
+    experimento = await garantirExperimentoSdr(
+      pool,
+      input.organizationId,
+      input.campaignId,
+      input.tenantId,
+    );
+  }
+  const agenteResolvido = resolverAgenteDaFila(agenteDaCampanha, input.origin);
+  const alocacao = agenteDoEnqueue({
+    origin: input.origin,
+    finalidade,
+    agenteResolvido,
+    agenteInformado: input.agentId ?? null,
+    experimento,
+    organizationId: input.organizationId,
+    contactId: input.contactId ?? null,
+    leadId: input.leadId,
+  });
   // Texto fixo do fluxo não precisa de agente para ESCREVER (só como ator do
   // envio): se a origem não resolve agente, o agentId do chamador (fonte de
   // fila/campanha) vale em vez de recusar o item.
   const agentId =
-    resolverAgenteDaFila(agenteDaCampanha, input.origin) ??
-    (input.textoFixo ? (input.agentId ?? null) : null);
+    alocacao.agentId ?? (input.textoFixo ? (input.agentId ?? null) : null);
+  const varianteSdr = alocacao.variante;
   if (agentId === null) {
     logger.warn("[fila-b2b] origem sem agente; item recusado", {
       request_id: input.requestId,
@@ -361,7 +392,7 @@ export async function enfileirarItemFilaB2B(
     });
     return { created: false, queueItemId: null, legalBasisId: null, reason: "origem_sem_agente" };
   }
-  if (input.agentId && input.agentId !== agentId) {
+  if (input.agentId && input.agentId !== agentId && !varianteSdr) {
     logger.warn("[fila-b2b] agentId do chamador ignorado; vale o resolvido", {
       request_id: input.requestId,
       tenant_id: input.tenantId,
@@ -518,7 +549,13 @@ export async function enfileirarItemFilaB2B(
         input.requestId,
         JSON.stringify({ origin: input.origin, reference: input.reference }),
         initialStatus === "blocked_lgpd" ? "blocked_lgpd" : "created",
-        JSON.stringify({ priority, origin: input.origin, finalidade, agent_id: agentId }),
+        JSON.stringify({
+          priority,
+          origin: input.origin,
+          finalidade,
+          agent_id: agentId,
+          ...(varianteSdr ? { experimento_sdr: "sdr_ab_saturacao_20261222", variante: varianteSdr } : {}),
+        }),
       ],
     );
 
@@ -1556,13 +1593,19 @@ export async function processarItemFilaB2BNoTick(
       // escrever nem das leituras do brief — o agente gravado no item (o da
       // campanha, resolvido no enqueue) é o ator do envio.
       const textoFixo = item.texto_fixo?.trim() ? item.texto_fixo : null;
-      const agenteDaCampanha =
+      const configCampanha =
         !textoFixo && item.campaign_id
-        ? await lerAgenteDaCampanha(pool, organizationId, item.campaign_id)
-        : null;
+          ? await lerConfigAgenteDaCampanha(pool, organizationId, item.campaign_id)
+          : { agentId: null, experimento: null };
+      const agenteDaCampanha = configCampanha.agentId;
+      const agenteResolvido = resolverAgenteDaFila(agenteDaCampanha, item.origin);
       const agentId = textoFixo
-        ? (item.agent_id ?? resolverAgenteDaFila(agenteDaCampanha, item.origin))
-        : resolverAgenteDaFila(agenteDaCampanha, item.origin);
+        ? (item.agent_id ?? agenteResolvido)
+        : agenteDoTick({
+            agenteGravado: item.agent_id,
+            agenteResolvido,
+            experimento: configCampanha.experimento,
+          });
       if (agentId === null) {
         await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
           erro: "origem_sem_agente",

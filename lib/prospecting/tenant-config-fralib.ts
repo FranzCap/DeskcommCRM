@@ -28,6 +28,10 @@ import type pg from "pg";
 
 import { PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF } from "@/lib/agent-engine/agent/palavras-comuns-sem-forca-de-handoff";
 import { logger } from "@/lib/logger";
+import {
+  lerExperimentoSdr,
+  type ExperimentoSdr,
+} from "./experimento-sdr";
 import { z } from "zod";
 
 /** Modos de resposta do seletor "Responder mensagens recebidas" do admin. */
@@ -592,25 +596,66 @@ export async function lerFollowUpDiasDaCampanha(
 }
 
 /**
- * Agente da campanha (SDR do tenant, `config.agent_id`) — ou null.
- * Fail-open como `lerFollowUpDiasDaCampanha`: sem campanha, sem agente
- * configurado ou com a leitura indisponível, devolve null e quem chama
- * cai para o mapa fixo por origem. Nunca lança.
+ * Agente da campanha (SDR do tenant, `config.agent_id`) + experimento A/B
+ * (`config.experimento_sdr`), numa leitura só. Fail-open: sem campanha ou
+ * leitura indisponível, devolve nulos e quem chama cai para o mapa fixo.
+ * Nunca lança.
  */
+export async function lerConfigAgenteDaCampanha(
+  pool: PoolQuery,
+  organizationId: string,
+  campaignId: string | null,
+): Promise<{ agentId: string | null; experimento: ExperimentoSdr | null }> {
+  if (!campaignId) return { agentId: null, experimento: null };
+  try {
+    const { rows } = await pool.query<{ config: Record<string, unknown> | null }>(
+      `SELECT config
+         FROM public.prospecting_campaigns
+        WHERE organization_id = $1 AND id = $2`,
+      [organizationId, campaignId],
+    );
+    const config = rows?.[0]?.config ?? null;
+    const agentId =
+      typeof config?.agent_id === "string" && config.agent_id.trim()
+        ? config.agent_id.trim()
+        : null;
+    return { agentId, experimento: lerExperimentoSdr(config) };
+  } catch {
+    return { agentId: null, experimento: null };
+  }
+}
+
 export async function lerAgenteDaCampanha(
   pool: PoolQuery,
   organizationId: string,
   campaignId: string | null,
 ): Promise<string | null> {
-  if (!campaignId) return null;
+  return (await lerConfigAgenteDaCampanha(pool, organizationId, campaignId)).agentId;
+}
+
+/**
+ * Garante o braço B da campanha (clone do SDR com o script de decisão sem
+ * risco) pela função do banco — provisiona na primeira abordagem
+ * `site_gerado` e religa a config se um start a tiver apagado. Tenant 2
+ * fica fora (regra do dono). Fail-open: função ausente/erro = segue só A,
+ * nunca derruba o enqueue.
+ */
+export async function garantirExperimentoSdr(
+  pool: PoolQuery,
+  organizationId: string,
+  campaignId: string | null,
+  tenantId: number,
+): Promise<ExperimentoSdr | null> {
+  if (!campaignId || tenantId === 2) return null;
   try {
-    const { rows } = await pool.query<{ agent_id: string | null }>(
-      `SELECT config->>'agent_id' AS agent_id
-         FROM public.prospecting_campaigns
-        WHERE organization_id = $1 AND id = $2`,
-      [organizationId, campaignId],
+    const { rows } = await pool.query<{ experimento: unknown }>(
+      `SELECT public.sdr_ab_ensure_org($1, $2, $3) AS experimento`,
+      [organizationId, campaignId, tenantId],
     );
-    return rows?.[0]?.agent_id?.trim() || null;
+    const bruto = rows?.[0]?.experimento;
+    return lerExperimentoSdr(
+      bruto && typeof bruto === "object" ? { experimento_sdr: bruto } : null,
+    );
   } catch {
     return null;
   }
