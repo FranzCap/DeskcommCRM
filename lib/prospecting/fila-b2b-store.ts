@@ -36,6 +36,8 @@ import { loadChannelKnobs, recordSend } from "@/lib/agent-engine/pacing/store";
 import {
   idadeOperacionalDoNumeroDias,
   limiteDiarioEfetivoDaFila,
+  limiteVariadoDoDia,
+  TETO_ABORDAGENS_NOVAS_DIA,
 } from "./ritmo-da-esteira-fria";
 import {
   completeTurnForEnrollment,
@@ -809,15 +811,20 @@ export async function tetoDiarioAtingido(
   organizationId: string,
   campaignId: string,
 ): Promise<{ atingido: boolean; limite: number; enviados: number }> {
+  // O teto conta abordagens NOVAS (dono, 23/dez/2026): follow-up não
+  // consome vaga do teto, mas quando o teto de novas bate ele também
+  // espera o dia seguinte — o volume frio total do número é o risco.
   const limiteRes = await pool.query<{
     daily_limit: string | null;
     channel_session_id: string | null;
     daily_message_limit: number | null;
+    phone_number: string | null;
     primeiro_envio_da_fila: string | null;
   }>(
     `SELECT pc.config->>'daily_limit' AS daily_limit,
             pc.channel_session_id,
             cs.daily_message_limit,
+            cs.phone_number,
             (SELECT min(q.sent_at)::text
                FROM public.prospecting_queue_items q
               WHERE q.organization_id = pc.organization_id
@@ -839,8 +846,15 @@ export async function tetoDiarioAtingido(
   // OPERAÇÃO, não a do provisionamento (`idadeOperacionalDoNumeroDias`):
   // number_activated_at nasce no cadastro e o QR pode ser escaneado dias
   // depois — contar dali daria piso de número velho a número recém-ligado.
-  // Sem sessão na campanha, vale o daily_limit como antes.
-  let limite = dailyLimitCampanha;
+  // Sem sessão na campanha, vale o daily_limit cortado no teto duro de
+  // 15 e variado por dia (dono, 23/dez/2026) — nenhum caminho passa de 15.
+  let limite = limiteVariadoDoDia({
+    tetoBase: Math.min(TETO_ABORDAGENS_NOVAS_DIA, dailyLimitCampanha),
+    chaveNumero: campaignId,
+    dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(
+      new Date(),
+    ),
+  });
   const sessaoId = limiteRes.rows[0]?.channel_session_id ?? null;
   if (sessaoId) {
     const { knobs, numberActivatedAt } = await loadChannelKnobs(pool, organizationId, sessaoId);
@@ -859,16 +873,39 @@ export async function tetoDiarioAtingido(
       tetoDoCanal: limiteRes.rows[0]?.daily_message_limit ?? null,
       knobs,
       idadeDoNumeroDias: idadeDias,
+      // Variação por número e dia (dono, 23/dez/2026): nunca o mesmo
+      // limite dois dias seguidos. Sem telefone na sessão, a chave é a
+      // própria sessão — ainda varia, só não agrupa sessões do número.
+      chaveNumero: limiteRes.rows[0]?.phone_number ?? sessaoId,
+      dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(
+        new Date(),
+      ),
     });
   }
-  const enviadosRes = await pool.query<{ total: string }>(
-    `SELECT count(*)::text AS total
-       FROM public.prospecting_queue_items
-      WHERE organization_id = $1 AND campaign_id = $2 AND status = 'sent'
-        AND sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
-                        AT TIME ZONE 'America/Sao_Paulo'`,
-    [organizationId, campaignId],
-  );
+  // A contagem é POR NÚMERO, não por campanha: sessões diferentes do
+  // mesmo telefone (ex.: SDR e central no mesmo número) somam no mesmo
+  // teto de abordagens novas. Sem telefone, conta a campanha.
+  const telefone = limiteRes.rows[0]?.phone_number ?? null;
+  const enviadosRes = telefone
+    ? await pool.query<{ total: string }>(
+        `SELECT count(*)::text AS total
+           FROM public.prospecting_queue_items q
+           JOIN public.channel_sessions cs ON cs.id = q.channel_session_id
+          WHERE cs.phone_number = $1 AND q.status = 'sent'
+            AND q.finalidade = 'abordagem_inicial'
+            AND q.sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                            AT TIME ZONE 'America/Sao_Paulo'`,
+        [telefone],
+      )
+    : await pool.query<{ total: string }>(
+        `SELECT count(*)::text AS total
+           FROM public.prospecting_queue_items
+          WHERE organization_id = $1 AND campaign_id = $2 AND status = 'sent'
+            AND finalidade = 'abordagem_inicial'
+            AND sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                            AT TIME ZONE 'America/Sao_Paulo'`,
+        [organizationId, campaignId],
+      );
   const enviados = Number(enviadosRes.rows[0]?.total ?? 0);
   return { atingido: enviados >= limite, limite, enviados };
 }

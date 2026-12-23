@@ -144,16 +144,56 @@ export function idadeOperacionalDoNumeroDias(input: {
   return Math.max(0, Math.floor((input.agora.getTime() - inicio) / 86_400_000));
 }
 
+/** Teto duro de abordagens NOVAS por número/dia (dono, 23/dez/2026). */
+export const TETO_ABORDAGENS_NOVAS_DIA = 15;
+
+/**
+ * O limite do dia VARIA, sobe e desce, nunca repete o dia anterior
+ * (dono, 23/dez/2026, depois da remoção dos aparelhos do número
+ * compartilhado que saltou de ~1 para 26 abordagens num dia).
+ *
+ * Determinístico por (número, data): todo worker calcula o mesmo limite
+ * no mesmo dia sem precisar gravar sorteio, e números diferentes caem em
+ * fases diferentes do padrão. As frações alternam subida e descida; para
+ * teto base >= 2, dias consecutivos nunca dão o mesmo limite.
+ */
+const FRACOES_DO_DIA = [0.6, 0.8, 0.67, 1, 0.73, 0.93, 0.53, 0.87, 0.67, 0.8, 0.6, 1] as const;
+
+export function limiteVariadoDoDia(input: {
+  tetoBase: number;
+  chaveNumero: string;
+  /** Data local America/Sao_Paulo, AAAA-MM-DD. */
+  dataISO: string;
+}): number {
+  const tetoBase = Math.max(1, Math.floor(input.tetoBase));
+  if (tetoBase === 1) return 1;
+  let hash = 0;
+  for (const ch of input.chaveNumero) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const dia = Math.floor(Date.parse(`${input.dataISO}T12:00:00Z`) / 86_400_000);
+  const fracao = FRACOES_DO_DIA[(dia + hash) % FRACOES_DO_DIA.length] ?? 0.8;
+  return Math.max(1, Math.min(tetoBase, Math.round(tetoBase * fracao)));
+}
+
+/**
+ * Limite efetivo de abordagens novas do dia: o MENOR entre o teto duro de
+ * 15, o `daily_limit` da campanha (valor menor posto na mão é teto, nunca
+ * é levantado pela escala), a escala de aquecimento do número e o teto do
+ * canal — e esse teto base ainda varia por dia (`limiteVariadoDoDia`).
+ */
 export function limiteDiarioEfetivoDaFila(input: {
   dailyLimitCampanha: number;
   tetoDoCanal: number | null;
   knobs: PacingKnobs;
   idadeDoNumeroDias: number;
+  chaveNumero?: string;
+  dataISO?: string;
 }): number {
-  const piso = pisoDiarioDaEscalaFria(input.knobs, input.idadeDoNumeroDias);
-  const comPiso = Math.max(input.dailyLimitCampanha, piso);
+  const escala = pisoDiarioDaEscalaFria(input.knobs, input.idadeDoNumeroDias);
+  let tetoBase = Math.min(TETO_ABORDAGENS_NOVAS_DIA, input.dailyLimitCampanha, escala);
   if (input.tetoDoCanal !== null && input.tetoDoCanal > 0) {
-    return Math.min(comPiso, Math.floor(input.tetoDoCanal));
+    tetoBase = Math.min(tetoBase, Math.floor(input.tetoDoCanal));
   }
-  return comPiso;
+  tetoBase = Math.max(1, Math.floor(tetoBase));
+  if (!input.chaveNumero || !input.dataISO) return tetoBase;
+  return limiteVariadoDoDia({ tetoBase, chaveNumero: input.chaveNumero, dataISO: input.dataISO });
 }

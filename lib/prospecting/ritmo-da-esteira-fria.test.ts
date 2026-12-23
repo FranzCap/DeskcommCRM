@@ -4,6 +4,7 @@ import { PACING_DEFAULTS } from "@/lib/agent-engine/pacing/defaults";
 import {
   idadeOperacionalDoNumeroDias,
   limiteDiarioEfetivoDaFila,
+  limiteVariadoDoDia,
   pisoDiarioDaEscalaFria,
   tetoDiarioDaEsteiraFria,
 } from "./ritmo-da-esteira-fria";
@@ -23,31 +24,54 @@ describe("escala fria (warmupDailyCaps/4)", () => {
   });
 });
 
-describe("limiteDiarioEfetivoDaFila", () => {
+describe("limiteDiarioEfetivoDaFila (teto duro 15, dono 23/dez/2026)", () => {
   const base = { dailyLimitCampanha: 10, tetoDoCanal: 150, knobs: PACING_DEFAULTS };
 
-  it("número de 10 dias: escala (25) vence o daily_limit cravado em 10", () => {
-    expect(limiteDiarioEfetivoDaFila({ ...base, idadeDoNumeroDias: 10 })).toBe(25);
-  });
-
-  it("número novo: daily_limit maior que a escala continua valendo (não rebaixa)", () => {
-    expect(limiteDiarioEfetivoDaFila({ ...base, idadeDoNumeroDias: 1 })).toBe(10);
-  });
-
-  it("valor posto na mão acima da escala continua valendo", () => {
+  it("nunca passa de 15, mesmo com daily_limit 30 e número velho", () => {
     expect(
-      limiteDiarioEfetivoDaFila({ ...base, dailyLimitCampanha: 30, idadeDoNumeroDias: 5 }),
-    ).toBe(30);
+      limiteDiarioEfetivoDaFila({ ...base, dailyLimitCampanha: 30, idadeDoNumeroDias: 60 }),
+    ).toBe(15);
   });
 
-  it("teto do canal continua teto", () => {
+  it("valor menor posto na mão é teto: escala não levanta", () => {
     expect(
-      limiteDiarioEfetivoDaFila({ ...base, tetoDoCanal: 20, idadeDoNumeroDias: 20 }),
-    ).toBe(20);
+      limiteDiarioEfetivoDaFila({ ...base, dailyLimitCampanha: 9, idadeDoNumeroDias: 60 }),
+    ).toBe(9);
   });
 
-  it("depois do warm-up o piso segura em 50, sem voltar para 10", () => {
-    expect(limiteDiarioEfetivoDaFila({ ...base, idadeDoNumeroDias: 60 })).toBe(50);
+  it("número novo: escala de aquecimento segura em 5", () => {
+    expect(
+      limiteDiarioEfetivoDaFila({ ...base, dailyLimitCampanha: 30, idadeDoNumeroDias: 1 }),
+    ).toBe(5);
+  });
+
+  it("teto do canal menor continua teto", () => {
+    expect(
+      limiteDiarioEfetivoDaFila({ ...base, dailyLimitCampanha: 30, tetoDoCanal: 7, idadeDoNumeroDias: 60 }),
+    ).toBe(7);
+  });
+});
+
+describe("limiteVariadoDoDia", () => {
+  it("varia todo dia, sobe e desce, nunca repete dois dias seguidos", () => {
+    for (const tetoBase of [15, 13, 10, 9, 5, 2]) {
+      for (const chaveNumero of ["5511999999684", "fralib_tenant_81", "outro-numero"]) {
+        let anterior = -1;
+        for (let d = 0; d < 60; d++) {
+          const data = new Date(Date.UTC(2026, 11, 23 + d)).toISOString().slice(0, 10);
+          const limite = limiteVariadoDoDia({ tetoBase, chaveNumero, dataISO: data });
+          expect(limite).toBeGreaterThanOrEqual(1);
+          expect(limite).toBeLessThanOrEqual(tetoBase);
+          expect(limite).not.toBe(anterior);
+          anterior = limite;
+        }
+      }
+    }
+  });
+
+  it("mesmo número e mesmo dia dão o mesmo limite (determinístico)", () => {
+    const input = { tetoBase: 15, chaveNumero: "5511999999684", dataISO: "2026-12-24" };
+    expect(limiteVariadoDoDia(input)).toBe(limiteVariadoDoDia(input));
   });
 });
 
