@@ -331,6 +331,15 @@ export function classificarFalhaDaReservaDoModelo(entrada: {
   detalhe?: string | null;
 }): MotivoDaQuedaDoModelo | null {
   const { status } = entrada;
+  // Resposta 200 com corpo que não é JSON ("Invalid JSON response" do
+  // SDK): o provedor/gateway respondeu fora do formato — SSE assumido,
+  // página HTML, corpo truncado. Não é erro do pedido (o mesmo corpo
+  // passa na reserva) nem da credencial: é falha do provedor, e sem
+  // este degrau o turno morria sem rede (medido 26/12/2026: 5 turnos
+  // mortos, lead respondido sem resposta). Só o sinal exato do SDK.
+  if (/invalid json response/i.test(entrada.detalhe ?? "")) {
+    return "falha_do_provedor";
+  }
   // Sem resposta: só o TEMPO ESGOTADO justifica a reserva. Conexão recusada ou
   // DNS não dizem nada sobre o outro provedor — cair por qualquer coisa fora da
   // régua seria inventar degrau.

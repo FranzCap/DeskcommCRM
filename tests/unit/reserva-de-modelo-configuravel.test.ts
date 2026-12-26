@@ -47,6 +47,9 @@ describe("classificarFalhaDaReservaDoModelo — os três motivos permitidos", ()
     ["tempo esgotado sem status", null, "timeout", "tempo_esgotado"],
     ["tempo esgotado (timed out)", null, "Request timed out.", "tempo_esgotado"],
     ["tempo esgotado (ETIMEDOUT)", null, "connect ETIMEDOUT", "tempo_esgotado"],
+    // 26/12/2026: gateway respondeu 200 com corpo fora do formato
+    // (SSE assumido) e o turno morreu sem rede — lead sem resposta.
+    ["200 com corpo inválido (Invalid JSON response)", 200, "Invalid JSON response", "falha_do_provedor"],
   ];
 
   it.each(permitidos)("%s", (_nome, status, detalhe, esperado) => {

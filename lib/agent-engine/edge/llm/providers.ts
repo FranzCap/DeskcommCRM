@@ -410,7 +410,18 @@ export function createDefaultRegistry(opts?: {
       const provider = createOpenAI({
         apiKey,
         baseURL: endpoint,
-        headers: cabecalhosDeAtribuicaoOpenRouter(),
+        // Gateway do operador (base_url fora da OpenRouter oficial, ex.:
+        // TN1) pode assumir streaming quando o pedido não traz `stream`;
+        // o SDK não manda o campo em generateText e a resposta vira SSE
+        // que o parse recusa ("Invalid JSON response" com HTTP 200 —
+        // medido 26/12/2026: turno do agente morto 5x, lead sem
+        // resposta). É a MESMA proteção do provedor `custom` abaixo;
+        // faltava aqui porque o rótulo dizia openrouter mas o endereço
+        // era gateway. Na OpenRouter oficial nada muda.
+        headers: {
+          ...cabecalhosDeAtribuicaoOpenRouter(),
+          ...(ehOpenRouterOficial(baseUrl) ? {} : { Accept: 'application/json' }),
+        },
         fetch:
           cache && cacheNaOpenRouter && ehOpenRouterOficial(baseUrl)
             ? comCacheDaAnthropicNoOpenRouter(contido, cache)
