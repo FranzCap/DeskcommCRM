@@ -182,10 +182,22 @@ describe("aplicarConfigDoTenantAoPrompt — o prompt base vira template", () => 
   it("sem cópia = byte-idêntico (a mesma string)", () => {
     expect(aplicarConfigDoTenantAoPrompt(base, null)).toBe(base);
   });
-  it("base_mode native = byte-idêntico, sem bloco nem substituição", () => {
+  it("base_mode native com nome trocado: nome vale, resto não (caso JoZem 27/dez)", () => {
     const nativa: ConfigTenantFralib = {
       tenantId: 2,
-      agent: { agent_name: "Robb", base_mode: "native" },
+      agent: { agent_name: "JoZem", base_mode: "native", personality: "engraçado" },
+      origem: "sync_fralib",
+    };
+    const prompt = aplicarConfigDoTenantAoPrompt(base, nativa);
+    expect(prompt).toContain("Você é o JoZem");
+    expect(prompt).not.toContain("Franz");
+    expect(prompt).toContain("Seu nome é JoZem.");
+    expect(prompt).not.toContain("engraçado");
+  });
+  it("base_mode native sem troca de nome = byte-idêntico", () => {
+    const nativa: ConfigTenantFralib = {
+      tenantId: 2,
+      agent: { agent_name: "Franz", base_mode: "native" },
       origem: "sync_fralib",
     };
     expect(aplicarConfigDoTenantAoPrompt(base, nativa)).toBe(base);
@@ -310,13 +322,30 @@ describe("carregarCopiaDoTenant", () => {
     const copia = await carregarCopiaDoTenant(pool, "org-1");
     expect(copia?.tenantId).toBe(89);
   });
-  it("flag desligada = null (nativo), mesmo com cópia guardada", async () => {
+  it("flag desligada sem nome trocado = null (nativo), mesmo com cópia guardada", async () => {
     const pool = poolCom((sql) =>
       sql.includes("fralib_tenant_settings")
         ? [{ payload: { tenantId: 89, agent: { base_mode: "custom" } }, ativo: false }]
         : null,
     );
     expect(await carregarCopiaDoTenant(pool, "org-1")).toBeNull();
+  });
+  it("flag desligada com nome trocado = cópia mínima só com o nome", async () => {
+    const pool = poolCom((sql) =>
+      sql.includes("fralib_tenant_settings")
+        ? [
+            {
+              payload: {
+                tenantId: 89,
+                agent: { agent_name: "JoZem", base_mode: "custom", personality: "x" },
+              },
+              ativo: false,
+            },
+          ]
+        : null,
+    );
+    const copia = await carregarCopiaDoTenant(pool, "org-1");
+    expect(copia?.agent).toEqual({ agent_name: "JoZem", base_mode: "native" });
   });
   it("linha sem a coluna ativo (antes da 9524) = null — fail-closed", async () => {
     const pool = poolCom((sql) =>
