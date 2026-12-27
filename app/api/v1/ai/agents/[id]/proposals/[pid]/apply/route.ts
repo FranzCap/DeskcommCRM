@@ -26,6 +26,7 @@ const UUID_RX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const HTTP_BY_CODE: Record<ApplyProposalErrorCode, number> = {
   proposal_not_found: 404,
   proposal_already_applied: 409,
+  contradiz_trava_dura: 422,
   proposal_type_unsupported: 422,
   agent_not_published: 422,
   publish_failed: 422,

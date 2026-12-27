@@ -114,11 +114,14 @@ function conversa(opts: {
   };
 }
 
-/** Um silencioso (deve entrar), um que falou depois do corte e um bloqueado. */
+/** Um silencioso (deve entrar), um que falou depois do corte e um bloqueado.
+ * Os inbounds ficam DENTRO do teto padrão de silêncio de 30 dias (AGORA
+ * 2026-11-03 → teto a partir de 2026-10-04): fora dele, o contato é excluído
+ * pelo teto, não pela régua que cada caso mede. */
 const CONVERSAS = [
-  conversa({ contactId: "c-silencioso", conversationId: "conv-1", inbound: "2026-09-01T10:00:00.000Z" }),
+  conversa({ contactId: "c-silencioso", conversationId: "conv-1", inbound: "2026-10-20T10:00:00.000Z" }),
   conversa({ contactId: "c-recente", conversationId: "conv-2", inbound: "2026-11-03T11:30:00.000Z" }),
-  conversa({ contactId: "c-bloqueado", conversationId: "conv-3", inbound: "2026-09-01T10:00:00.000Z", bloqueado: true }),
+  conversa({ contactId: "c-bloqueado", conversationId: "conv-3", inbound: "2026-10-20T10:00:00.000Z", bloqueado: true }),
 ];
 
 function ponteiro(id: string, orgId = ORG) {

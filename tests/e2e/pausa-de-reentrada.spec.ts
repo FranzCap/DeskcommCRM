@@ -94,7 +94,7 @@ test.describe("Pausa de reentrada do gatilho de silêncio", () => {
     await painel.locator("#trigger-threshold").fill("10");
     const teto = painel.getByTestId("trigger-max-silence");
     await teto.fill("5");
-    await expect(painel.getByText("Precisa ser maior que o mínimo e no máximo 10080 (7 dias).")).toBeVisible();
+    await expect(painel.getByText("Precisa ser maior que o mínimo e no máximo 43200 (30 dias).")).toBeVisible();
     await expect(painel.getByTestId("trigger-config-save")).toBeDisabled();
 
     await teto.fill("60");

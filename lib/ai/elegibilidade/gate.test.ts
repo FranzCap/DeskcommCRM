@@ -532,3 +532,90 @@ describe("F4, Task 1 — teto de respostas da IA para visitante anônimo", () =>
     expect(d).toEqual({ permite: true, motivo: "autorizado", bloqueioPorAllowlist: false });
   });
 });
+
+describe("pertencimento + número compartilhado", () => {
+  const central = {
+    ...base,
+    modo: "allowlist" as const,
+    pertencimentoAtivo: true,
+  };
+
+  it("só no banco central: central responde, tenant 6 ignora (sem carimbo lá)", () => {
+    expect(
+      decidirElegibilidade({ ...central, aiAuthorizedAt: new Date(AGORA.getTime() - DIA) })
+        .permite,
+    ).toBe(true);
+    const tenant6 = decidirElegibilidade({ ...central, aiAuthorizedAt: null });
+    expect(tenant6.permite).toBe(false);
+    expect(tenant6.motivo).toBe("sem_autorizacao");
+  });
+
+  it("só no banco de vendas do tenant 6: tenant 6 responde, central ignora", () => {
+    expect(
+      decidirElegibilidade({ ...central, aiAuthorizedAt: new Date(AGORA.getTime() - DIA) })
+        .permite,
+    ).toBe(true);
+    expect(decidirElegibilidade({ ...central, aiAuthorizedAt: null }).permite).toBe(false);
+  });
+
+  it("pertencimento não expira: carimbo antigo continua valendo", () => {
+    const d = decidirElegibilidade({
+      ...central,
+      aiAuthorizedAt: new Date(AGORA.getTime() - 365 * DIA),
+    });
+    expect(d.permite).toBe(true);
+    expect(d.motivo).toBe("autorizado");
+  });
+
+  it("nos dois bancos: quem não é dono da conversa de origem ignora", () => {
+    const d = decidirElegibilidade({
+      ...central,
+      aiAuthorizedAt: new Date(AGORA.getTime() - DIA),
+      numeroCompartilhadoOutraOrg: true,
+    });
+    expect(d.permite).toBe(false);
+    expect(d.motivo).toBe("numero_compartilhado_outra_org");
+  });
+});
+
+describe("pertencimento: saída registrada é prova de pertencimento (conserto 15/dez)", () => {
+  const cru = {
+    orgStatus: "active",
+    aiGate: "allowlist",
+    aiGateMode: "pertencimento",
+    forceHuman: false,
+    aiOptOut: false,
+    assigneeKind: "ai",
+    metadataDaConversa: null,
+    botSilencedUntil: null,
+    aiAuthorizedAt: null,
+    agora: AGORA,
+    ttlMs: 21 * DIA,
+  };
+
+  it("sem carimbo mas com saída desta organização: permite (lead abordado pela fila)", () => {
+    const estado = montarEstadoDeElegibilidade({
+      ...cru,
+      conversaUltimaSaida: new Date(AGORA.getTime() - 60_000),
+    });
+    const d = decidirElegibilidade(estado);
+    expect(d.permite).toBe(true);
+    expect(d.motivo).toBe("autorizado");
+  });
+
+  it("sem carimbo e sem saída: continua sem_autorizacao (spam não passa)", () => {
+    const estado = montarEstadoDeElegibilidade({ ...cru, conversaUltimaSaida: null });
+    const d = decidirElegibilidade(estado);
+    expect(d.permite).toBe(false);
+    expect(d.motivo).toBe("sem_autorizacao");
+  });
+
+  it("fora do pertencimento, saída não vira autorização", () => {
+    const estado = montarEstadoDeElegibilidade({
+      ...cru,
+      aiGateMode: undefined,
+      conversaUltimaSaida: new Date(AGORA.getTime() - 60_000),
+    });
+    expect(decidirElegibilidade(estado).permite).toBe(false);
+  });
+});

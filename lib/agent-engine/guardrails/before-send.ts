@@ -1,5 +1,5 @@
 import { comercialExigeHumano, contemAssuntoComercialNaSaida, restricaoComercialBarra, trechoComercialNaSaida } from '@/lib/escalacao/assunto-comercial';
-import { assertAgentOperationPg, type AgentOperationContext } from '@/lib/ai/agents/operation';
+import { assertAgentOperationDoTurnoPg, type AgentOperationContext } from '@/lib/ai/agents/operation';
 import { assertApprovedReplyPg, type ApprovedReplyContext } from '@/lib/ai/replies/delivery';
 import { assertMeetingDeliveryPg, type MeetingDeliveryContext } from '@/lib/agenda/meet-delivery';
 /**
@@ -1634,7 +1634,8 @@ export interface RunBeforeSendArgs {
   /**
    * Desarma o `spinningGate` para ESTA tentativa. Ausente = armado (ver
    * `GateContext.spinningEnforced` para a razão da assimetria e para a conta que
-   * obriga o único chamador que o desarma).
+   * obriga quem o desarma: o aviso de escalação e a abordagem inicial com
+   * mensagem pronta, texto de código para quem acabou de se cadastrar).
    *
    * Desarmar também tira a candidata da JANELA: um corpo que a cadeia não julga
    * pelo histórico não pode entrar no histórico que julga os outros. O cap
@@ -2095,7 +2096,7 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
         meetingPolicy.channelSessionId !== args.channelSessionId)
     )
       throw new Error('meet_scope_mismatch');
-    if (args.agentOperation) await assertAgentOperationPg(client, args.agentOperation);
+    if (args.agentOperation) await assertAgentOperationDoTurnoPg(client, args.agentOperation);
     const replyPolicy = args.approvedReply
       ? await assertApprovedReplyPg(client, args.approvedReply)
       : null;

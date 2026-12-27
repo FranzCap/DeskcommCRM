@@ -4148,8 +4148,8 @@ export const DICIONARIO: Traducoes = {
   // teste terminou. Ver `lib/followup/condicao-por-data.ts`.
   "Data de um campo do negócio": { es: "Fecha de un campo del negocio" },
   // Avisos de seguranca da publicacao (`avisosDoGatilho`).
-  "Sem “silêncio máximo”, o fluxo alcança TODO contato calado há mais que o mínimo — inclusive quem sumiu há meses — e começa para todos eles na primeira varredura, um minuto depois de publicar.":
-    { es: "Sin “silencio máximo”, el flujo alcanza a TODO contacto callado por más que el mínimo — incluso a quien desapareció hace meses — y empieza para todos ellos en el primer barrido, un minuto después de publicar." },
+  "Sem “silêncio máximo” explícito, vale o padrão de 30 dias: o fluxo só começa para quem está calado há no máximo 30 dias — quem sumiu há mais tempo fica de fora. Preencha o campo se quiser um teto menor.":
+    { es: "Sin “silencio máximo” explícito, vale el estándar de 30 días: el flujo solo empieza para quien lleva callado como máximo 30 días — quien desapareció hace más tiempo queda fuera. Complete el campo si quiere un tope menor." },
   "Sem limite de repetições, a pausa só ESPAÇA os reinícios: quem nunca responde volta a receber o fluxo a cada pausa, indefinidamente.":
     { es: "Sin límite de repeticiones, la pausa solo ESPACIA los reinicios: quien nunca responde vuelve a recibir el flujo en cada pausa, indefinidamente." },
   "O silêncio conta da última mensagem do CLIENTE, e mensagem da equipe não zera essa conta: quem escreveu e não foi atendido também entra no fluxo. Ligue “Só começar se a equipe já respondeu a última mensagem do cliente” se o fluxo é para quem sumiu, não para quem está esperando.":
@@ -4368,11 +4368,11 @@ export const DICIONARIO: Traducoes = {
     es: "Contar la pausa desde el último envío de este flujo (y no desde el último mensaje del cliente)",
   },
   "no máximo 1× a cada": { es: "como máximo 1× cada" },
-  "Precisa ser maior que o mínimo e no máximo 10080 (7 dias).": {
-    es: "Tiene que ser mayor que el mínimo y como máximo 10080 (7 días).",
+  "Precisa ser maior que o mínimo e no máximo 43200 (30 dias).": {
+    es: "Tiene que ser mayor que el mínimo y como máximo 43200 (30 días).",
   },
-  "Com um máximo, o fluxo só começa enquanto o silêncio for recente — por exemplo, entre 10 e 60 minutos depois da última mensagem do cliente. Quem está calado há mais tempo fica de fora. 0 = sem máximo.": {
-    es: "Con un máximo, el flujo solo empieza mientras el silencio sea reciente — por ejemplo, entre 10 y 60 minutos después del último mensaje del cliente. Quien lleva más tiempo callado queda afuera. 0 = sin máximo.",
+  "Com um máximo, o fluxo só começa enquanto o silêncio for recente — por exemplo, entre 10 e 60 minutos depois da última mensagem do cliente. Quem está calado há mais tempo fica de fora. 0 = sem máximo explícito (vale o padrão de 30 dias).": {
+    es: "Con un máximo, el flujo solo empieza mientras el silencio sea reciente — por ejemplo, entre 10 y 60 minutos después del último mensaje del cliente. Quien lleva más tiempo callado queda afuera. 0 = sin máximo explícito (vale el estándar de 30 días).",
   },
   "Use de 0 a 2160 horas (90 dias).": { es: "Usa de 0 a 2160 horas (90 días)." },
   "pausa de": { es: "pausa de" },

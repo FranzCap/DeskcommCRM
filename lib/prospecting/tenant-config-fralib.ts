@@ -5,8 +5,9 @@
  * tenant; o CRM guarda UMA CÓPIA por tenant (`fralib_tenant_settings`, escrita
  * pelo endpoint de sync autenticado ou pelo evento `sdr_config_updated` do
  * webhook de entrada) e lê a cópia — nunca o banco da FraLib direto. Sem
- * cópia, com a flag `ativo` desligada ou com `base_mode native`, o
- * comportamento é o NATIVO (tudo como hoje).
+ * cópia ou com a flag `ativo` desligada, o comportamento é o NATIVO
+ * (tudo como hoje). Com `base_mode native` também é nativo, EXCETO o
+ * aprendizado aprovado pelo tenant, que sempre entra no prompt.
  *
  * O que vive aqui:
  *  - o schema do payload de sync (Zod) e a cópia normalizada por tenant;
@@ -27,6 +28,10 @@ import type pg from "pg";
 
 import { PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF } from "@/lib/agent-engine/agent/palavras-comuns-sem-forca-de-handoff";
 import { logger } from "@/lib/logger";
+import {
+  lerExperimentoSdr,
+  type ExperimentoSdr,
+} from "./experimento-sdr";
 import { z } from "zod";
 
 /** Modos de resposta do seletor "Responder mensagens recebidas" do admin. */
@@ -154,26 +159,33 @@ export const MARCADOR_BLOCO_DO_TENANT = "CONFIGURACAO DO TENANT";
  * palavra comum some do texto do bloco (não só da keyword) — um gatilho
  * "para" no texto mandaria o modelo passar a conversa para humano em
  * qualquer frase com "para", que é exatamente o defeito que a denylist
- * existe para impedir. Nativo (`base_mode native`) ou tenant sem cópia →
- * `null` (tudo como hoje).
+ * existe para impedir.
+ *
+ * Nativo (`base_mode native`, o padrão de todo tenant) NÃO apaga o
+ * aprendizado: erro/acerto/regra APROVADOS pelo tenant no admin são
+ * ordem explícita dele e entram no bloco mesmo no nativo — é o que o
+ * simulador da FraLib já fazia, e o agente real divergia em silêncio
+ * (tenant aprovava, simulador obedecia, WhatsApp ignorava). O nome público também entra no nativo (identidade, JoZem 27/dez/2026).
+ * O resto da personalização (objetivo, personalidade, conhecimento, handoff,
+ * horário) continua só no `custom`. Nativo sem regra aprovada ou tenant
+ * sem cópia → `null` (tudo como hoje).
  */
 export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | null): string | null {
   if (config === null) return null;
   const agente = config.agent;
   if (agente === undefined) return null;
+  const nativo = agente.base_mode === "native";
   const linhas: string[] = [`[${MARCADOR_BLOCO_DO_TENANT}]`];
+  // Nome é identidade, não regra customizada: vale também no nativo
+  // (tenant trocou o nome na tela Agentes sem mudar o modo — JoZem,
+  // 27/dez/2026). Objetivo/personalidade/conhecimento seguem só custom.
   const nome = agente.agent_name?.trim();
-  if (nome) {
-    linhas.push(`Seu nome é ${nome}. Apresente-se como ${nome} e assine como ${nome}.`);
+  if (nome && (!nativo || nome !== "Franz")) {
+    linhas.push(
+      `Seu nome é ${nome}. Apresente-se só como ${nome}, sem nome de empresa depois do nome, e assine como ${nome}.`,
+    );
   }
-  // Nome é identidade, não regra customizada: vale também no modo nativo
-  // (tenant trocou o nome na tela Agentes sem mudar o modo — 27/dez/2026,
-  // JoZem). No nativo, SÓ o nome entra; objetivo/personalidade/regras
-  // continuam fora até o tenant escolher "Personalizado".
-  if (agente.base_mode === "native") {
-    return nome && nome !== "Franz" ? linhas.join("\n") : null;
-  }
-  if (agente.objective) {
+  if (!nativo && agente.objective) {
     const objetivo: Record<string, string> = {
       qualify_only: "Qualificar o lead e passar para o humano — não tente fechar a venda.",
       sell_until_close: "Vender até fechar: conduzir o lead até a compra.",
@@ -181,8 +193,10 @@ export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | nul
     };
     linhas.push(`Objetivo: ${objetivo[agente.objective] ?? agente.objective}.`);
   }
-  if (agente.personality?.trim()) linhas.push(`Personalidade: ${agente.personality.trim()}`);
-  if (agente.custom_knowledge?.trim()) {
+  if (!nativo && agente.personality?.trim()) {
+    linhas.push(`Personalidade: ${agente.personality.trim()}`);
+  }
+  if (!nativo && agente.custom_knowledge?.trim()) {
     linhas.push(
       `Conhecimento próprio do tenant (use para responder dúvidas): ${agente.custom_knowledge.trim()}`,
     );
@@ -192,13 +206,13 @@ export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | nul
     linhas.push("Regras aprendidas e aprovadas pelo tenant:");
     for (const regra of regras) linhas.push(`- ${regra}`);
   }
-  const gatilhos = gatilhosUteisDeHandoffDoTenant(config);
+  const gatilhos = nativo ? [] : gatilhosUteisDeHandoffDoTenant(config);
   if (gatilhos.length > 0) {
     linhas.push(
       `Passe a conversa para um humano quando o lead: ${gatilhos.join("; ")}. Estes gatilhos SOMAM-SE às guardas do CRM — a denylist e a guarda de robô continuam valendo e nunca são afrouxadas por esta config.`,
     );
   }
-  const horario = linhaDoHorarioDoTenant(config.schedule);
+  const horario = nativo ? null : linhaDoHorarioDoTenant(config.schedule);
   if (horario !== null) linhas.push(horario);
   if (linhas.length === 1) return null;
   return linhas.join("\n");
@@ -262,27 +276,51 @@ export function gatilhosUteisDeHandoffDoTenant(config: ConfigTenantFralib | null
  * 2. Bloco "CONFIGURACAO DO TENANT" anexado ao fim, quando houver o que
  *    customizar.
  *
- * Idempotente: com o marcador do bloco já no prompt, devolve o prompt como
- * está — a segunda aplicação não duplica o bloco nem re-substitui o nome.
- * Sem cópia ou com `base_mode native` → devolve o prompt BYTE-IDÊNTICO (a
- * mesma string).
+ * Idempotente: com o marcador do bloco já no prompt, não duplica o bloco
+ * nem re-substitui o nome. Sem cópia → prompt como está, EXCETO a
+ * apresentação "nome da FraLib", que sai sempre (regra do dono 14/dez,
+ * ver `semApresentacaoDaFraLib`). No nativo (`base_mode native`) o nome
+ * NÃO é substituído, mas o bloco com as regras aprovadas pelo tenant é
+ * anexado (ver `montarBlocoConfiguracaoDoTenant`).
  */
+/**
+ * Regra do dono (14/dez/2026): apresentação só com o nome — nada de
+ * "Franz da FraLib", "Gabriel, da FraLib", "Carlos Roberto aqui da
+ * FraLib". O prompt publicado e a memória da org podem trazer a frase
+ * antiga; ela é tirada da cópia em memória na carga, para TODOS os
+ * tenants, com ou sem cópia e com a flag `ativo` desligada (a flag manda
+ * na config do tenant, não nesta regra). Só a apresentação depois de um
+ * nome próprio sai: "SDR da FraLib" e "bem-vindo à FraLib" ficam.
+ */
+export function semApresentacaoDaFraLib(systemPrompt: string): string {
+  return systemPrompt
+    .replace(
+      /\b([A-ZÀ-Ú][a-zà-ú]+(?: [A-ZÀ-Ú][a-zà-ú]+)?)(?:,| aqui|, consultor aqui|, do time|, da equipe)? da FraLib\b/g,
+      "$1",
+    )
+    .replace(
+      /\b([A-ZÀ-Ú][a-zà-ú]+(?: [A-ZÀ-Ú][a-zà-ú]+)?) por aqui, da equipe da FraLib\b/g,
+      "$1 por aqui",
+    );
+}
+
 export function aplicarConfigDoTenantAoPrompt(
   systemPrompt: string,
   copia: ConfigTenantFralib | null,
 ): string {
-  if (copia === null) return systemPrompt;
-  if (systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) return systemPrompt;
+  const limpo = semApresentacaoDaFraLib(systemPrompt);
+  if (copia === null) return limpo;
+  if (limpo.includes(MARCADOR_BLOCO_DO_TENANT)) return limpo;
   const agente = copia.agent;
-  if (agente === undefined) return systemPrompt;
-  let prompt = systemPrompt;
+  if (agente === undefined) return limpo;
+  let prompt = limpo;
   const nome = agente.agent_name?.trim();
   if (nome && nome !== "Franz" && prompt.includes("Franz")) {
     prompt = prompt.replace(/\bFranz\b/g, nome);
   }
   const bloco = montarBlocoConfiguracaoDoTenant(copia);
   if (bloco !== null) prompt = `${prompt}\n\n${bloco}`;
-  return prompt;
+  return semApresentacaoDaFraLib(prompt);
 }
 
 /** Os gatilhos de handoff do admin, crus — quem mescla filtra as palavras comuns. */
@@ -572,25 +610,66 @@ export async function lerFollowUpDiasDaCampanha(
 }
 
 /**
- * Agente da campanha (SDR do tenant, `config.agent_id`) — ou null.
- * Fail-open como `lerFollowUpDiasDaCampanha`: sem campanha, sem agente
- * configurado ou com a leitura indisponível, devolve null e quem chama
- * cai para o mapa fixo por origem. Nunca lança.
+ * Agente da campanha (SDR do tenant, `config.agent_id`) + experimento A/B
+ * (`config.experimento_sdr`), numa leitura só. Fail-open: sem campanha ou
+ * leitura indisponível, devolve nulos e quem chama cai para o mapa fixo.
+ * Nunca lança.
  */
+export async function lerConfigAgenteDaCampanha(
+  pool: PoolQuery,
+  organizationId: string,
+  campaignId: string | null,
+): Promise<{ agentId: string | null; experimento: ExperimentoSdr | null }> {
+  if (!campaignId) return { agentId: null, experimento: null };
+  try {
+    const { rows } = await pool.query<{ config: Record<string, unknown> | null }>(
+      `SELECT config
+         FROM public.prospecting_campaigns
+        WHERE organization_id = $1 AND id = $2`,
+      [organizationId, campaignId],
+    );
+    const config = rows?.[0]?.config ?? null;
+    const agentId =
+      typeof config?.agent_id === "string" && config.agent_id.trim()
+        ? config.agent_id.trim()
+        : null;
+    return { agentId, experimento: lerExperimentoSdr(config) };
+  } catch {
+    return { agentId: null, experimento: null };
+  }
+}
+
 export async function lerAgenteDaCampanha(
   pool: PoolQuery,
   organizationId: string,
   campaignId: string | null,
 ): Promise<string | null> {
-  if (!campaignId) return null;
+  return (await lerConfigAgenteDaCampanha(pool, organizationId, campaignId)).agentId;
+}
+
+/**
+ * Garante o braço B da campanha (clone do SDR com o script de decisão sem
+ * risco) pela função do banco — provisiona na primeira abordagem
+ * `site_gerado` e religa a config se um start a tiver apagado. Tenant 2
+ * fica fora (regra do dono). Fail-open: função ausente/erro = segue só A,
+ * nunca derruba o enqueue.
+ */
+export async function garantirExperimentoSdr(
+  pool: PoolQuery,
+  organizationId: string,
+  campaignId: string | null,
+  tenantId: number,
+): Promise<ExperimentoSdr | null> {
+  if (!campaignId || tenantId === 2) return null;
   try {
-    const { rows } = await pool.query<{ agent_id: string | null }>(
-      `SELECT config->>'agent_id' AS agent_id
-         FROM public.prospecting_campaigns
-        WHERE organization_id = $1 AND id = $2`,
-      [organizationId, campaignId],
+    const { rows } = await pool.query<{ experimento: unknown }>(
+      `SELECT public.sdr_ab_ensure_org($1, $2, $3) AS experimento`,
+      [organizationId, campaignId, tenantId],
     );
-    return rows?.[0]?.agent_id?.trim() || null;
+    const bruto = rows?.[0]?.experimento;
+    return lerExperimentoSdr(
+      bruto && typeof bruto === "object" ? { experimento_sdr: bruto } : null,
+    );
   } catch {
     return null;
   }

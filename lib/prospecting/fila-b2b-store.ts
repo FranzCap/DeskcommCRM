@@ -1,16 +1,18 @@
+import { splitIntoBubbles } from '@/lib/agent-engine/agent/split-message';
 import type pg from "pg";
 import { randomUUID } from "node:crypto";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { assertServiceBoundarySupabase, readServiceBoundarySupabase } from "@/lib/atendimento/origem";
 import {
-  COLUNAS_DO_CONTATO,
-  motivoDoVetoDoContato,
-} from "./guard";
+  assertServiceBoundarySupabase,
+  readServiceBoundarySupabase,
+} from "@/lib/atendimento/origem";
+import { COLUNAS_DO_CONTATO, motivoDoVetoDoContato } from "./guard";
 import { ProspectingError } from "./provider";
 import { ehOperante, OrgNaoOperanteError } from "@/lib/organizacao/operante";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import {
+  BONUS_PRIORIDADE_FOLLOWUP,
   PRIORIDADE_POR_ORIGEM,
   resolverAgenteDaFila,
   gerarIdempotencyKey,
@@ -29,18 +31,30 @@ import {
   type FinalidadeFilaB2B,
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
+import { gravarEstadoAngulo, gravarEstadoAnguloContato } from "./angulo-sdr";
+import { loadChannelKnobs, recordSend } from "@/lib/agent-engine/pacing/store";
+import {
+  idadeOperacionalDoNumeroDias,
+  limiteDiarioEfetivoDaFila,
+  limiteVariadoDoDia,
+  TETO_ABORDAGENS_NOVAS_DIA,
+} from "./ritmo-da-esteira-fria";
+import {
+  completeTurnForEnrollment,
+  createPgAdminClient,
+  type TurnResult,
+} from "@/lib/followup/turn-bridge";
 import {
   carregarKnobsDaFila,
-  lerAgenteDaCampanha,
+  garantirExperimentoSdr,
+  lerConfigAgenteDaCampanha,
   lerFollowUpDiasDaCampanha,
   type KnobsDaFila,
 } from "./tenant-config-fralib";
+import { agenteDoEnqueue, agenteDoTick } from "./experimento-sdr";
 import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
 import { consultaPelaConexao } from "./whatsapp";
-import {
-  marcarAbordadoNoKanban,
-  registrarFollowUpEnviadoNoCard,
-} from "./fila-b2b-kanban";
+import { marcarAbordadoNoKanban, registrarFollowUpEnviadoNoCard } from "./fila-b2b-kanban";
 
 /** `KnobsDaFila` → o shape de janela que as regras puras esperam. */
 export function knobsDaFilaParaJanela(knobs: KnobsDaFila): ChannelKnobsJanela {
@@ -105,6 +119,73 @@ async function registrarRastroDaPonte(
   }
 }
 
+/**
+ * FILA ÚNICA (PR 4) — retorno da fila para a inscrição do fluxo.
+ *
+ * Best-effort SEMPRE: o desfecho do item (enviado/adiado/falho) já está
+ * gravado quando isto roda; derrubar o tick por causa do retorno trocaria um
+ * dado inconsistente por um envio perdido. Falha vira log + evento na fila.
+ * `createPgAdminClient(pool)` é o adapter certo (o tick fala pg puro);
+ * `assertServiceBoundary` lança — daí o catch obrigatório.
+ *
+ * Semântica dos kinds (divergências 3/4 da exploração):
+ * - `sent`: avança a inscrição para o próximo nó (match_reply estaciona em
+ *   waiting_reply no tick seguinte do motor, não aqui).
+ * - `deferred`: estaciona sem gastar o dead-man enquanto o item espera
+ *   janela/teto/lote/campanha.
+ * - `skipped`: CANCELA a inscrição inteira — só para falha DEFINITIVA do
+ *   item (decisão consciente: cadência com item morto não continua).
+ *   `cancelled/followup_respondido` NÃO chama isto: o inbound já move a
+ *   inscrição pelo caminho dele.
+ */
+async function retornarAoFluxo(
+  pool: pg.Pool,
+  item: {
+    id: string;
+    organization_id: string;
+    followup_enrollment_id?: string | null;
+    followup_node_id?: string | null;
+  },
+  result: TurnResult,
+  requestId: string,
+): Promise<void> {
+  if (!item.followup_enrollment_id || !item.followup_node_id) return;
+  try {
+    await completeTurnForEnrollment(
+      createPgAdminClient(pool),
+      item.organization_id,
+      item.followup_enrollment_id,
+      item.followup_node_id,
+      result,
+    );
+  } catch (err) {
+    const motivo = err instanceof Error ? err.message : String(err);
+    logger.warn("[fila-b2b] retorno ao fluxo falhou (best-effort)", {
+      organization_id: item.organization_id,
+      queue_item_id: item.id,
+      followup_enrollment_id: item.followup_enrollment_id,
+      kind: result.kind,
+      error: motivo,
+    });
+    await pool
+      .query(
+        `INSERT INTO public.prospecting_queue_events (organization_id, queue_item_id, event_type, request_id, payload)
+         VALUES ($1, $2, 'followup_feedback_falhou', $3, $4::jsonb)`,
+        [
+          item.organization_id,
+          item.id,
+          requestId,
+          JSON.stringify({
+            kind: result.kind,
+            enrollment_id: item.followup_enrollment_id,
+            erro: motivo,
+          }),
+        ],
+      )
+      .catch(() => {});
+  }
+}
+
 export interface EnqueueFilaB2BInput {
   organizationId: string;
   tenantId: number;
@@ -125,6 +206,10 @@ export interface EnqueueFilaB2BInput {
   indicacao?: Record<string, unknown> | null;
   /** Chave de idempotência explícita — a indicação usa a determinística `indicacao:{tenant}:{lead}:{telefone}`. */
   idempotencyKey?: string | null;
+  /** Fila única (PR 4): texto autoral do nó action/text do fluxo. Presente = o tick envia este texto, sem gerar via agente. */
+  textoFixo?: string | null;
+  followupEnrollmentId?: string | null;
+  followupNodeId?: string | null;
 }
 
 export interface EnqueueFilaB2BResult {
@@ -154,6 +239,10 @@ export interface ReservedQueueItem {
   /** Contexto da indicação (origem contato_indicado), como gravado no item. */
   indicacao: Record<string, unknown> | null;
   attempts: number;
+  texto_fixo?: string | null;
+  followup_enrollment_id?: string | null;
+  followup_node_id?: string | null;
+  created_at?: string | Date | null;
 }
 
 export interface SendBatchState {
@@ -230,29 +319,69 @@ export async function enfileirarItemFilaB2B(
       duracao_ms: Date.now() - startedAt,
       status: "rejected_tenant_origin",
     });
-    return { created: false, queueItemId: null, legalBasisId: null, reason: "tenant_origin_forbidden" };
+    return {
+      created: false,
+      queueItemId: null,
+      legalBasisId: null,
+      reason: "tenant_origin_forbidden",
+    };
   }
 
   const finalidade: FinalidadeFilaB2B = input.finalidade ?? "abordagem_inicial";
   const idempotencyKey =
     input.idempotencyKey ??
-    gerarIdempotencyKey(
-      input.tenantId,
-      input.origin,
-      input.leadId,
-      finalidade,
-    );
-  const priority = PRIORIDADE_POR_ORIGEM[input.origin];
+    gerarIdempotencyKey(input.tenantId, input.origin, input.leadId, finalidade);
+  // Follow-up passa primeiro (fila única, item 3): o bônus vale para todo
+  // follow-up — o da fila e o do fluxo — quando disputa o mesmo dia e o
+  // mesmo teto com uma abordagem. Itens já enfileirados não ganham o bônus
+  // retroativamente, só os novos.
+  const priority =
+    PRIORIDADE_POR_ORIGEM[input.origin] +
+    (finalidade === "followup" ? BONUS_PRIORIDADE_FOLLOWUP : 0);
 
   // O AGENTE VEM DA CAMPANHA (conserto multi-tenant): o SDR é o do próprio
   // tenant (`config.agent_id` da campanha do item); sem agente na campanha,
   // cai para o mapa fixo por origem. O agentId do chamador continua sem
   // mandar — a origem e a campanha decidem (foi assim que os 240 hunter
   // nasceram como SDR).
-  const agenteDaCampanha = input.campaignId
-    ? await lerAgenteDaCampanha(pool, input.organizationId, input.campaignId)
-    : null;
-  const agentId = resolverAgenteDaFila(agenteDaCampanha, input.origin);
+  const configCampanha = input.campaignId
+    ? await lerConfigAgenteDaCampanha(pool, input.organizationId, input.campaignId)
+    : { agentId: null, experimento: null };
+  const agenteDaCampanha = configCampanha.agentId;
+  // EXPERIMENTO A/B (22/dez): só site_gerado sorteia, estável por contato;
+  // follow-up herda o braço do item inicial. A primeira abordagem garante o
+  // clone B (provisiona/religa); desligado na config, não religa.
+  let experimento = configCampanha.experimento;
+  if (
+    input.origin === "site_gerado" &&
+    finalidade === "abordagem_inicial" &&
+    !experimento &&
+    input.campaignId
+  ) {
+    experimento = await garantirExperimentoSdr(
+      pool,
+      input.organizationId,
+      input.campaignId,
+      input.tenantId,
+    );
+  }
+  const agenteResolvido = resolverAgenteDaFila(agenteDaCampanha, input.origin);
+  const alocacao = agenteDoEnqueue({
+    origin: input.origin,
+    finalidade,
+    agenteResolvido,
+    agenteInformado: input.agentId ?? null,
+    experimento,
+    organizationId: input.organizationId,
+    contactId: input.contactId ?? null,
+    leadId: input.leadId,
+  });
+  // Texto fixo do fluxo não precisa de agente para ESCREVER (só como ator do
+  // envio): se a origem não resolve agente, o agentId do chamador (fonte de
+  // fila/campanha) vale em vez de recusar o item.
+  const agentId =
+    alocacao.agentId ?? (input.textoFixo ? (input.agentId ?? null) : null);
+  const varianteSdr = alocacao.variante;
   if (agentId === null) {
     logger.warn("[fila-b2b] origem sem agente; item recusado", {
       request_id: input.requestId,
@@ -265,7 +394,7 @@ export async function enfileirarItemFilaB2B(
     });
     return { created: false, queueItemId: null, legalBasisId: null, reason: "origem_sem_agente" };
   }
-  if (input.agentId && input.agentId !== agentId) {
+  if (input.agentId && input.agentId !== agentId && !varianteSdr) {
     logger.warn("[fila-b2b] agentId do chamador ignorado; vale o resolvido", {
       request_id: input.requestId,
       tenant_id: input.tenantId,
@@ -321,7 +450,12 @@ export async function enfileirarItemFilaB2B(
     const legalBasis = basisRes.rows[0];
     if (!legalBasis) {
       await client.query("ROLLBACK");
-      return { created: false, queueItemId: null, legalBasisId: null, reason: "legal_basis_missing" };
+      return {
+        created: false,
+        queueItemId: null,
+        legalBasisId: null,
+        reason: "legal_basis_missing",
+      };
     }
 
     const initialStatus = legalBasis.revoked_at ? "blocked_lgpd" : "pending";
@@ -367,8 +501,9 @@ export async function enfileirarItemFilaB2B(
       `INSERT INTO public.prospecting_queue_items (
          organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
          campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
-         site_url, legal_basis_id, idempotency_key, next_send_at, indicacao
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)
+         site_url, legal_basis_id, idempotency_key, next_send_at, indicacao,
+         texto_fixo, followup_enrollment_id, followup_node_id
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19, $20)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING id`,
       [
@@ -389,13 +524,21 @@ export async function enfileirarItemFilaB2B(
         idempotencyKey,
         input.nextSendAt ? input.nextSendAt.toISOString() : null,
         input.indicacao ? JSON.stringify(input.indicacao) : null,
+        input.textoFixo ?? null,
+        input.followupEnrollmentId ?? null,
+        input.followupNodeId ?? null,
       ],
     );
 
     const inserted = itemRes.rows[0];
     if (!inserted) {
       await client.query("COMMIT");
-      return { created: false, queueItemId: null, legalBasisId: legalBasis.id, reason: "duplicate_idempotency_key" };
+      return {
+        created: false,
+        queueItemId: null,
+        legalBasisId: legalBasis.id,
+        reason: "duplicate_idempotency_key",
+      };
     }
 
     await client.query(
@@ -408,7 +551,13 @@ export async function enfileirarItemFilaB2B(
         input.requestId,
         JSON.stringify({ origin: input.origin, reference: input.reference }),
         initialStatus === "blocked_lgpd" ? "blocked_lgpd" : "created",
-        JSON.stringify({ priority, origin: input.origin, finalidade, agent_id: agentId }),
+        JSON.stringify({
+          priority,
+          origin: input.origin,
+          finalidade,
+          agent_id: agentId,
+          ...(varianteSdr ? { experimento_sdr: "sdr_ab_saturacao_20261222", variante: varianteSdr } : {}),
+        }),
       ],
     );
 
@@ -442,16 +591,35 @@ export async function recuperarItensPresosEmReserved(
   organizationId: string,
   timeoutMinutes = 10,
 ): Promise<number> {
-  const res = await pool.query(
+  const res = await pool.query<{
+    id: string;
+    organization_id: string;
+    status: string;
+    followup_enrollment_id: string | null;
+    followup_node_id: string | null;
+  }>(
     `UPDATE public.prospecting_queue_items
      SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
          updated_at = now()
      WHERE organization_id = $1
        AND status = 'reserved'
        AND reserved_at < now() - ($2 || ' minutes')::interval
-     RETURNING id`,
+     RETURNING id, organization_id, status, followup_enrollment_id, followup_node_id`,
     [organizationId, String(timeoutMinutes)],
   );
+  // Item do fluxo que morreu preso: a inscrição não pode ficar em recheck até
+  // o dead-man. Falha definitiva = skipped (cancela a cadência, decisão
+  // consciente documentada na PR 4).
+  for (const row of res.rows ?? []) {
+    if (row.status === "failed" && row.followup_enrollment_id && row.followup_node_id) {
+      await retornarAoFluxo(
+        pool,
+        row,
+        { kind: "skipped", reason: "item_preso_reserved" },
+        "recuperacao-reserved",
+      );
+    }
+  }
   const count = res.rowCount ?? 0;
   if (count > 0) {
     logger.warn("[fila-b2b] itens presos em reserved recuperados", {
@@ -634,30 +802,110 @@ export async function avancarCadenciaAposEnvio(
  * campanha. Atingido o teto, o item volta para pending e tenta amanhã — o
  * teto NÃO falha o item: faltar envio por teto não é defeito do lead.
  *
- * Para subir o volume, muda-se o `daily_limit` na campanha (tela do CRM) —
- * nenhum número novo foi inventado aqui.
+ * O limite EFETIVO acompanha a escala de aquecimento do número
+ * (`limiteDiarioEfetivoDaFila`): a escala fria é piso que sobe com a idade,
+ * o teto do canal continua teto e valor maior posto na mão continua valendo.
  */
 export async function tetoDiarioAtingido(
   pool: pg.Pool,
   organizationId: string,
   campaignId: string,
 ): Promise<{ atingido: boolean; limite: number; enviados: number }> {
-  const limiteRes = await pool.query<{ daily_limit: string | null }>(
-    `SELECT config->>'daily_limit' AS daily_limit
-       FROM public.prospecting_campaigns
-      WHERE organization_id = $1 AND id = $2`,
+  // O teto conta abordagens NOVAS (dono, 23/dez/2026): follow-up não
+  // consome vaga do teto, mas quando o teto de novas bate ele também
+  // espera o dia seguinte — o volume frio total do número é o risco.
+  const limiteRes = await pool.query<{
+    daily_limit: string | null;
+    channel_session_id: string | null;
+    daily_message_limit: number | null;
+    phone_number: string | null;
+    primeiro_envio_da_fila: string | null;
+  }>(
+    `SELECT pc.config->>'daily_limit' AS daily_limit,
+            pc.channel_session_id,
+            cs.daily_message_limit,
+            cs.phone_number,
+            (SELECT min(q.sent_at)::text
+               FROM public.prospecting_queue_items q
+              WHERE q.organization_id = pc.organization_id
+                AND q.channel_session_id = pc.channel_session_id
+                AND q.sent_at IS NOT NULL) AS primeiro_envio_da_fila
+       FROM public.prospecting_campaigns pc
+       LEFT JOIN public.channel_sessions cs
+         ON cs.id = pc.channel_session_id AND cs.organization_id = pc.organization_id
+        AND cs.archived_at IS NULL
+      WHERE pc.organization_id = $1 AND pc.id = $2`,
     [organizationId, campaignId],
   );
   const bruto = Number(limiteRes.rows[0]?.daily_limit ?? 10);
-  const limite = Number.isFinite(bruto) && bruto > 0 ? Math.floor(bruto) : 10;
-  const enviadosRes = await pool.query<{ total: string }>(
-    `SELECT count(*)::text AS total
-       FROM public.prospecting_queue_items
-      WHERE organization_id = $1 AND campaign_id = $2 AND status = 'sent'
-        AND sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
-                        AT TIME ZONE 'America/Sao_Paulo'`,
-    [organizationId, campaignId],
-  );
+  const dailyLimitCampanha = Number.isFinite(bruto) && bruto > 0 ? Math.floor(bruto) : 10;
+  // O LIMITE ACOMPANHA A ESCALA DE AQUECIMENTO (dono, 14/dez/2026): o
+  // daily_limit nasce 10 e nunca sobe sozinho; a escala fria (5/13/25/50)
+  // vira piso que sobe com a idade do número, sem passar do teto do canal
+  // e sem rebaixar valor maior que o operador pôs na mão. A idade é a da
+  // OPERAÇÃO, não a do provisionamento (`idadeOperacionalDoNumeroDias`):
+  // number_activated_at nasce no cadastro e o QR pode ser escaneado dias
+  // depois — contar dali daria piso de número velho a número recém-ligado.
+  // Sem sessão na campanha, vale o daily_limit cortado no teto duro de
+  // 15 e variado por dia (dono, 23/dez/2026) — nenhum caminho passa de 15.
+  let limite = limiteVariadoDoDia({
+    tetoBase: Math.min(TETO_ABORDAGENS_NOVAS_DIA, dailyLimitCampanha),
+    chaveNumero: campaignId,
+    dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(
+      new Date(),
+    ),
+  });
+  const sessaoId = limiteRes.rows[0]?.channel_session_id ?? null;
+  if (sessaoId) {
+    const { knobs, numberActivatedAt } = await loadChannelKnobs(pool, organizationId, sessaoId);
+    // `::text` na consulta: o valor é string por construção, sem ramificar
+    // por transporte (régua de data da lista única, #3849).
+    const brutoPrimeiroEnvio = limiteRes.rows[0]?.primeiro_envio_da_fila ?? null;
+    const primeiroEnvio = brutoPrimeiroEnvio ? new Date(brutoPrimeiroEnvio) : null;
+    const idadeDias = idadeOperacionalDoNumeroDias({
+      numberActivatedAt,
+      primeiroEnvioDaFila:
+        primeiroEnvio && Number.isFinite(primeiroEnvio.getTime()) ? primeiroEnvio : null,
+      agora: new Date(),
+    });
+    limite = limiteDiarioEfetivoDaFila({
+      dailyLimitCampanha,
+      tetoDoCanal: limiteRes.rows[0]?.daily_message_limit ?? null,
+      knobs,
+      idadeDoNumeroDias: idadeDias,
+      // Variação por número e dia (dono, 23/dez/2026): nunca o mesmo
+      // limite dois dias seguidos. Sem telefone na sessão, a chave é a
+      // própria sessão — ainda varia, só não agrupa sessões do número.
+      chaveNumero: limiteRes.rows[0]?.phone_number ?? sessaoId,
+      dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(
+        new Date(),
+      ),
+    });
+  }
+  // A contagem é POR NÚMERO, não por campanha: sessões diferentes do
+  // mesmo telefone (ex.: SDR e central no mesmo número) somam no mesmo
+  // teto de abordagens novas. Sem telefone, conta a campanha.
+  const telefone = limiteRes.rows[0]?.phone_number ?? null;
+  const enviadosRes = telefone
+    ? await pool.query<{ total: string }>(
+        `SELECT count(*)::text AS total
+           FROM public.prospecting_queue_items q
+           JOIN public.channel_sessions cs ON cs.id = q.channel_session_id
+          WHERE cs.phone_number = $1 AND q.status = 'sent'
+            AND q.finalidade = 'abordagem_inicial'
+            AND q.sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                            AT TIME ZONE 'America/Sao_Paulo'`,
+        [telefone],
+      )
+    : await pool.query<{ total: string }>(
+        `SELECT count(*)::text AS total
+           FROM public.prospecting_queue_items
+          WHERE organization_id = $1 AND campaign_id = $2 AND status = 'sent'
+            AND finalidade = 'abordagem_inicial'
+            AND sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                            AT TIME ZONE 'America/Sao_Paulo'`,
+        [organizationId, campaignId],
+      );
   const enviados = Number(enviadosRes.rows[0]?.total ?? 0);
   return { atingido: enviados >= limite, limite, enviados };
 }
@@ -679,6 +927,34 @@ export async function agendarFollowUpFilaB2B(
   requestId: string,
   agora: Date = new Date(),
 ): Promise<EnqueueFilaB2BResult> {
+  // DEDUP ESTENDIDO (fila única, item 3): o fluxo já está acompanhando este
+  // contato — um follow-up da fila seria o SEGUNDO follow-up sobre ele, com
+  // texto e ritmo diferentes. Não lança: o chamador já trata `created:false`
+  // como `ignorados` (varredura) ou warn (passo 7 do tick).
+  if (item.contact_id) {
+    const emAndamento = await pool.query<{ um: number }>(
+      `SELECT 1 AS um FROM public.followup_enrollments
+        WHERE organization_id = $1 AND contact_id = $2
+          AND status IN ('active', 'waiting_reply', 'paused_handoff')
+        LIMIT 1`,
+      [item.organization_id, item.contact_id],
+    );
+    if (emAndamento.rows.length > 0) {
+      logger.warn("[fila-b2b] follow-up não agendado: contato com enrollment vivo no fluxo", {
+        organization_id: item.organization_id,
+        queue_item_id: item.id,
+        lead_id: item.lead_id,
+        contact_id: item.contact_id,
+        request_id: requestId,
+      });
+      return {
+        created: false,
+        queueItemId: null,
+        legalBasisId: null,
+        reason: "followup_em_andamento_no_fluxo",
+      };
+    }
+  }
   const [dias, knobs] = await Promise.all([
     lerFollowUpDiasDaCampanha(pool, item.organization_id, item.campaign_id),
     carregarKnobsDaFilaParaTick(pool, item.organization_id, item.channel_session_id),
@@ -868,7 +1144,28 @@ export async function reservarProximoItemFilaB2B(
            AND (q.next_send_at IS NULL OR q.next_send_at <= now())
            AND (c.id IS NULL OR c.status = 'running')
            AND (s.id IS NULL OR s.status = 'WORKING')
-         ORDER BY q.priority DESC, q.created_at ASC
+           -- NUNCA OS DOIS NO MESMO DIA (fila única, item 3): se o contato
+           -- já recebeu o OUTRO tipo hoje (abordagem ou follow-up), o item
+           -- fica para amanhã — sem reservar à toa (não queima attempts).
+           -- O corte de dia é o mesmo de tetoDiarioAtingido
+           -- (America/Sao_Paulo). Contato NULL nunca casa (= com NULL).
+           AND NOT EXISTS (
+             SELECT 1 FROM public.prospecting_queue_items outro
+              WHERE outro.organization_id = q.organization_id
+                AND outro.contact_id = q.contact_id
+                AND outro.id <> q.id
+                AND outro.status = 'sent'
+                AND outro.finalidade <> q.finalidade
+                AND outro.sent_at >= ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp
+                                     AT TIME ZONE 'America/Sao_Paulo'
+           )
+         -- PRIORIDADE É DOS NOVOS (dono, 14/dez/2026): abordagem inicial
+         -- sai ANTES do follow-up. O bônus +100 do follow-up (item 3 da fila
+         -- única) fazia o follow-up comer o teto diário inteiro e a
+         -- abordagem de site novo morrer de fome — medido: dia só de
+         -- follow-up com dezenas de abordagens vencidas esperando. Dentro
+         -- de cada finalidade, prioridade e antiguidade mandam como antes.
+         ORDER BY (q.finalidade = 'followup') ASC, q.priority DESC, q.created_at ASC
          FOR UPDATE OF q SKIP LOCKED
          LIMIT 1
        )
@@ -881,7 +1178,8 @@ export async function reservarProximoItemFilaB2B(
        WHERE q.id = c.id
        RETURNING q.id, q.organization_id, q.tenant_id, q.lead_id, q.origin, q.finalidade, q.priority,
                  q.campaign_id, q.channel_session_id, q.agent_id, q.contact_id,
-                 q.conversation_id, q.site_url, q.external_id, c.reference, q.attempts, q.indicacao`,
+                 q.conversation_id, q.site_url, q.external_id, c.reference, q.attempts, q.indicacao,
+                 q.texto_fixo, q.followup_enrollment_id, q.followup_node_id, q.created_at`,
       [organizationId],
     );
     const item = res.rows[0] ?? null;
@@ -952,7 +1250,7 @@ export async function revogarBaseLegalPorOptOut(
        SET status = 'optout',
            updated_at = now()
        WHERE tenant_id = $1 AND lead_id = $2 AND status IN ('pending', 'reserved', 'failed')
-       RETURNING id, organization_id`,
+       RETURNING id, organization_id, followup_enrollment_id, followup_node_id`,
       [tenantId, leadId],
     );
     for (const item of items.rows) {
@@ -964,6 +1262,21 @@ export async function revogarBaseLegalPorOptOut(
       );
     }
     await client.query("COMMIT");
+    for (const item of items.rows as Array<{
+      id: string;
+      organization_id: string;
+      followup_enrollment_id: string | null;
+      followup_node_id: string | null;
+    }>) {
+      if (item.followup_enrollment_id && item.followup_node_id) {
+        await retornarAoFluxo(
+          pool,
+          item,
+          { kind: "skipped", reason: `optout: ${reason}` },
+          requestId,
+        );
+      }
+    }
     return items.rowCount ?? 0;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
@@ -1045,7 +1358,7 @@ export async function validarEnvioItemFilaB2B(
     throw new ProspectingError("dados_de_envio_incompletos", 409);
   }
 
-  const [campaign, contact, conversation, organizacao, fonteFila] = await Promise.all([
+  const [campaign, contact, conversation, organizacao, fonteFila, estadoDoLead] = await Promise.all([
     db
       .from("prospecting_campaigns")
       .select("status")
@@ -1076,6 +1389,15 @@ export async function validarEnvioItemFilaB2B(
       .from("webhook_sources")
       .select("fila_b2b_tenant_id")
       .eq("fila_b2b_campaign_id", item.campaign_id)
+      .maybeSingle(),
+    // A marca de PERDIDO do agente (`lead_state.stage='lost'`): a segunda rede
+    // do cancelamento na marcação — cobre o item que nasceu depois dela ou
+    // que já estava `reserved` quando ela aconteceu.
+    db
+      .from("lead_state")
+      .select("stage")
+      .eq("organization_id", item.organization_id)
+      .eq("contact_id", item.contact_id)
       .maybeSingle(),
   ]);
 
@@ -1129,17 +1451,46 @@ export async function validarEnvioItemFilaB2B(
     conv.bot_silenced_until === "infinity" ||
     (conv.bot_silenced_until !== null && new Date(conv.bot_silenced_until) > new Date());
 
+  // PERDIDO NÃO RECEBE FOLLOW-UP (dono, 12/12/2026): quem recusou e foi
+  // marcado `lost` sai do follow-up e não volta. O cancelamento na marcação
+  // (`lead-state.ts`) mata o item pendente; esta leitura barra o que escapou
+  // dele (nasceu depois, ou já estava reservado). Só follow-up: a abordagem
+  // inicial não muda. Erro de leitura não barra sozinho — o veto do consent
+  // abaixo continua valendo, e queimar o item por falha transitória seria
+  // punir o lead por um defeito nosso.
+  if (
+    item.finalidade === "followup" &&
+    !estadoDoLead.error &&
+    (estadoDoLead.data as { stage?: string } | null)?.stage === "lost"
+  ) {
+    throw new ProspectingError("followup_lead_perdido", 409, "candidato");
+  }
+
   if (item.finalidade === "followup") {
     // FOLLOW-UP (2 dias depois do envio): a conversa TEM que ter a nossa
     // abordagem (`last_outbound_at`) e NÃO ter resposta (`last_inbound_at`).
     // Respondeu → o follow-up está obsoleto e é CANCELADO — o tick traduz
     // `followup_respondido` para `cancelled`, não `failed`: responder não é
     // defeito do item. Sem a abordagem anterior, não há o que acompanhar.
-    if (conv.last_inbound_at !== null) {
+    //
+    // ITEM DO FLUXO (fila única, PR 4): o contato do fluxo de silêncio TEM
+    // inbound antigo por construção (ele falou, a equipe respondeu, depois
+    // silenciou) — cancelar por qualquer `last_inbound_at` mataria todo
+    // toque. Para item vinculado, só cancela resposta DEPOIS que o item
+    // nasceu; e não se exige outbound anterior (o fluxo decide o toque).
+    // Humano no comando / conversa fechada / silenciada continuam barrando.
+    const vinculadoAoFluxo = Boolean(item.followup_enrollment_id);
+    const nasceuEm = item.created_at ? new Date(item.created_at).getTime() : null;
+    const respondeuDepoisDoItem =
+      conv.last_inbound_at !== null &&
+      (!vinculadoAoFluxo ||
+        nasceuEm === null ||
+        new Date(conv.last_inbound_at).getTime() > nasceuEm);
+    if (respondeuDepoisDoItem) {
       throw new ProspectingError("followup_respondido", 409, "candidato");
     }
     if (
-      conv.last_outbound_at === null ||
+      (!vinculadoAoFluxo && conv.last_outbound_at === null) ||
       conv.assigned_to_user_id !== null ||
       statusBloqueados.has(conv.status) ||
       silenciadoFuturo
@@ -1160,10 +1511,7 @@ export async function validarEnvioItemFilaB2B(
     internas: [],
     daEquipe: [],
   });
-  if (
-    veto &&
-    !(item.origin === "site_gerado" && veto.includes("Sem base legal (LGPD)"))
-  ) {
+  if (veto && !(item.origin === "site_gerado" && veto.includes("Sem base legal (LGPD)"))) {
     throw new ProspectingError(veto, 409);
   }
 }
@@ -1196,6 +1544,9 @@ export async function processarItemFilaB2BNoTick(
   const client = await pool.connect();
   let item: ReservedQueueItem | null = null;
   let batchState: SendBatchState | null = null;
+  // Depois que o envio é aceito e gravado, erro posterior (cadência/kanban)
+  // NÃO pode marcar o item failed nem cancelar a inscrição: a mensagem saiu.
+  let envioAceito = false;
 
   try {
     // 3. Reserva do próximo item com lock
@@ -1224,6 +1575,12 @@ export async function processarItemFilaB2BNoTick(
          WHERE id = $1 AND organization_id = $2`,
         [item.id, organizationId, batchState.pauseUntil.toISOString()],
       );
+      await retornarAoFluxo(
+        pool,
+        item,
+        { kind: "deferred", until: batchState.pauseUntil, reason: "lote_em_pausa_anti_ban" },
+        requestId,
+      );
       return { processed: false, queueItemId: item.id, reason: "lote_em_pausa_anti_ban" };
     }
 
@@ -1235,13 +1592,31 @@ export async function processarItemFilaB2BNoTick(
          WHERE id = $1 AND organization_id = $2`,
         [item.id, organizationId, batchState.nextSendAt.toISOString()],
       );
-      return { processed: false, queueItemId: item.id, reason: "intervalo_entre_mensagens_anti_ban" };
+      await retornarAoFluxo(
+        pool,
+        item,
+        {
+          kind: "deferred",
+          until: batchState.nextSendAt,
+          reason: "intervalo_entre_mensagens_anti_ban",
+        },
+        requestId,
+      );
+      return {
+        processed: false,
+        queueItemId: item.id,
+        reason: "intervalo_entre_mensagens_anti_ban",
+      };
     }
 
     // 5. Execução do envio real — escrito pelo agente na hora (rewire)
     if (item.campaign_id && item.contact_id && item.conversation_id && item.channel_session_id) {
       const admin = createAdminClient();
-      const boundary = await readServiceBoundarySupabase(admin, organizationId, item.conversation_id);
+      const boundary = await readServiceBoundarySupabase(
+        admin,
+        organizationId,
+        item.conversation_id,
+      );
       await assertServiceBoundarySupabase(admin, boundary);
 
       await validarEnvioItemFilaB2B(admin, item);
@@ -1251,15 +1626,39 @@ export async function processarItemFilaB2BNoTick(
       // na campanha, cai para o mapa fixo por origem. O agent_id gravado no
       // item NÃO decide — os itens antigos carregam o 22222222 e se curam
       // sozinhos na próxima tentativa, sem conserto de dados.
-      const agenteDaCampanha = item.campaign_id
-        ? await lerAgenteDaCampanha(pool, organizationId, item.campaign_id)
-        : null;
-      const agentId = resolverAgenteDaFila(agenteDaCampanha, item.origin);
+      // FILA ÚNICA (PR 4): item com texto fixo não precisa de agente para
+      // escrever nem das leituras do brief — o agente gravado no item (o da
+      // campanha, resolvido no enqueue) é o ator do envio.
+      const textoFixo = item.texto_fixo?.trim() ? item.texto_fixo : null;
+      const configCampanha =
+        !textoFixo && item.campaign_id
+          ? await lerConfigAgenteDaCampanha(pool, organizationId, item.campaign_id)
+          : { agentId: null, experimento: null };
+      const agenteDaCampanha = configCampanha.agentId;
+      const agenteResolvido = resolverAgenteDaFila(agenteDaCampanha, item.origin);
+      const agentId = textoFixo
+        ? (item.agent_id ?? agenteResolvido)
+        : agenteDoTick({
+            agenteGravado: item.agent_id,
+            agenteResolvido,
+            experimento: configCampanha.experimento,
+          });
       if (agentId === null) {
         await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
           erro: "origem_sem_agente",
         });
-        return { processed: true, queueItemId: item.id, status: "failed", reason: "origem_sem_agente" };
+        await retornarAoFluxo(
+          pool,
+          item,
+          { kind: "skipped", reason: "origem_sem_agente" },
+          requestId,
+        );
+        return {
+          processed: true,
+          queueItemId: item.id,
+          status: "failed",
+          reason: "origem_sem_agente",
+        };
       }
 
       // TETO DIÁRIO (rewire): a campanha já tem daily_limit; a fila passa a
@@ -1282,24 +1681,36 @@ export async function processarItemFilaB2BNoTick(
           enviados_hoje: teto.enviados,
           proxima_tentativa: proximaJanela.toISOString(),
         });
+        await retornarAoFluxo(
+          pool,
+          item,
+          { kind: "deferred", until: proximaJanela, reason: "teto_diario_atingido" },
+          requestId,
+        );
         return { processed: false, queueItemId: item.id, reason: "teto_diario_atingido" };
       }
 
-      // A MENSAGEM É ESCRITA PELO AGENTE NA HORA (rewire): nada de texto
-      // fixo. Se o modelo falhar, o item volta para pending e tenta em
-      // 15 min — nunca cai para o fallback genérico.
+      // A MENSAGEM É ESCRITA PELO AGENTE NA HORA (rewire) — EXCEÇÃO
+      // DECLARADA (fila única, PR 4): item com `texto_fixo` (nó action/text
+      // do fluxo) envia o texto autoral do fluxo, sem modelo, sem agente
+      // publicado e sem as leituras do brief. O texto NÃO passa pelo strip
+      // de URL do texto gerado: é do dono do fluxo e pode citar link.
+      // Item sem texto fixo: se o modelo falhar, volta para pending e tenta
+      // em 15 min — nunca cai para o fallback genérico.
       const primeiraMensagem =
-        item.finalidade === "followup"
+        !textoFixo && item.finalidade === "followup"
           ? await lerUltimaMensagemEnviada(pool, organizationId, item.conversation_id)
           : null;
       // Item indicado: o brief leva quem passou, de qual empresa e quem foi
       // indicado — composto do jsonb do item + título do lead + nome do
       // contato. Sem contexto, o brief segue pelo ramo normal (o site).
       const indicacao =
-        item.origin === "contato_indicado" && item.indicacao
+        !textoFixo && item.origin === "contato_indicado" && item.indicacao
           ? await comporIndicacaoParaBrief(pool, organizationId, item)
           : null;
-      const abordagem = await gerarAbordagemDaFila(pool, {
+      const abordagem = textoFixo
+        ? { ok: true as const, texto: textoFixo }
+        : await gerarAbordagemDaFila(pool, {
         organizationId,
         agentId,
         contactId: item.contact_id,
@@ -1309,7 +1720,13 @@ export async function processarItemFilaB2BNoTick(
         primeiraMensagem,
         ...(indicacao ? { indicacao } : {}),
         ...(item.finalidade === "followup"
-          ? { diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(pool, organizationId, item.campaign_id) }
+              ? {
+                  diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(
+                    pool,
+                    organizationId,
+                    item.campaign_id,
+                  ),
+                }
           : {}),
         requestId,
       });
@@ -1319,6 +1736,24 @@ export async function processarItemFilaB2BNoTick(
         // (foi assim que o 82 tentou 14 vezes sem erro gravado). O item
         // FALHA visível (status + evento com o motivo + log de erro) e pode
         // ser reenfileirado depois que a org ganhar um agente publicado.
+        // VALIDADOR DO ÂNGULO / SEM NOME: a mensagem NÃO sai (reescreveu uma
+        // vez e falhou de novo, ou tenant sem nome configurado). Item falha
+        // visível com o motivo — adiar 15 min regeneraria o mesmo defeito.
+        if (abordagem.reason === "validacao" || abordagem.reason === "sem_nome_agente") {
+          const erro =
+            abordagem.reason === "validacao"
+              ? `validacao_angulo:${(abordagem.motivos ?? []).map((m) => m.codigo).join(",")}`
+              : "sem_nome_agente";
+          await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, { erro });
+          logger.error("[fila-b2b] abordagem barrada pelo validador do ângulo; item marcado failed", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            campanha_id: item.campaign_id,
+            erro,
+          });
+          await retornarAoFluxo(pool, item, { kind: "skipped", reason: erro }, requestId);
+          return { processed: true, queueItemId: item.id, status: "failed", reason: erro };
+        }
         if (abordagem.reason === "sem_agente_publicado") {
           await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
             erro: "sem_agente_publicado",
@@ -1329,7 +1764,18 @@ export async function processarItemFilaB2BNoTick(
             campanha_id: item.campaign_id,
             agente_id: agentId,
           });
-          return { processed: true, queueItemId: item.id, status: "failed", reason: "sem_agente_publicado" };
+          await retornarAoFluxo(
+            pool,
+            item,
+            { kind: "skipped", reason: "sem_agente_publicado" },
+            requestId,
+          );
+          return {
+            processed: true,
+            queueItemId: item.id,
+            status: "failed",
+            reason: "sem_agente_publicado",
+          };
         }
         const adiado = calcularProximoEnvioNaJanela(agora, 900, janela);
         await pool.query(
@@ -1344,24 +1790,63 @@ export async function processarItemFilaB2BNoTick(
           motivo: abordagem.reason,
           proxima_tentativa: adiado.toISOString(),
         });
+        await retornarAoFluxo(
+          pool,
+          item,
+          { kind: "deferred", until: adiado, reason: "modelo_indisponivel" },
+          requestId,
+        );
         return { processed: false, queueItemId: item.id, reason: "modelo_indisponivel" };
       }
 
-      const msg = await sendMessageHandler(
-        admin,
-        {
-          organization_id: organizationId,
-          actor: { type: "ai_agent", id: agentId, role: "ai_operator" },
-          requestId,
-          serviceBoundary: boundary ?? undefined,
-          internalMessageId: item.id,
-        },
-        {
-          conversation_id: item.conversation_id,
-          type: "text",
-          body: abordagem.texto,
-        },
+      // CARIMBO DE PERTENCIMENTO (conserto 15/dez): o worker clássico carimba
+      // `ai_authorized_at` antes de abordar; a fila única não carimbava. Em
+      // canal allowlist/pertencimento (número compartilhado), a resposta do
+      // lead caía em `sem_autorizacao` e ninguém respondia — medido na The
+      // Vidros (tenant 6): abordada 12:57, respondeu 12:59, silêncio.
+      // Carimba ANTES do envio (a resposta pode chegar em segundos) e
+      // respeita a marca permanente: `ai_opt_out` casa 0 linhas e o item
+      // falha como candidato, sem enviar — mesma régua do worker clássico.
+      const carimbo = await pool.query<{ id: string }>(
+        `UPDATE public.contacts
+            SET ai_authorized_at = now(), ai_authorized_reason = $3, updated_at = now()
+          WHERE organization_id = $1 AND id = $2 AND ai_opt_out = false
+          RETURNING id`,
+        [organizationId, item.contact_id, `campanha:${item.campaign_id}`],
       );
+      if (!carimbo.rows[0]) {
+        throw new ProspectingError("A IA não pode atender este contato.", 409, "candidato");
+      }
+
+      // BOLHAS FÍSICAS (conserto 15/dez): a abertura do híbrido são 3 bolhas
+      // curtas no mesmo minuto, mas a fila mandava o corpo inteiro num envio
+      // só e o handler não fatia — saiu 1 bolha para Gabriel e Rudinei. No
+      // caminho SDR gerado (anguloPatch presente), cada parágrafo já
+      // dividido/validado sai como mensagem própria, em ordem. A 1ª leva a
+      // idempotência do item; as demais não repetem o id.
+      const bolhasDaAbordagem =
+        !textoFixo && abordagem.ok && abordagem.anguloPatch
+          ? splitIntoBubbles(abordagem.texto, Number.POSITIVE_INFINITY)
+          : [abordagem.texto];
+      const itemIdEnvio = item.id;
+      const conversaEnvio = item.conversation_id;
+      const enviarBolha = (body: string, primeira: boolean) =>
+        sendMessageHandler(
+          admin,
+          {
+            organization_id: organizationId,
+            actor: { type: "ai_agent", id: agentId, role: "ai_operator" },
+            requestId,
+            serviceBoundary: boundary ?? undefined,
+            ...(primeira ? { internalMessageId: itemIdEnvio } : {}),
+          },
+          {
+            conversation_id: conversaEnvio,
+            type: "text",
+            body,
+          },
+        );
+      const msg = await enviarBolha(bolhasDaAbordagem[0] ?? abordagem.texto, true);
 
       // BUG SENT × FAILED (H2O): o `sendMessageHandler` devolve a linha da
       // mensagem — e ela pode nascer `failed` (ex.: número sem WhatsApp).
@@ -1393,9 +1878,17 @@ export async function processarItemFilaB2BNoTick(
               { crmLeadId: leadDoItem, queueItemId: idDoItem },
               { tipo: "numero_sem_whatsapp" },
             );
-            await registrarRastroDaPonte(pool, organizationId, idDoItem, requestId, resultado.ok, "sem_whatsapp");
+            await registrarRastroDaPonte(
+              pool,
+              organizationId,
+              idDoItem,
+              requestId,
+              resultado.ok,
+              "sem_whatsapp",
+            );
           })().catch(() => {});
         }
+        await retornarAoFluxo(pool, item, { kind: "skipped", reason: motivo }, requestId);
         return { processed: true, queueItemId: item.id, status: "failed", reason: motivo };
       }
 
@@ -1417,11 +1910,81 @@ export async function processarItemFilaB2BNoTick(
           queue_item_id: item.id,
           status_no_canal: msg.status,
         });
+        await retornarAoFluxo(
+          pool,
+          item,
+          {
+            kind: "deferred",
+            until: new Date(agora.getTime() + 5 * 60_000),
+            reason: "mensagem_em_fila_no_canal",
+          },
+          requestId,
+        );
         return { processed: false, queueItemId: item.id, reason: "mensagem_em_fila_no_canal" };
+      }
+
+      // Bolhas seguintes: a 1ª já foi aceita, então falha aqui é abordagem
+      // parcial registrada — nunca reenvia o conjunto (duplicaria a 1ª).
+      for (const bolha of bolhasDaAbordagem.slice(1)) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        try {
+          const seguinte = await enviarBolha(bolha, false);
+          if (seguinte.status !== "sent" && seguinte.status !== "delivered" && seguinte.status !== "read") {
+            logger.warn("[fila-b2b] bolha seguinte da abordagem não confirmada; abordagem parcial", {
+              organization_id: organizationId,
+              queue_item_id: item.id,
+              status_no_canal: seguinte.status,
+            });
+            break;
+          }
+        } catch (err) {
+          logger.warn("[fila-b2b] bolha seguinte da abordagem lançou; abordagem parcial", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            error: err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160),
+          });
+          break;
+        }
       }
 
       const externalId = msg.external_id ?? msg.id ?? `sent-${randomUUID()}`;
       await registrarEnvioAceitoFilaB2B(pool, organizationId, item.id, externalId, requestId);
+      envioAceito = true;
+      // Estado por desfecho do ângulo: só agora, com o envio aceito no canal.
+      if (!textoFixo && abordagem.ok && abordagem.anguloPatch) {
+        // Indicado: estado no contato dele, não no card da empresa.
+        if (item.origin === "contato_indicado" && item.contact_id) {
+          await gravarEstadoAnguloContato(pool, organizationId, item.contact_id, abordagem.anguloPatch);
+        } else {
+          await gravarEstadoAngulo(pool, organizationId, item.lead_id, abordagem.anguloPatch);
+        }
+      }
+
+      // PACING_LEDGER (fila única, item 2): o envio da fila passa a contar
+      // no livro do número — sem isto os tetos do agente/fluxo seguiam cegos
+      // à fila (30 envios/dia geravam 1 linha no ledger). `abordagem: false`
+      // no follow-up para não gastar o teto de abordagem (`tetoSoAbordagem`
+      // / `followupDailyCap` contam o disparo certo). Best-effort: o envio
+      // já foi aceito; falhar aqui não pode derrubar o tick nem a cadência.
+      // Sem `channel_session_id` no item não há linha a escrever (o `recordSend`
+      // exige o uuid da sessão) — o envio segue sem contabilizar.
+      if (item.channel_session_id) {
+        try {
+          await recordSend(pool, organizationId, item.channel_session_id, agora, {
+            abordagem: item.finalidade !== "followup",
+          });
+        } catch (err) {
+          logger.warn("[fila-b2b] envio não contabilizado no pacing_ledger", {
+            organization_id: organizationId,
+            queue_item_id: item.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      // FILA ÚNICA (PR 4): a inscrição avança pelo retorno da fila — sem
+      // isto ela fica em recheck até o dead-man e o toque 2 nunca nasce.
+      await retornarAoFluxo(pool, item, { kind: "sent" }, requestId);
 
       // A CONVERSA NASCE GRUDADA NO AGENTE (rewire): grava o agente da
       // origem como ativo desde o envio — é o que faz a resposta voltar para
@@ -1488,13 +2051,27 @@ export async function processarItemFilaB2BNoTick(
             { crmLeadId: leadDoItem, queueItemId: idDoItem },
             { tipo: "followup_enviado" },
           );
-          await registrarRastroDaPonte(pool, organizationId, idDoItem, requestId, resultado.ok, "f1");
+          await registrarRastroDaPonte(
+            pool,
+            organizationId,
+            idDoItem,
+            requestId,
+            resultado.ok,
+            "f1",
+          );
         })().catch(() => {});
       }
 
       // 6. Avança o lote e programa o próximo envio com jitter humano
       // (ritmo dos knobs do canal: throttle + jitter)
-      const { proximoEnvio } = await avancarCadenciaAposEnvio(client, organizationId, channelSessionId, batchState, agora, knobs);
+      const { proximoEnvio } = await avancarCadenciaAposEnvio(
+        client,
+        organizationId,
+        channelSessionId,
+        batchState,
+        agora,
+        knobs,
+      );
 
       // Programa next_send_at no próximo item pendente da fila
       await pool.query(
@@ -1517,7 +2094,7 @@ export async function processarItemFilaB2BNoTick(
       // 7. Follow-up: `followup_days` depois do envio (knob da campanha,
       // default 2), se não responder. Só a abordagem agenda follow-up — o
       // follow-up não agenda outro.
-      if (item.finalidade === "abordagem_inicial") {
+      if (item.finalidade === "abordagem_inicial" && !item.followup_enrollment_id) {
         // O id vai para uma const antes do `.catch`: dentro do callback o
         // TypeScript não mantém o narrowing de `item` (que é nullable).
         const idDoItem = item.id;
@@ -1535,6 +2112,12 @@ export async function processarItemFilaB2BNoTick(
       await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
         erro: "dados_de_envio_incompletos",
       });
+      await retornarAoFluxo(
+        pool,
+        item,
+        { kind: "skipped", reason: "dados_de_envio_incompletos" },
+        requestId,
+      );
       return {
         processed: true,
         queueItemId: item.id,
@@ -1548,23 +2131,46 @@ export async function processarItemFilaB2BNoTick(
         // Organização parada: a porta de saída lança ANTES de qualquer envio.
         // O item volta a 'pending' sem contar tentativa nem registrar 'failed',
         // para que possa ser enviado normalmente quando a organização for reativada.
-        await pool.query(
+        await pool
+          .query(
           `UPDATE public.prospecting_queue_items
            SET status = 'pending', updated_at = now()
            WHERE id = $1 AND organization_id = $2`,
           [item.id, organizationId],
-        ).catch(() => {});
+          )
+          .catch(() => {});
+        await retornarAoFluxo(
+          pool,
+          item,
+          {
+            kind: "deferred",
+            until: new Date(agora.getTime() + 24 * 3600_000),
+            reason: "organizacao_nao_operante",
+          },
+          requestId,
+        );
         throw err;
       }
-      if (err instanceof ProspectingError && err.message === "followup_respondido") {
-        // O lead respondeu: o follow-up está obsoleto e é CANCELADO, não
-        // falho — e não é erro do tick: retorna, sem relançar.
+      if (
+        err instanceof ProspectingError &&
+        (err.message === "followup_respondido" || err.message === "followup_lead_perdido")
+      ) {
+        // O lead respondeu (ou foi marcado perdido): o follow-up está obsoleto
+        // e é CANCELADO, não falho — e não é erro do tick: retorna, sem relançar.
         await marcarStatusFilaB2B(pool, organizationId, item.id, "cancelled", requestId, {
-          motivo: "followup_respondido",
+          motivo: err.message,
         }).catch(() => {});
-        return { processed: true, queueItemId: item.id, status: "cancelled", reason: "followup_respondido" };
+        return {
+          processed: true,
+          queueItemId: item.id,
+          status: "cancelled",
+          reason: err.message,
+        };
       }
-      if (err instanceof ProspectingError && err.message === "campanha_pausada_ou_dados_indisponiveis") {
+      if (
+        err instanceof ProspectingError &&
+        err.message === "campanha_pausada_ou_dados_indisponiveis"
+      ) {
         // A CAMPANHA PAUSOU ENTRE A RESERVA E O ENVIO (o botão no admin, ou
         // o próprio tick na pausa automática): o item NÃO falhou — volta a
         // `pending` para a próxima rodada, quando a campanha voltar. Sem
@@ -1593,11 +2199,36 @@ export async function processarItemFilaB2BNoTick(
             queue_item_id: item.id,
             campanha_id: item.campaign_id,
           });
+          await retornarAoFluxo(
+            pool,
+            item,
+            {
+              kind: "deferred",
+              until: new Date(agora.getTime() + 24 * 3600_000),
+              reason: "campanha_pausada",
+            },
+            requestId,
+          );
           return { processed: false, queueItemId: item.id, reason: "campanha_pausada" };
         }
       }
       const errMsg = err instanceof Error ? err.message : String(err);
-      await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, { erro: errMsg }).catch(() => {});
+      if (envioAceito) {
+        // A mensagem saiu e o item já está sent: erro daqui para frente é da
+        // cadência/kanban, não do envio. Não marca failed, não cancela a
+        // inscrição — devolve sent e deixa o erro no log.
+        logger.error("[fila-b2b] erro depois do envio aceito; item segue sent", {
+          organization_id: organizationId,
+          queue_item_id: item.id,
+          error: errMsg,
+        });
+        await retornarAoFluxo(pool, item, { kind: "sent" }, requestId);
+        return { processed: true, queueItemId: item.id, status: "sent" };
+      }
+      await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
+        erro: errMsg,
+      }).catch(() => {});
+      await retornarAoFluxo(pool, item, { kind: "skipped", reason: errMsg }, requestId);
       logger.error("[fila-b2b] falha no envio real do item", {
         organization_id: organizationId,
         queue_item_id: item.id,
@@ -1609,4 +2240,3 @@ export async function processarItemFilaB2BNoTick(
     client.release();
   }
 }
-

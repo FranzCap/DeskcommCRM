@@ -45,6 +45,22 @@ import {
   runModelCall,
 } from "@/lib/agent-engine/edge/llm/run-model-call";
 import type { FinalidadeFilaB2B } from "./fila-b2b-regras";
+import { varianteDoPrompt } from "./experimento-sdr";
+import {
+  aberturaSdr,
+  blocoDoAngulo,
+  dividirEmBolhas,
+  fatosDoBrief,
+  gravarEstadoAngulo,
+  lerEstadoAngulo,
+  linhasDeDadosReais,
+  tiposFatoCitados,
+  validarMensagemAngulo,
+  type ContextoValidacao,
+  type EstadoDesfechoAngulo,
+  type FatosDoBrief,
+  type MotivoValidacao,
+} from "./angulo-sdr";
 
 /**
  * Teto de saída da abordagem: é 1–2 frases, não texto. Sem teto, um modelo
@@ -68,6 +84,10 @@ export interface DadosDoLeadParaAbordagem {
    * nada liberado — o brief segue exatamente como era antes.
    */
   camposDoNegocio: { label: string; valor: string }[];
+  /** Fatos conferidos do brief + estado do ângulo (peças 6–8). */
+  fatos: FatosDoBrief;
+  estadoAngulo: EstadoDesfechoAngulo | null;
+  customFields: Record<string, unknown>;
 }
 
 export interface IndicacaoParaBrief {
@@ -93,8 +113,12 @@ export interface GerarAbordagemInput {
 }
 
 export type GerarAbordagemResult =
-  | { ok: true; texto: string }
-  | { ok: false; reason: "sem_agente_publicado" | "modelo_indisponivel" | "vazio" };
+  | { ok: true; texto: string; anguloPatch?: Partial<EstadoDesfechoAngulo> }
+  | {
+      ok: false;
+      reason: "sem_agente_publicado" | "modelo_indisponivel" | "vazio" | "validacao" | "sem_nome_agente";
+      motivos?: MotivoValidacao[];
+    };
 
 /**
  * Lê o mínimo do lead para o brief: nome da empresa (contato, senão o título
@@ -122,12 +146,15 @@ export async function lerDadosDoLeadParaAbordagem(
     cidade: null,
     estado: null,
     camposDoNegocio: [],
+    fatos: fatosDoBrief(null),
+    estadoAngulo: null,
+    customFields: {},
   };
   try {
     const [contato, lead] = await Promise.all([
       contactId
-        ? pool.query<{ name: string | null; display_name: string | null; city: string | null; state: string | null }>(
-            `SELECT name, display_name, city, state FROM public.contacts
+        ? pool.query<{ name: string | null; display_name: string | null; city: string | null; state: string | null; custom_fields: Record<string, unknown> | null }>(
+            `SELECT name, display_name, city, state, custom_fields FROM public.contacts
               WHERE organization_id = $1 AND id = $2 LIMIT 1`,
             [organizationId, contactId],
           )
@@ -147,19 +174,33 @@ export async function lerDadosDoLeadParaAbordagem(
     ]);
     const c = contato.rows[0];
     const l = lead.rows[0];
-    // O mesmo recorte do bloco do negócio no turno de resposta: só o campo
-    // declarado no funil E marcado `ia_pode_ler: true`, só o preenchido.
+    // CONSERTO DO 0/13 (peça 6): o dado real do lead entra na abertura com a
+    // MESMA lista do turno de resposta (`DADOS_REAIS_DO_LEAD`), sem depender
+    // de `ia_pode_ler` do funil — em 81/82 o campo não estava liberado e a
+    // nota nunca chegava. Campo do funil fora da lista continua exigindo a
+    // marca (consentimento #4669); concorrente/tem_site só conferidos.
     const custom = l?.custom_fields ?? {};
+    const declarados = camposDoFunil(l?.pipeline_settings);
+    const liberados = camposLiberadosParaIa(declarados);
+    const chavesLiberadas = new Set(liberados.map((campo) => campo.key));
     const camposDoNegocio: { label: string; valor: string }[] = [];
-    for (const campo of camposLiberadosParaIa(camposDoFunil(l?.pipeline_settings))) {
+    for (const campo of liberados) {
+      if (campo.key === "concorrente" || campo.key === "tem_site") continue;
       const valor = valorLegivel(campo, custom[campo.key]);
       if (valor !== null) camposDoNegocio.push({ label: campo.label, valor });
+    }
+    for (const linha of linhasDeDadosReais(custom, chavesLiberadas)) {
+      camposDoNegocio.push({ label: linha.label, valor: linha.valor });
     }
     return {
       nomeEmpresa: (nomeDoContato(c) ?? l?.title?.trim()) || null,
       cidade: c?.city?.trim() || null,
       estado: c?.state?.trim() || null,
       camposDoNegocio,
+      fatos: { ...fatosDoBrief(custom), empresa: l?.title ?? nomeDoContato(c) },
+      // Indicado: estado mora no contato; card da empresa é o fallback.
+      estadoAngulo: lerEstadoAngulo(c?.custom_fields ?? {}) ?? lerEstadoAngulo(custom),
+      customFields: custom,
     };
   } catch (err) {
     // O brief sem nome ainda escreve uma abordagem (o agente usa o roteiro);
@@ -192,6 +233,8 @@ export async function comporIndicacaoParaBrief(
   const bruta = (item.indicacao ?? {}) as Record<string, unknown>;
   const indicadoPorNome =
     typeof bruta.indicado_por_nome === "string" ? bruta.indicado_por_nome.trim() : "";
+  const nomeIndicadoJsonb =
+    typeof bruta.nome_indicado === "string" ? bruta.nome_indicado.trim() : "";
   if (!indicadoPorNome) return null;
   try {
     const [lead, contato] = await Promise.all([
@@ -209,8 +252,8 @@ export async function comporIndicacaoParaBrief(
         : Promise.resolve({ rows: [] }),
     ]);
     const empresa = lead.rows[0]?.title?.trim() || "";
-    const nomeIndicado = nomeDoContato(contato.rows[0]) ?? "";
-    if (!empresa || !nomeIndicado) return null;
+    const nomeIndicado = nomeIndicadoJsonb || (nomeDoContato(contato.rows[0]) ?? "");
+    if (!empresa) return null;
     return { indicado_por_nome: indicadoPorNome, empresa, nome_indicado: nomeIndicado };
   } catch (err) {
     logger.warn("[fila-b2b] indicacao sem contexto para o brief; segue sem ela", {
@@ -225,6 +268,8 @@ export async function comporIndicacaoParaBrief(
 function montarBriefDaAbordagem(
   input: GerarAbordagemInput,
   dados: DadosDoLeadParaAbordagem,
+  nomeAgente: string | null,
+  variante: "A" | "B" = "A",
 ): string {
   // No item indicado, o contato do item é o INDICADO — o nome dele não é o
   // nome da empresa. A empresa vem da indicação, composta pelo tick.
@@ -240,6 +285,20 @@ function montarBriefDaAbordagem(
   for (const campo of dados.camposDoNegocio) {
     linhas.push(`${campo.label}: ${campo.valor}`);
   }
+  if (!dados.fatos.nota)
+    linhas.push("Sem nota conferida no brief: não invente elogio com número (registrado como abertura sem dado).");
+  linhas.push(
+    blocoDoAngulo({
+      nomeAgente,
+      estado: dados.estadoAngulo,
+      fatos: {
+        ...dados.fatos,
+        empresa: nomeEmpresa,
+        siteUrl: dados.fatos.siteUrl ?? input.siteUrl,
+      },
+      variante,
+    }),
+  );
   if (input.indicacao) {
     linhas.push(
       `Origem: contato_indicado — ${input.indicacao.indicado_por_nome} da ${input.indicacao.empresa} passou o contato de ${input.indicacao.nome_indicado} e disse que é ele quem decide.`,
@@ -249,7 +308,7 @@ function montarBriefDaAbordagem(
       linhas.push(`Site (CONTEXTO SEU — NÃO ESCREVA O LINK NA MENSAGEM): ${input.siteUrl}`);
     }
     linhas.push(
-      "Escreva a primeira mensagem seguindo o Estado 0 do seu roteiro, apresentando-se como quem foi indicado por essa pessoa.",
+      "Escreva a primeira mensagem seguindo o Estado 0 do seu roteiro, apresentando-se como quem foi indicado por essa pessoa. JÁ se sabe que o indicado é quem decide: nunca pergunte pelo responsável nem peça contato de outra pessoa.",
     );
   } else if (input.finalidade === "followup") {
     const dias =
@@ -267,7 +326,7 @@ function montarBriefDaAbordagem(
     );
     if (dados.camposDoNegocio.length > 0) {
       linhas.push(
-        "Use os dados do card acima (concorrente, avaliação) como o elemento novo — são dados reais deste lead; não invente outros.",
+        "Use um fato real do card acima como elemento novo (nome, cidade, nota/reviews, serviço/categoria); concorrente só se estiver conferido no card. Sem link sem autorização.",
       );
     }
   } else if (input.siteUrl) {
@@ -319,38 +378,91 @@ export async function gerarAbordagemDaFila(
 
   const dados = await lerDadosDoLeadParaAbordagem(pool, input.organizationId, input.contactId, input.leadId);
 
+  // Nome do agente configurado pelo tenant (peça 7): a cópia do admin vence;
+  // sem cópia/custom, vale o nome do agente publicado. Nunca "Franz" fixo —
+  // Franz só quando é o nome configurado daquele tenant (ex.: tenant 2/B2B).
+  let copia = null;
+  try {
+    copia = await carregarCopiaDoTenant(pool, input.organizationId);
+  } catch {
+    copia = null;
+  }
+  const nomeAgente =
+    (copia?.agent?.base_mode !== "native" ? copia?.agent?.agent_name?.trim() : null) ||
+    agent.agentName?.trim() ||
+    null;
+  const ehSdr = input.siteUrl !== null || dados.estadoAngulo !== null;
+  if (ehSdr && !nomeAgente) {
+    logger.warn("[fila-b2b] tenant sem nome de agente configurado; abordagem SDR não gerada", {
+      organization_id: input.organizationId,
+      lead_id: input.leadId,
+      request_id: input.requestId,
+    });
+    return { ok: false, reason: "sem_nome_agente" };
+  }
+
+  const variante = varianteDoPrompt(agent.systemPrompt);
+  // ABERTURA DO ROTEIRO (dono 22/dez): fato real primeiro, uma bolha só,
+  // texto do código, sem modelo e sem pitch de site/link/preço.
+  if (ehSdr && input.finalidade !== "followup") {
+    const empresa = input.indicacao?.empresa ?? dados.nomeEmpresa;
+    const textoAbertura = aberturaSdr(
+      empresa,
+      input.indicacao?.indicado_por_nome,
+      input.indicacao?.nome_indicado,
+      { ...dados.fatos, empresa },
+    );
+    const fatosCitados = tiposFatoCitados(textoAbertura, empresa, dados.fatos);
+    const agoraAbertura = new Date().toISOString();
+    return {
+      ok: true,
+      texto: textoAbertura,
+      anguloPatch: {
+        estado: 0,
+        abertura_em: agoraAbertura,
+        variante_sdr: variante,
+        ...(fatosCitados.length > 0
+          ? { fato_citado_em: agoraAbertura, fatos_citados: fatosCitados }
+          : {}),
+        ...(input.indicacao
+          ? {
+              indicado_por: input.indicacao.indicado_por_nome,
+              ...(input.indicacao.nome_indicado
+                ? {
+                    nome_indicado: input.indicacao.nome_indicado,
+                    dono_nome: input.indicacao.nome_indicado,
+                  }
+                : {}),
+              empresa_indicacao: input.indicacao.empresa,
+            }
+          : {}),
+      },
+    };
+  }
+
   // O bloco "CONFIGURACAO DO TENANT" e o nome template já vêm aplicados pelo
   // `loadPublishedAgentConfigById` — aqui só entra quando o loader não os
-  // trouxe (config dublada em teste, chamador futuro), pela MESMA função
-  // (`aplicarConfigDoTenantAoPrompt`): o marcador impede duplicar e a
-  // substituição do nome é idempotente. Sem cópia, com a flag desligada ou
-  // com `base_mode native`, nada muda. Fail-safe: a leitura nunca derruba o
-  // envio.
+  // trouxe, pela MESMA função; o marcador impede duplicar.
   let systemPrompt = agent.systemPrompt;
   if (!systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) {
-    try {
-      systemPrompt = aplicarConfigDoTenantAoPrompt(
-        systemPrompt,
-        await carregarCopiaDoTenant(pool, input.organizationId),
-      );
-    } catch {
-      // Sem bloco, o prompt publicado segue valendo.
-    }
+    systemPrompt = aplicarConfigDoTenantAoPrompt(systemPrompt, copia);
   }
 
   const system =
     `${systemPrompt}\n\n` +
     "[MODO ABORDAGEM DA FILA] Você está escrevendo UMA mensagem de WhatsApp para ESTA empresa, " +
     "para envio imediato. Gere só o texto da mensagem, sem aspas nem comentários. " +
-    "NUNCA inclua link, URL ou endereço de site — o link só sai depois, quando o cliente autorizar. " +
+    (ehSdr
+      ? "Siga o estado do brief: bolhas curtas separadas por linha em branco, uma ideia por bolha, " +
+        "no máximo uma pergunta por bolha. Link só se o estado do brief liberar, e só o link deste lead. "
+      : "NUNCA inclua link, URL ou endereço de site — o link só sai depois, quando o cliente autorizar. " +
+        "1 a 2 frases curtas, no máximo uma pergunta por vez, no seu tom. ") +
     "Escreva uma mensagem nova, própria para ESTA empresa (use o nome dela quando couber); " +
     "nada de texto genérico que serviria para qualquer empresa. " +
-    "1 a 2 frases curtas, no máximo uma pergunta por vez, no seu tom.";
+    "Apresente-se só pelo seu nome, sem nome de empresa depois dele.";
 
-  const messages: ModelMessage[] = [{ role: "user", content: montarBriefDaAbordagem(input, dados) }];
-
-  let texto: string;
-  try {
+  const brief = montarBriefDaAbordagem(input, dados, nomeAgente, variante);
+  const chamarModelo = async (messages: ModelMessage[]): Promise<string> => {
     const cfg = llmEdgeConfigFromEnv(env);
     const { result } = await runModelCall(pool, cfg, {
       tenantId: input.organizationId,
@@ -363,10 +475,13 @@ export async function gerarAbordagemDaFila(
       llmOverride: { provider: agent.provider, credentialId: agent.credentialId },
       maxOutputTokens: TETO_DE_SAIDA,
     });
-    texto = result.text ?? "";
+    return result.text ?? "";
+  };
+
+  let texto: string;
+  try {
+    texto = await chamarModelo([{ role: "user", content: brief }]);
   } catch (err) {
-    // Modelo fora do ar, orçamento estourado, timeout: o item volta para
-    // pending (o tick decide o próximo horário). NUNCA cai para texto fixo.
     logger.warn("[fila-b2b] modelo indisponível para escrever a abordagem", {
       organization_id: input.organizationId,
       agent_id: input.agentId,
@@ -377,7 +492,139 @@ export async function gerarAbordagemDaFila(
     return { ok: false, reason: "modelo_indisponivel" };
   }
 
-  const valido = validarTextoDaAbordagem(texto, input.siteUrl);
-  if (valido === null) return { ok: false, reason: "vazio" };
-  return { ok: true, texto: valido };
+  if (!ehSdr) {
+    const valido = validarTextoDaAbordagem(texto, input.siteUrl);
+    if (valido === null) return { ok: false, reason: "vazio" };
+    return { ok: true, texto: valido };
+  }
+
+  // VALIDADOR POR ESTADO (peça 8): falhou, reescreve UMA vez com o motivo e
+  // registra; falhou de novo, NÃO envia aquela mensagem e registra. Melhor
+  // não mandar do que mandar quebrado (link frio, nome errado, fato inventado).
+  const estadoAtual = dados.estadoAngulo;
+  const followupsFeitos = estadoAtual?.followups ?? [];
+  const ctx: ContextoValidacao = {
+    estado: input.finalidade === "followup" ? (estadoAtual?.estado ?? 0) : 0,
+    nomeAgente,
+    fatos: {
+      ...dados.fatos,
+      empresa: input.indicacao?.empresa ?? dados.nomeEmpresa,
+      siteUrl: dados.fatos.siteUrl ?? input.siteUrl,
+    },
+    variante,
+    linkAutorizado: Boolean(
+      estadoAtual?.quer_ver_em || estadoAtual?.preco_insistido_em,
+    ),
+    followup:
+      input.finalidade === "followup"
+        ? followupsFeitos.length === 0
+          ? "d2"
+          : followupsFeitos.length === 1
+            ? "d5"
+            : "d7"
+        : null,
+    dorJaMostrada: Boolean(estadoAtual?.dor_mostrada_em) || (estadoAtual?.estado ?? 0) >= 1,
+    linkJaEnviado: Boolean(estadoAtual?.link_enviado_em),
+    precoPedido: Boolean(estadoAtual?.preco_pedido_em),
+    precoInsistido: Boolean(estadoAtual?.preco_insistido_em),
+    recusou: Boolean(estadoAtual?.recusou_em),
+    encerrado: Boolean(estadoAtual?.encerrado_em),
+    aberturaFria: input.finalidade !== "followup",
+    valorCliente: estadoAtual?.valor_cliente ?? null,
+    recadoRoboDeixado: Boolean(estadoAtual?.recado_robo_em),
+    naoRepetirResponsavel: Boolean(
+      estadoAtual?.dono_confirmado_em ||
+        estadoAtual?.dono_nome ||
+        estadoAtual?.indicado_por ||
+        estadoAtual?.recado_atendente_em ||
+        input.indicacao,
+    ),
+    donoConfirmado: Boolean(estadoAtual?.dono_confirmado_em || input.indicacao),
+    // Objeção suave ainda sem contorno: follow-up pede permissão para
+    // mostrar sem custo, sem empurrar link.
+    objecaoSuave: Boolean(
+      input.finalidade === "followup" &&
+        estadoAtual?.objecao_em &&
+        !estadoAtual?.objecao_contornada_em,
+    ),
+  };
+  const limpar = (t: string): string => {
+    let limpo = t.trim();
+    if (limpo.length >= 2 && limpo.startsWith('"') && limpo.endsWith('"'))
+      limpo = limpo.slice(1, -1).trim();
+    return limpo.slice(0, TETO_DE_CARACTERES).trim();
+  };
+  const registrarValidacao = async (
+    motivos: MotivoValidacao[],
+    desfecho: "reescreveu" | "barrou",
+  ): Promise<void> => {
+    logger.warn("[fila-b2b] validador do ângulo barrou a mensagem", {
+      organization_id: input.organizationId,
+      lead_id: input.leadId,
+      request_id: input.requestId,
+      codigos: motivos.map((m) => m.codigo),
+      desfecho,
+    });
+    await gravarEstadoAngulo(pool, input.organizationId, input.leadId, {
+      validacao: [
+        ...(estadoAtual?.validacao ?? []),
+        { em: new Date().toISOString(), codigos: motivos.map((m) => m.codigo), desfecho },
+      ],
+    });
+  };
+
+  let candidato = dividirEmBolhas(limpar(texto));
+  let veredito = validarMensagemAngulo(candidato, ctx);
+  if (!veredito.ok) {
+    await registrarValidacao(veredito.motivos, "reescreveu");
+    try {
+      candidato = dividirEmBolhas(limpar(
+        await chamarModelo([
+          { role: "user", content: brief },
+          { role: "assistant", content: candidato },
+          {
+            role: "user",
+            content:
+              "A mensagem acima foi barrada antes do envio pelos motivos: " +
+              veredito.motivos.map((m) => m.mensagem).join(" ") +
+              " Reescreva a mensagem inteira corrigindo isso, no mesmo estado do brief. Só o texto da mensagem.",
+          },
+        ]),
+      ));
+    } catch {
+      return { ok: false, reason: "modelo_indisponivel" };
+    }
+    veredito = validarMensagemAngulo(candidato, ctx);
+    if (!veredito.ok) {
+      await registrarValidacao(veredito.motivos, "barrou");
+      return { ok: false, reason: "validacao", motivos: veredito.motivos };
+    }
+  }
+  if (candidato === "") return { ok: false, reason: "vazio" };
+
+  // Estado por desfecho gravado pelo tick SÓ após o envio aceito (aqui a
+  // mensagem ainda pode falhar no canal e o estado mentiria).
+  const agoraIso = new Date().toISOString();
+  const anguloPatch: Partial<EstadoDesfechoAngulo> =
+    input.finalidade === "followup"
+      ? {
+          estado: estadoAtual?.estado ?? 0,
+          followups: [...followupsFeitos, ctx.followup ?? "d2"],
+          fato_usado: ctx.followup ?? "d2",
+          variante_sdr: variante,
+          ...(() => {
+            const citados = tiposFatoCitados(
+              candidato,
+              input.indicacao?.empresa ?? dados.nomeEmpresa,
+              dados.fatos,
+            );
+            return citados.length > 0 && !estadoAtual?.fato_citado_em
+              ? { fato_citado_em: agoraIso, fatos_citados: citados }
+              : {};
+          })(),
+          ...(candidato.includes(ctx.fatos.siteUrl ?? "\0") ? { link_enviado_em: agoraIso } : {}),
+          ...(ctx.objecaoSuave ? { objecao_contornada_em: agoraIso } : {}),
+        }
+      : { estado: 0 };
+  return { ok: true, texto: candidato, anguloPatch };
 }

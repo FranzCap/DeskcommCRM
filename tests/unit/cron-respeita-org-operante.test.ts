@@ -284,18 +284,31 @@ describe("crons × organização parada", () => {
     const rota = join(DIR_CRON, "followup-flow-worker", "route.ts");
     const gate = join(RAIZ, "lib", "ai", "elegibilidade", "gate.ts");
     const envio = join(RAIZ, "lib", "followup", "enviar-texto-fixo.ts");
-    // Sem a aresta do envio (que também chega ao gate), a varredura sozinha sustenta o verde.
-    const semOEnvio: Ler = (c) => (c === envio ? "" : lerDoDisco(c));
-    expect(caminhoAteOFiltro(rota, semOEnvio, resolverNoDisco)).toEqual([
+    const ponte = join(RAIZ, "lib", "followup", "enfileirar-na-fila-b2b.ts");
+    const store = join(RAIZ, "lib", "prospecting", "fila-b2b-store.ts");
+    // A ponte da fila única (PR 4) também respeita a régua: o store chama ehOperante na
+    // validação do envio do item (validarEnvioItemFilaB2B), então a busca em largura acha
+    // esse caminho antes do silence-sweep. Isso é inventário novo legítimo, não furo.
+    expect(lerDoDisco(store)).toContain("ehOperante(");
+    const varredura = join(RAIZ, "lib", "followup", "silence-sweep.ts");
+    const semOEnvioNemAVarredura: Ler = (c) => (c === envio || c === varredura ? "" : lerDoDisco(c));
+    expect(caminhoAteOFiltro(rota, semOEnvioNemAVarredura, resolverNoDisco)).toEqual([rota, ponte, store]);
+    // Sem as arestas do envio (que também chega ao gate) e da ponte (que chega ao store),
+    // a varredura sozinha sustenta o verde — é isso que este teste prova.
+    const semOEnvioNemAPonte: Ler = (c) => (c === envio || c === ponte ? "" : lerDoDisco(c));
+    expect(caminhoAteOFiltro(rota, semOEnvioNemAPonte, resolverNoDisco)).toEqual([
       rota,
       join(RAIZ, "lib", "followup", "silence-sweep.ts"),
       gate,
     ]);
     // Sabotagem em memória: o gate deixa de chamar ehOperante (o import fica, sem uso). O envio
-    // segue importando OrgNaoOperanteError — e isso, sozinho, não mantém a rota verde.
+    // segue importando OrgNaoOperanteError — e isso, sozinho, não mantém a rota verde. As
+    // arestas do envio e da ponte seguem apagadas, senão o store sustentaria o verde e a
+    // sabotagem não provaria nada sobre a varredura.
     expect(lerDoDisco(gate)).toContain("ehOperante(");
     expect(lerDoDisco(envio)).toContain("OrgNaoOperanteError");
-    const gateSemFiltro: Ler = (c) => (c === gate ? lerDoDisco(c).replaceAll("ehOperante(", "Boolean(") : lerDoDisco(c));
+    const gateSemFiltro: Ler = (c) =>
+      c === gate ? lerDoDisco(c).replaceAll("ehOperante(", "Boolean(") : semOEnvioNemAPonte(c);
     expect(caminhoAteOFiltro(rota, gateSemFiltro, resolverNoDisco)).toBeNull();
   });
 

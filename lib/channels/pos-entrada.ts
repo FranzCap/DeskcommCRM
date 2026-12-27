@@ -815,7 +815,23 @@ async function aplicarSemInteresseDaProspeccao(admin: Admin, entrada: EntradaDeM
       return;
     }
     const conversa = data as { metadata?: unknown; assigned_to_user_id?: string | null } | null;
-    const campanhaId = campanhaDeProspeccaoDaConversa(conversa?.metadata);
+    let campanhaId = campanhaDeProspeccaoDaConversa(conversa?.metadata);
+    if (!campanhaId) {
+      // A conversa da FILA (SDR) não carrega a marca no metadata — quem a
+      // abriu foi um item da fila única, e o item prova a prospecção. Sem
+      // este caminho, o "não tenho interesse" do lead SDR não gravava nada
+      // (medido em produção: 0 conversas com a marca) e o follow-up seguia.
+      const { data: item } = await admin
+        .from("prospecting_queue_items")
+        .select("campaign_id")
+        .eq("organization_id", entrada.organizationId)
+        .eq("conversation_id", entrada.conversationId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      const doItem = (item as { campaign_id?: string | null } | null)?.campaign_id;
+      if (typeof doItem === "string" && doItem.trim() !== "") campanhaId = doItem;
+    }
     if (!campanhaId) return;
 
     const janela = await lerJanelaDaProspeccao(

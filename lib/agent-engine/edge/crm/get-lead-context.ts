@@ -18,6 +18,7 @@ import { isoLocalComOffset } from '@/lib/tempo/agora';
 import { logger } from '@/lib/logger';
 import { nomeDoContato } from '@/lib/contacts/rotulo-do-contato';
 import { lerRemetenteDeGrupo } from '@/lib/messaging/remetente-de-grupo';
+import { parseVcard } from '@/lib/messaging/contact-card';
 // A mesma régua de "primeiro nome" do balão (#4031): o rótulo do prompt e o da
 // tela saem iguais para a mesma pessoa.
 import { primeiroNomeDeQuemEnviou } from '@/lib/inbox/nome-no-balao';
@@ -283,10 +284,34 @@ interface HistoryRow {
  */
 const MODELO_FIXADO_DIAS = 30;
 
+/**
+ * A ABERTURA DA FILA ENTRA NO HISTÓRICO (vigia 09:27, 16/16 conversas): a
+ * abertura sai antes da primeira inbound, e `service_started_at` nasce na
+ * primeira inbound — a janela `outbound >= service_started_at` cortava a
+ * própria abertura que o lead está respondendo, e o agente re-perguntava o
+ * responsável sem ver que já tinha perguntado. A última outbound anterior
+ * ao atendimento, sem nenhuma inbound entre ela e o início do atendimento
+ * (é a mensagem aguardando esta resposta) e dentro de 30 dias, entra
+ * fixada igual ao modelo aprovado. Outbound de atendimento antigo já
+ * respondido NÃO volta: houve inbound depois dela.
+ */
+
 /** Ordem cronológica, sem a cópia fixada de um modelo que já está na janela. */
 export function historicoComOModeloFixado(linhasDaMaisNova: HistoryRow[]): HistoryRow[] {
   const naJanela = new Set(linhasDaMaisNova.filter((l) => !l.fixado && l.id).map((l) => l.id));
-  return linhasDaMaisNova.filter((l) => !(l.fixado && l.id && naJanela.has(l.id))).reverse();
+  // A mesma mensagem pode vir fixada duas vezes (modelo aprovado E abertura
+  // aguardando resposta): id repetido entra uma vez só.
+  const vistos = new Set<string>();
+  return linhasDaMaisNova
+    .filter((l) => {
+      if (l.fixado && l.id && naJanela.has(l.id)) return false;
+      if (l.id) {
+        if (vistos.has(l.id)) return false;
+        vistos.add(l.id);
+      }
+      return true;
+    })
+    .reverse();
 }
 
 /** Os `sent_via` que a tela rotula como uma PESSOA da equipe (`MessageBubble.senderLabel`). */
@@ -466,6 +491,22 @@ export async function getLeadContext(
                    and sent_at >= now() - make_interval(days => $4::int)
                  order by sent_at desc, id desc
                  limit 1)
+                union all
+                (select m.id, m.direction, m.type, m.body, m.media_url, m.media_storage_path, m.media_mime,
+                        m.media_derived_text, m.sent_at, m.metadata, m.sent_via, m.sent_by_user_id, m.sent_on_behalf_of_user_id, true as fixado
+                 from messages m
+                 join conversations c on c.organization_id = $1 and c.id = $2
+                 where m.organization_id = $1 and m.conversation_id = $2
+                   and m.direction = 'outbound'
+                   and m.sent_at < c.service_started_at
+                   and m.sent_at >= now() - make_interval(days => $4::int)
+                   and not exists (select 1 from messages i
+                     where i.organization_id = $1 and i.conversation_id = $2
+                       and i.direction = 'inbound'
+                       and i.sent_at > m.sent_at
+                       and i.sent_at < c.service_started_at)
+                 order by m.sent_at desc, m.id desc
+                 limit 1)
                ) h
                order by sent_at desc, id desc`,
               [input.tenantId, conversationId, knobs.historyLimit, MODELO_FIXADO_DIAS],
@@ -614,6 +655,22 @@ export interface CorpoDaMensagemRow {
  * `messages` para o prompt passa por aqui, senão a composição volta a divergir.
  */
 export function corpoDaMensagem(m: CorpoDaMensagemRow, verImagens = true): string {
+  // Cartão de contato passado pelo cliente: o vCard cru no histórico não diz
+  // ao modelo o que fazer com ele — medido em produção (14/12): o decisor foi
+  // passado e o agente só pediu o número de novo. O corpo vira nome + telefone
+  // legíveis com a instrução junto do dado.
+  if (m.type === 'contact' && m.direction !== 'outbound') {
+    const cartao = parseVcard(m.body);
+    if (cartao?.phone_number) {
+      const nome = cartao.name && cartao.name !== cartao.phone_number ? `${cartao.name}, ` : '';
+      return (
+        `[contato passado nesta conversa: ${nome}telefone ${cartao.phone_number}] ` +
+        'Se essa pessoa é o responsável/decisor, chame iniciar_abordagem_indicado com esse telefone e nome ' +
+        'neste turno e confirme aqui que você vai falar direto com ela. Não peça o número de novo.'
+      );
+    }
+    return '[contato passado nesta conversa, sem telefone legível]';
+  }
   // Agente que não vê imagens (9108): o aviso, nunca a descrição nem o `[image]`
   // cru. Com `[documento]` o agente já inventou o conteúdo de um PDF que nunca
   // leu (17/09, ver `MARCADOR_NAO_LIDA`); o aviso diz que chegou e que ele não viu.

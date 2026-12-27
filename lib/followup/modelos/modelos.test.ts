@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 
 import { triggerConfigSchema } from "@/lib/followup/api-schemas";
+import { DEFAULT_MAX_SILENCIO_MINUTOS } from "@/lib/followup/teto-de-silencio";
 import { DICIONARIO } from "@/lib/i18n/dicionario";
 import { flowGraphSchema } from "@/lib/followup/graph-schema";
 import { validateFlowForPublish } from "@/lib/followup/validate-publish";
@@ -53,6 +54,12 @@ describe("catálogo de modelos de follow-up", () => {
       expect(parsed.success ? null : parsed.error.issues).toBeNull();
       // A regra do arquivo de clínica: respondeu, o atendimento assume.
       expect(parsed.success && parsed.data.cancel_on_reply).toBe(true);
+    });
+
+    it("modelo de silêncio já nasce com o teto padrão de 30 dias (decisão do dono 10/dez/2026)", () => {
+      const cfg = modelo.gatilho({ stageId: ETAPA });
+      if (cfg.kind !== "silence") return;
+      expect(cfg.params.max_silence_minutes).toBe(DEFAULT_MAX_SILENCIO_MINUTOS);
     });
 
     it("`pedeEtapa` é exatamente quem usa gatilho de etapa — senão a tela não pergunta e o publish recusa", () => {

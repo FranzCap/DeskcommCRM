@@ -20,6 +20,7 @@ import {
   aplicarConfigDoTenantAoPrompt,
   carregarCopiaDoTenant,
   gatilhosDeHandoffDoTenant,
+  semApresentacaoDaFraLib,
 } from '@/lib/prospecting/tenant-config-fralib';
 import { PALAVRAS_COMUNS_SEM_FORCA_DE_HANDOFF } from './palavras-comuns-sem-forca-de-handoff';
 
@@ -685,21 +686,26 @@ export async function comBlocoDoTenant(
   organizationId: string,
   config: PublishedAgentConfig,
 ): Promise<PublishedAgentConfig> {
+  // Regra do dono (14/dez): apresentação só com o nome. Vale mesmo sem
+  // cópia ou com a flag desligada — a flag manda na config, não nisto.
+  const promptLimpo = semApresentacaoDaFraLib(config.systemPrompt);
+  const base =
+    promptLimpo === config.systemPrompt ? config : { ...config, systemPrompt: promptLimpo };
   try {
     const copia = await carregarCopiaDoTenant(db, organizationId);
-    if (copia === null) return config;
-    const systemPrompt = aplicarConfigDoTenantAoPrompt(config.systemPrompt, copia);
+    if (copia === null) return base;
+    const systemPrompt = aplicarConfigDoTenantAoPrompt(base.systemPrompt, copia);
     const extras = palavrasDePassagem(gatilhosDeHandoffDoTenant(copia));
     const handoffKeywords =
       extras.length > 0
         ? [...config.handoffKeywords, ...extras.filter((k) => !config.handoffKeywords.includes(k))]
         : config.handoffKeywords;
-    if (systemPrompt === config.systemPrompt && handoffKeywords === config.handoffKeywords) {
-      return config;
+    if (systemPrompt === base.systemPrompt && handoffKeywords === config.handoffKeywords) {
+      return base;
     }
     return { ...config, systemPrompt, handoffKeywords };
   } catch {
-    return config;
+    return base;
   }
 }
 

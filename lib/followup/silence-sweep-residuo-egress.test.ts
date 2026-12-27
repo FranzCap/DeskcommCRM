@@ -129,12 +129,15 @@ function conversa(opts: {
   };
 }
 
-/** Cinco conversas abertas: quatro silenciosas e uma que falou depois do corte. */
+/** Cinco conversas abertas: quatro silenciosas e uma que falou depois do corte.
+ * Os inbounds ficam DENTRO do teto padrão de silêncio de 30 dias (AGORA
+ * 2026-11-03 → teto a partir de 2026-10-04): fora dele, o contato é excluído
+ * pelo teto, não pela régua que cada caso mede. */
 const CINCO_CONVERSAS = [
-  conversa({ contactId: "c-a", conversationId: "conv-1", inbound: "2026-09-01T10:00:00.000Z" }),
-  conversa({ contactId: "c-b", conversationId: "conv-2", inbound: "2026-09-02T10:00:00.000Z" }),
-  conversa({ contactId: "c-c", conversationId: "conv-3", inbound: "2026-09-03T10:00:00.000Z" }),
-  conversa({ contactId: "c-d", conversationId: "conv-4", inbound: "2026-09-04T10:00:00.000Z" }),
+  conversa({ contactId: "c-a", conversationId: "conv-1", inbound: "2026-10-20T10:00:00.000Z" }),
+  conversa({ contactId: "c-b", conversationId: "conv-2", inbound: "2026-10-21T10:00:00.000Z" }),
+  conversa({ contactId: "c-c", conversationId: "conv-3", inbound: "2026-10-22T10:00:00.000Z" }),
+  conversa({ contactId: "c-d", conversationId: "conv-4", inbound: "2026-10-23T10:00:00.000Z" }),
   conversa({ contactId: "c-recente", conversationId: "conv-5", inbound: "2026-11-03T11:30:00.000Z" }),
 ];
 
@@ -219,7 +222,7 @@ describe("#4311 (resíduo) — a varredura não repete o mesmo trabalho por pont
       followup_flow_versions: [{ graph: GRAFO }],
       conversations: [
         ...CINCO_CONVERSAS,
-        conversa({ contactId: "c-interno", conversationId: "conv-6", inbound: "2026-09-05T10:00:00.000Z", tags: ["interno"] }),
+        conversa({ contactId: "c-interno", conversationId: "conv-6", inbound: "2026-10-24T10:00:00.000Z", tags: ["interno"] }),
       ],
       organizations: [{ id: ORG, status: "active", settings: SETTINGS_COM_TAG_INTERNA }],
     });
@@ -243,8 +246,8 @@ describe("#4311 (resíduo) — a varredura não repete o mesmo trabalho por pont
       followup_flow_versions: [{ graph: GRAFO }],
       conversations: [
         ...CINCO_CONVERSAS,
-        conversa({ contactId: "c-interno", conversationId: "conv-6", inbound: "2026-09-05T10:00:00.000Z", tags: ["interno"] }),
-        conversa({ contactId: "c-bloqueado", conversationId: "conv-7", inbound: "2026-09-06T10:00:00.000Z", bloqueado: true }),
+        conversa({ contactId: "c-interno", conversationId: "conv-6", inbound: "2026-10-24T10:00:00.000Z", tags: ["interno"] }),
+        conversa({ contactId: "c-bloqueado", conversationId: "conv-7", inbound: "2026-10-25T10:00:00.000Z", bloqueado: true }),
       ],
       organizations: [{ id: ORG, status: "active", settings: SETTINGS_COM_TAG_INTERNA }],
     });
@@ -278,8 +281,8 @@ describe("#4311 (resíduo) — a varredura não repete o mesmo trabalho por pont
       followup_flow_pointers: [ponteiro("p1")],
       followup_flow_versions: [{ graph: GRAFO }],
       conversations: [
-        conversa({ contactId: "c-silenciado-pela-ia", conversationId: "conv-1", inbound: "2026-09-01T10:00:00.000Z", silenciadoAte }),
-        conversa({ contactId: "c-livre", conversationId: "conv-2", inbound: "2026-09-01T10:00:00.000Z" }),
+        conversa({ contactId: "c-silenciado-pela-ia", conversationId: "conv-1", inbound: "2026-10-20T10:00:00.000Z", silenciadoAte }),
+        conversa({ contactId: "c-livre", conversationId: "conv-2", inbound: "2026-10-20T10:00:00.000Z" }),
       ],
       organizations: [{ id: ORG, status: "active", settings: {} }],
     });

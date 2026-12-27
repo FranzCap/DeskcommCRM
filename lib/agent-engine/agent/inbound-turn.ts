@@ -100,9 +100,28 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { moverLeadParaEtapaDeHandoff } from '@/lib/leads/handoff-stage-move';
 import { notificarEventoDaPonte } from '@/lib/prospecting/ponte-kanban-fralib';
 import {
+  carregarCopiaDoTenant,
   carregarModoDeRespostaDoTenant,
   resolverJanelaDeResposta,
 } from '@/lib/prospecting/tenant-config-fralib';
+import {
+  blocoDoAngulo,
+  carregarContextoAnguloPorContato,
+  dividirEmBolhas,
+  classificarRajadaAngulo,
+  ehContextoSdr,
+  ehCopiaLiteralDaUltimaSaida,
+  duvidaPendenteAngulo,
+  ehPedidoDeRepeticao,
+  gravarEstadoDoContexto,
+  inboundEhRoboAngulo,
+  mensagemSeguraAngulo,
+  tiposFatoCitados,
+  ultimaSaidaAntesDoInboundNovo,
+  validarMensagemAngulo,
+  type ContextoAnguloLead,
+} from '@/lib/prospecting/angulo-sdr';
+import { varianteDoPrompt } from '@/lib/prospecting/experimento-sdr';
 import { detectUrgencySignal } from '../guardrails/sinal-de-urgencia';
 import { buildNativeMediaParts } from './media-parts';
 import {
@@ -177,6 +196,7 @@ import {
   planejarConhecimentoDoTurno,
 } from './modo-de-conhecimento';
 import { buildOrigemBlock } from './abertura/origem-do-contato';
+import { carregarBlocoDoNegocio } from './negocio-do-followup';
 import { agendaNoFechamento } from './abertura/agenda-no-fechamento';
 import { applyScheduleFollowup, type FollowupWindowKnobs } from './schedule-followup';
 import { iniciarAbordagemIndicado } from './iniciar-abordagem-indicado';
@@ -313,6 +333,7 @@ import { capabilitiesOf } from '@/lib/channels/capabilities';
 import { renderTemplateBody } from '@/lib/channels/meta/render-template';
 import { esperarComoHumano, manterDigitando } from './atraso-humano';
 import { instrucaoDeBolhas, OK_KINDS, sendInBubbles, splitForSend } from './split-message';
+import { desempateBarraEsteTurno, tetoDeEnviosDoTurno } from './abordagem-inicial-central';
 import { semConteudoVisivel } from './conteudo-visivel';
 import { formatarParaWhatsApp } from './formato-whatsapp';
 import type { DisclosureMode } from '../guardrails/disclosure/template';
@@ -570,16 +591,17 @@ export const AGENT_TOOL_DEFS = {
   },
   iniciar_abordagem_indicado: {
     description:
-      'Quando alguém nesta conversa passou o contato do responsável/decisor: abre a abordagem com essa pessoa. ' +
-      'Cria o contato e a conversa dele, registra a indicação como base legal e enfileira a primeira mensagem na fila B2B, ' +
-      'que envia na janela e no ritmo da campanha. Use UMA vez por contato passado. ' +
-      'Se recusar (mesmo número, sem WhatsApp, já em abordagem), avise a pessoa nesta conversa e não insista.',
+      'Quando alguém nesta conversa passou o contato do responsável/decisor (cartão, número digitado, áudio ou imagem): ' +
+      'abre a abordagem com essa pessoa. Chame neste turno, sem pedir o número de novo (sem o nono dígito é normalizado aqui). ' +
+      'Enfileira a primeira mensagem na fila B2B, que envia na janela e no ritmo da campanha citando quem indicou. ' +
+      'Use UMA vez por contato; depois confirme aqui que vai falar direto com a pessoa indicada. ' +
+      'Se recusar (mesmo número, sem WhatsApp, já em abordagem), avise nesta conversa e não insista.',
     inputSchema: z.object({
       telefone: z
         .string()
         .min(8)
-        .describe('telefone do cartão passado, como aparece no vCard (com DDI/DDD quando houver)'),
-      nome: z.string().optional().describe('nome do cartão passado, como aparece no vCard'),
+        .describe('telefone do decisor como foi passado, com DDD quando houver'),
+      nome: z.string().optional().describe('nome do decisor, como foi passado'),
       mensagem_origem_id: z
         .string()
         .uuid()
@@ -2242,6 +2264,25 @@ export interface AgentTurnInput {
   channelSessionId: string;
   /** conversa do CRM — destino do send_message. */
   conversationId: string;
+  /**
+   * Teto de mensagens FÍSICAS só DESTE turno (abordagem inicial da central: 1).
+   * Só aperta o knob da instalação, nunca afrouxa — ver `tetoDeEnviosDoTurno`.
+   * Ausente = o knob global, como sempre.
+   */
+  maxSendsPerTurn?: number;
+  /**
+   * Este turno NÃO agenda retorno: `schedule_followup` (nativa e
+   * `crm_schedule_followup` do catálogo) sai do toolset, e a trava atravessa
+   * para o Operador enfileirado ao fim do turno. É ausência de ferramenta, não
+   * instrução de prompt — o modelo não agenda o que não enxerga.
+   */
+  semAgendarFollowup?: boolean;
+  /**
+   * Abordagem inicial da central de boas-vindas: o desempate do número
+   * compartilhado não barra este turno (ver `desempateBarraEsteTurno` em
+   * `abordagem-inicial-central.ts`). Inbound nunca passa isto.
+   */
+  abordagemInicialCentral?: boolean;
   /** Id da mensagem que criou o job inbound; não é usado por follow-ups. */
   inboundMessageId?: string;
   /**
@@ -2284,6 +2325,12 @@ export interface AgentTurnInput {
      * monta um ritual à mão (testes, follow-up, resposta de caso) não o calcula.
      */
     passagemBlock?: string;
+    /**
+     * O bloco do negócio/dado real do lead (`negocio-do-followup.ts`), já
+     * montado — '' na prévia/sandbox e quando não há card ou dado. Opcional
+     * pela razão de `passagemBlock`: quem monta um ritual à mão não o carrega.
+     */
+    negocioBlock?: string;
     /** Texto exato da mensagem que acordou este turno inbound. */
     currentInboundText?: string;
     /**
@@ -3159,6 +3206,14 @@ async function executarTurnoDoAgente(
         // falha dela não seguir o turno até o modelo.
         if (elegib.motivo === 'teto_do_visitante_anonimo' && liveJob().kind === 'inbound_turn') {
           escoltarTetoDoAnonimo = true;
+        } else if (!desempateBarraEsteTurno(elegib.motivo, input.abordagemInicialCentral)) {
+          // Abordagem inicial da central: o desempate do número compartilhado
+          // decide quem RESPONDE o inbound, não quem manda a boas-vindas de
+          // quem acabou de cadastrar. O turno segue com teto de 1 mensagem.
+          runLog.info('abordagem inicial segue apesar do desempate do número compartilhado', {
+            kind: liveJob().kind,
+            motivo: elegib.motivo,
+          });
         } else {
           runLog.info('turno pulado — conversa não elegível para IA', {
             kind: liveJob().kind,
@@ -4533,13 +4588,93 @@ async function executarTurnoDoAgente(
     knowledgeSourceIds: agentConfig?.knowledgeSourceIds ?? [],
     activeKbVersionId: agentConfig?.activeKbVersionId ?? null,
   });
-  const [notesIndexBlock, compromissosBlock, origemBlock, noteIdRows, indiceDeConhecimentoBlock] =
+  // Contexto/nome do ângulo VOLTAM na tupla do trilho (não por atribuição
+  // dentro do closure): atribuir num `let` de fora faz a análise de fluxo do
+  // TS enxergar só o `null` inicial e estreitar o uso posterior para `never`.
+  const [
+    notesIndexBlock,
+    compromissosBlock,
+    [origemBlock, negocioBlock, contextoAnguloInicial, nomeAgenteAngulo],
+    noteIdRows,
+    indiceDeConhecimentoBlock,
+  ] =
     await Promise.all([
       notasDaPrevia
         ? notasDaPrevia.bloco
         : buildNotesIndexBlock(pool, tenantId, leadId, deps.knobs.notesIndexMaxTokens),
       preview?.kind === 'sandbox' ? '' : buildCompromissosBlock(pool, tenantId, leadId, new Date()),
-      preview ? '' : buildOrigemBlock(pool, tenantId, leadId, new Date()),
+      // Origem e dado real do lead (cidade, avaliação, link do site gerado…)
+      // do card do negócio, em SÉRIE no mesmo trilho: sem o bloco do negócio o
+      // turno inbound falava genérico, porque o contexto do lead não lê
+      // `custom_fields` — mas trilho novo estouraria o teto de 4 consultas em
+      // voo do turno (tests/unit/turno-le-em-paralelo.test.ts). `leadId` é o
+      // contactId por valor (ver o aviso acima). Prévia/sandbox: blocos
+      // vazios. Falha de leitura vira bloco vazio dentro do próprio carregador.
+      preview
+        ? (['', '', null, null] as const)
+        : buildOrigemBlock(pool, tenantId, leadId, new Date()).then(
+            async (
+              origem,
+            ): Promise<
+              readonly [string, string, ContextoAnguloLead | null, string | null]
+            > => {
+              const negocio = await carregarBlocoDoNegocio(pool, tenantId, leadId, runLog);
+              // ÂNGULO HÍBRIDO (peças 6–8): nome do agente do tenant + estado
+              // por desfecho no brief do turno, igual ao da abertura. Mesmo
+              // trilho serial (teto de consultas em voo). Só em contexto SDR
+              // (site gerado/estado gravado) — conversa comum não muda.
+              const contexto = await carregarContextoAnguloPorContato(pool, tenantId, leadId);
+              if (!contexto || (!ehContextoSdr(contexto.custom) && !contexto.contatoIdEstado)) {
+                return [origem, negocio, null, null] as const;
+              }
+              const copia = await carregarCopiaDoTenant(pool, tenantId).catch(() => null);
+              const nomeAgente =
+                (copia?.agent?.base_mode !== 'native'
+                  ? copia?.agent?.agent_name?.trim()
+                  : null) ||
+                agentConfig?.agentName?.trim() ||
+                null;
+              // O bloco lê o estado JÁ atualizado com a resposta atual:
+              // classificar só depois (na gravação) fazia o modelo ler
+              // "Estado 0" no turno do "sou eu mesmo" e repetir o pedido
+              // do responsável. A gravação do patch segue no ponto de
+              // sempre, logo abaixo do trilho.
+              // Rajada inteira: "oi" + "sou o Carlos" classifica a
+              // apresentação, não só a primeira mensagem (vigia 09:27).
+              const textosRajada =
+                inboundsPendentes.length > 0
+                  ? inboundsPendentes
+                  : mensagemDoJob
+                    ? [mensagemDoJob]
+                    : [];
+              const patchPrevio =
+                textosRajada.length > 0
+                  ? classificarRajadaAngulo(
+                      textosRajada,
+                      contexto.estado,
+                      new Date().toISOString(),
+                    ).patch
+                  : null;
+              const varianteSdr = varianteDoPrompt(agentConfig?.systemPrompt);
+              const bloco = blocoDoAngulo({
+                nomeAgente,
+                estado: {
+                  estado: 0,
+                  ...(contexto.estado ?? {}),
+                  ...(patchPrevio ?? {}),
+                  variante_sdr: varianteSdr,
+                },
+                fatos: contexto.fatos,
+                variante: varianteSdr,
+              });
+              return [
+                origem,
+                negocio ? `${negocio}\n\n${bloco}` : bloco,
+                contexto,
+                nomeAgente,
+              ] as const;
+            },
+          ),
       preview
         ? null
         : pool
@@ -4559,6 +4694,9 @@ async function executarTurnoDoAgente(
           )
         : Promise.resolve(''),
     ]);
+  // `let`: o desfecho do inbound logo abaixo atualiza o estado em memória
+  // para o validador do send_message ler o estado já gravado.
+  let contextoAngulo: ContextoAnguloLead | null = contextoAnguloInicial;
   // Observabilidade da memória (Fase 2A): SÓ ids/contagens no log — headline/corpo
   // são PII e nunca saem do prompt. Prova auditável de que a memória durável do
   // lead entrou no contexto DESTE turno.
@@ -4568,6 +4706,37 @@ async function executarTurnoDoAgente(
       notes_count: noteIdRows.length,
       note_ids: noteIdRows.map((r) => r.id),
     });
+  }
+
+  // ÂNGULO HÍBRIDO: desfecho do inbound grava o estado (dono entrou, preço,
+  // já tem site, recusa, ocupado) ANTES do modelo escrever — o validador do
+  // send_message lê daqui. Robô usa a detecção existente (`ehRespostaDeRobo`
+  // sobre o histórico) somada à classificação conservadora do módulo.
+  let desfechoAngulo: ReturnType<typeof classificarRajadaAngulo>["desfecho"] = null;
+  let vetosAnguloNoTurno = 0;
+  // Contorno da objeção suave já saiu neste turno: a próxima bolha do
+  // mesmo turno não precisa repetir dor/link (o estado gravado só lê no
+  // turno seguinte).
+  let objecaoContornadaNoTurno = false;
+  if (!preview && contextoAngulo && mensagemDoJob) {
+    const rajada = classificarRajadaAngulo(
+      inboundsPendentes.length > 0 ? inboundsPendentes : [mensagemDoJob],
+      {
+        estado: 0,
+        ...(contextoAngulo.estado ?? {}),
+        variante_sdr: varianteDoPrompt(agentConfig?.systemPrompt),
+      },
+      new Date().toISOString(),
+    );
+    desfechoAngulo = rajada.desfecho;
+    const patch = rajada.patch;
+    if (patch) {
+      await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, patch);
+      contextoAngulo = {
+        ...contextoAngulo,
+        estado: { estado: 0, ...(contextoAngulo.estado ?? {}), ...patch },
+      };
+    }
   }
 
   // F4-07: STOP no CRM detectado no turno → cancela TODOS os follow-ups agendados do lead
@@ -4660,7 +4829,17 @@ async function executarTurnoDoAgente(
   // avança quando o envio de fato sai pro canal (send_message + send_template, bolhas
   // incluídas), nunca em veto de gate. Checar `seq` antes de tentar o próximo envio
   // barra o modelo sem gastar uma chamada de before-send à toa.
-  const maxSendsPerTurn = deps.knobs.maxSendsPerTurn ?? DEFAULT_MAX_SENDS_PER_TURN;
+  const maxSendsPerTurn = tetoDeEnviosDoTurno(
+    deps.knobs.maxSendsPerTurn ?? DEFAULT_MAX_SENDS_PER_TURN,
+    input.maxSendsPerTurn,
+  );
+  // SDR híbrido: o Estado 2 são 4 bolhas curtas no mesmo turno; o teto
+  // genérico de 3 juntava a última. Teto explícito do chamador (central de
+  // boas-vindas, 1 bolha) continua vencendo.
+  const maxSendsPerTurnSdr =
+    contextoAngulo && input.maxSendsPerTurn === undefined
+      ? Math.max(maxSendsPerTurn, 4)
+      : maxSendsPerTurn;
   // F3-11: estágio que o MODELO confirmou via update_lead_state neste turno (a máquina
   // F2-10 é a única porta). Comparado com a sugestão do classificador no fim → divergência.
   let confirmedStage: LeadStage | null = null;
@@ -4698,10 +4877,11 @@ async function executarTurnoDoAgente(
   //
   // Memo POR CORPO e por evidências, por turno (`memoizarPorCandidata`): os
   // fail-safes de vocabulário e de promessa re-rodam a cadeia com o MESMO texto.
-  const classificadorMemoizado = camadaLigada(
-    camadas.promessa_semantica,
-    deps.knobs.promiseSemantic?.enabled === true,
-  )
+  // SDR simplificado igual ao 8513 (15/dez): promessa semântica desligada no
+  // contexto SDR — mentira provada quem barra é o validador do ângulo.
+  const classificadorMemoizado =
+    !contextoAngulo &&
+    camadaLigada(camadas.promessa_semantica, deps.knobs.promiseSemantic?.enabled === true)
     ? memoizarPorCandidata((candidate: string) =>
         classifyPromise(
           pool,
@@ -5182,13 +5362,13 @@ async function executarTurnoDoAgente(
       execute: async ({ template_name, language, values }) => {
         tentativasDeEnvio += 1;
         if (falhaPermanenteNoTurno) return { ok: false, error: ERRO_DA_FALHA_PERMANENTE };
-        if (seq >= maxSendsPerTurn) {
+        if (seq >= maxSendsPerTurnSdr) {
           return {
             ok: false,
             error: {
               code: 'max_sends_per_turn',
               message:
-                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurn}). ` +
+                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurnSdr}). ` +
                 'NÃO envie mais nada agora — encerre o turno e espere a resposta do lead.',
             },
           };
@@ -5418,7 +5598,18 @@ async function executarTurnoDoAgente(
         // `**negrito**` de Markdown na tela do cliente. Antes de qualquer gate,
         // para que o corpo vazio, as bolhas e a pausa humana meçam o que sai.
         // Ver `formato-whatsapp.ts`.
-        const body = formatarParaWhatsApp(corpoDoModelo);
+        // SDR: o código divide em bolhas curtas antes de validar/enviar —
+        // parágrafo único do modelo não morre no validador nem sai numa
+        // bolha só. Fora do SDR, corpo intacto.
+        let body =
+          !preview && contextoAngulo
+            ? dividirEmBolhas(formatarParaWhatsApp(corpoDoModelo), {
+                despedida:
+                  desfechoAngulo === 'recusa' ||
+                  desfechoAngulo === 'encerramento' ||
+                  desfechoAngulo === 'objecao_repetida',
+              })
+            : formatarParaWhatsApp(corpoDoModelo);
         // O texto já existe mesmo se uma guarda barrar a candidata.
         if (input.historicoDoFollowup && !semConteudoVisivel(body)) {
           await input.historicoDoFollowup.registrar("gerada", numeroDaCandidata);
@@ -5444,6 +5635,208 @@ async function executarTurnoDoAgente(
                 'O texto da mensagem ficou vazio. Escreva a resposta de verdade e chame send_message de novo.',
             },
           };
+        }
+        // VALIDADOR DO ÂNGULO HÍBRIDO (peça 8), só em contexto SDR: bolha
+        // curta, link só após dor/preço insistido e só o deste lead, site só
+        // com link, sem promessa de topo, fato = brief, nome do tenant,
+        // recusa parada única, robô um recado, preço na escala, uma pergunta
+        // por bolha. 1º veto ensina com o motivo (o modelo reescreve UMA
+        // vez); persistiu, aquela mensagem NÃO sai e o motivo fica registrado
+        // no estado do lead. Conversa fora do SDR não passa por aqui.
+        if (!preview && contextoAngulo) {
+          // Humano depois da automática vence a detecção genérica de robô
+          // (vigia 16:27, Jump): dúvida direta nunca vira silêncio.
+          const inboundEhRobo = inboundEhRoboAngulo({
+            desfecho: desfechoAngulo,
+            mensagemDoJobEhRobo: mensagemDoJob
+              ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages)
+              : false,
+            estado: contextoAngulo.estado,
+          });
+          const estadoAng = contextoAngulo.estado;
+          const despedida =
+            (desfechoAngulo === 'recusa' ||
+              desfechoAngulo === 'encerramento' ||
+              // Objeção repetida depois do contorno: despedida única igual.
+              desfechoAngulo === 'objecao_repetida') &&
+            !estadoAng?.despedida_enviada_em;
+          // Atendente que se ofereceu para tratar (vigia 10:27): recado
+          // curto permitido, pitch barrado, nunca repetir o pedido de
+          // chamar o responsável.
+          const atendenteQueTrata =
+            desfechoAngulo === 'atendente_que_trata' ||
+            Boolean(estadoAng?.atendente_que_trata_em && !estadoAng?.dono_confirmado_em);
+          const recadoParaResponsavel =
+            inboundEhRobo ||
+            ((desfechoAngulo === 'atendente' || desfechoAngulo === 'atendente_que_trata') &&
+              !estadoAng?.recado_atendente_em &&
+              // Vigia 13:27: recado já deixado ao robô não sai de novo para
+              // a atendente que entrou depois oferecendo tratar.
+              !estadoAng?.recado_robo_em);
+          // Guarda anti-repetição literal (vigia 10:27): última saída do
+          // agente (bolhas do turno anterior) + lead respondeu algo novo
+          // depois dela. Link/repetição a pedido do lead não é barrado.
+          const ultimaSaida = ultimaSaidaAntesDoInboundNovo(
+            openingContext.context.messages,
+          );
+          const repeticaoPedidaPeloLead = inboundsPendentes.some(ehPedidoDeRepeticao);
+          const veredito = validarMensagemAngulo(body, {
+            estado: estadoAng?.estado ?? 0,
+            nomeAgente: nomeAgenteAngulo,
+            fatos: contextoAngulo.fatos,
+            dorJaMostrada: Boolean(estadoAng?.dor_mostrada_em) || (estadoAng?.estado ?? 0) >= 1,
+            linkJaEnviado: Boolean(estadoAng?.link_enviado_em),
+            precoPedido: Boolean(estadoAng?.preco_pedido_em),
+            precoInsistido: Boolean(estadoAng?.preco_insistido_em),
+            recusou: Boolean(estadoAng?.recusou_em) && !despedida,
+            encerrado: Boolean(estadoAng?.encerrado_em) && !despedida,
+            despedida,
+            // Confirmação automática também é robô (vigia 12:27): mesmo
+            // sem recado_robo_em gravado, nenhuma resposta sai neste turno.
+            recadoRoboDeixado:
+              (Boolean(estadoAng?.recado_robo_em) ||
+                desfechoAngulo === 'robo_confirmacao') &&
+              inboundEhRobo,
+            recadoParaResponsavel,
+            atendenteQueTrata,
+            recadoJaDeixado: Boolean(
+              estadoAng?.recado_atendente_em || estadoAng?.recado_robo_em,
+            ),
+            nomeEstranhado:
+              desfechoAngulo === 'nome_estranhado' ||
+              Boolean(estadoAng?.nome_estranhado_em),
+            duvidaDoLead: duvidaPendenteAngulo(desfechoAngulo, estadoAng),
+            // Primeira objeção suave (dono, 16/dez 14:45): o validador
+            // exige o contorno (dor, comparar sem custo, link real,
+            // próximo passo) e barra aceitar como fim/pedir link dele.
+            objecaoSuave:
+              !objecaoContornadaNoTurno &&
+              (desfechoAngulo === 'objecao_nao_precisa' ||
+                desfechoAngulo === 'objecao_nao_quero' ||
+                desfechoAngulo === 'objecao_resposta_vaga' ||
+                desfechoAngulo === 'ja_tem_site' ||
+                desfechoAngulo === 'site_em_criacao'),
+            etapaPesquisa: Boolean(
+              estadoAng?.dono_nome && !estadoAng?.pesquisa_mostrada_em,
+            ),
+            ultimasBolhasAgente: ultimaSaida.bolhas,
+            leadRespondeuDesdeUltimaSaida: ultimaSaida.leadRespondeu,
+            repeticaoPedidaPeloLead,
+            naoRepetirResponsavel: Boolean(
+              estadoAng?.dono_confirmado_em ||
+                estadoAng?.dono_nome ||
+                estadoAng?.indicado_por ||
+                estadoAng?.recado_atendente_em ||
+                estadoAng?.atendente_que_trata_em,
+            ),
+            humanoRespondeuDepoisDoRecado: !inboundEhRobo,
+            aberturaFria: false,
+            // Antes de o responsável confirmar, só "perfil no Google":
+            // pitch/site/link barrados mesmo com humano genérico ou
+            // atendente não classificado (vigia 16/dez). Quem abriu o
+            // assunto site/preço (confirmou sem site, pediu preço, já tem
+            // site) não é barrado; "quero ver" sozinho, sem confirmar o
+            // responsável, NÃO é exceção.
+            donoConfirmado:
+              Boolean(estadoAng?.dono_confirmado_em) ||
+              Boolean(estadoAng?.indicado_por) ||
+              desfechoAngulo === 'dono' ||
+              desfechoAngulo === 'nome_dono' ||
+              desfechoAngulo === 'dono_quer_ver' ||
+              desfechoAngulo === 'dono_preco' ||
+              desfechoAngulo === 'confirmou_sem_site' ||
+              desfechoAngulo === 'preco' ||
+              desfechoAngulo === 'ja_tem_site' ||
+              desfechoAngulo === 'site_em_criacao' ||
+              desfechoAngulo === 'objecao_nao_precisa' ||
+              desfechoAngulo === 'objecao_nao_quero' ||
+              desfechoAngulo === 'objecao_resposta_vaga',
+            valorCliente: estadoAng?.valor_cliente ?? null,
+            variante: varianteDoPrompt(agentConfig?.systemPrompt),
+            linkAutorizado: Boolean(
+              estadoAng?.quer_ver_em ||
+                estadoAng?.preco_insistido_em ||
+                desfechoAngulo === 'quer_ver' ||
+                desfechoAngulo === 'dono_quer_ver',
+            ),
+          });
+          if (!veredito.ok) {
+            vetosAnguloNoTurno += 1;
+            const codigos = veredito.motivos.map((m) => m.codigo);
+            runLog.warn('validador do ângulo barrou a mensagem do turno', {
+              codigos,
+              vetos: vetosAnguloNoTurno,
+            });
+            await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, {
+              validacao: [
+                ...(estadoAng?.validacao ?? []),
+                {
+                  em: new Date().toISOString(),
+                  codigos,
+                  desfecho: vetosAnguloNoTurno === 1 ? ('reescreveu' as const) : ('barrou' as const),
+                },
+              ],
+            });
+            if (vetosAnguloNoTurno === 1) {
+              return {
+                ok: false,
+                error: {
+                  code: 'validacao_angulo',
+                  message:
+                    'A mensagem foi barrada antes do envio: ' +
+                    veredito.motivos.map((m) => m.mensagem).join(' ') +
+                    ' Reescreva corrigindo isso e chame send_message de novo.',
+                },
+              };
+            }
+            // Silêncio para robô é a decisão certa (vigia 12:27): no 2º
+            // veto por segundo recado/confirmação automática, NADA sai —
+            // versão segura aqui seria falar com o robô de novo.
+            if (codigos.includes('segundo_recado_robo') && inboundEhRobo && !duvidaPendenteAngulo(desfechoAngulo, estadoAng)) {
+              runLog.warn('validador do ângulo: confirmação/robô sem resposta — silêncio, nada enviado', { codigos });
+              return {
+                ok: false,
+                error: {
+                  code: 'robo_confirmacao_silencio',
+                  message:
+                    'Quem respondeu foi o robô/menu (ou a confirmação automática de recado registrado): ' +
+                    'nenhuma mensagem foi enviada e nenhuma deve sair. Encerre o turno agora em silêncio, sem agradecer.',
+                },
+              };
+            }
+            // 2º veto NUNCA mata em silêncio (15/dez): sai a versão segura
+            // determinística da etapa, que avança sem mentira provada.
+            body = mensagemSeguraAngulo({
+              nomeAgente: nomeAgenteAngulo,
+              estado: estadoAng,
+              fatos: contextoAngulo.fatos,
+              recadoParaResponsavel,
+              despedida,
+              variante: varianteDoPrompt(agentConfig?.systemPrompt),
+            });
+            // Mas a segura também não pode ser cópia literal da última
+            // saída depois de o lead responder algo novo (vigia 10:27):
+            // duplicata não sai — mesmo padrão de ensino da duplicata no
+            // turno (near-dup logo abaixo): caminho novo ou encerra.
+            if (
+              ultimaSaida.leadRespondeu &&
+              !despedida &&
+              !repeticaoPedidaPeloLead &&
+              ehCopiaLiteralDaUltimaSaida(body, ultimaSaida.bolhas)
+            ) {
+              runLog.warn('validador do ângulo: segura seria cópia da última saída; duplicata não enviada', { codigos });
+              return {
+                ok: false,
+                error: {
+                  code: 'duplicate_suppressed',
+                  message:
+                    'A única versão segura desta etapa repetiria palavra por palavra a sua mensagem anterior, e ela NÃO foi reenviada. ' +
+                    'Responda ao que o lead acabou de dizer com um caminho novo, ou encerre o turno agora sem enviar.',
+                },
+              };
+            }
+            runLog.warn('validador do ângulo: 2º veto virou versão segura que avança', { codigos });
+          }
         }
         // DUPLICATA PRÓXIMA NO MESMO TURNO (near-dup): o corpo é quase idêntico a algo
         // que JÁ foi aceito e enviado NESTE turno, ou que está EM VOO agora (tool calls
@@ -5535,13 +5928,13 @@ async function executarTurnoDoAgente(
             vetos: falseEmptyInboundVetoCount,
           });
         }
-        if (seq >= maxSendsPerTurn) {
+        if (seq >= maxSendsPerTurnSdr) {
           return {
             ok: false,
             error: {
               code: 'max_sends_per_turn',
               message:
-                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurn}). ` +
+                `você já enviou ${seq} mensagens neste turno (teto: ${maxSendsPerTurnSdr}). ` +
                 'NÃO envie mais nada agora — encerre o turno e espere a resposta do lead.',
             },
           };
@@ -6005,12 +6398,15 @@ async function executarTurnoDoAgente(
               const sleep =
                 deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
               const jitter = () =>
-                // Piso no throttle anti-ban do número (1.2s default) — bolhas são
-                // mensagens físicas. Lê os knobs da CONEXÃO (throttle_ms + jitter_max_ms,
-                // 0499) e não o literal: desde a 0010 os dois já são configuração por
-                // número, e o call site estava cravando `1200 + rand*800` ignorando-a.
-                (pacingDoTurno?.knobs.throttleMs ?? 1200) +
-                Math.floor(Math.random() * (pacingDoTurno?.knobs.jitterMaxMs ?? 800));
+                // RESPOSTA a humano não dorme no throttle da fila (15/dez/2026):
+                // channel_knobs.throttle_ms carrega o ritmo de ABORDAGEM (180s no
+                // tenant 6) e vazava para entre bolhas da resposta, matando o
+                // avanço. Resposta usa só o piso físico 1,2s + jitter curto, igual
+                // aos demais tenants; follow-up/abordagem seguem nos knobs.
+                eResposta
+                  ? 1200 + Math.floor(Math.random() * 800)
+                  : (pacingDoTurno?.knobs.throttleMs ?? 1200) +
+                    Math.floor(Math.random() * (pacingDoTurno?.knobs.jitterMaxMs ?? 800));
               // A FRONTEIRA do envio (#4370, migration 9407): o `seq` da 1ª bolha
               // que este `send_message` vai emitir. `seq` ainda não avançou (quem
               // avança é o `enviar` abaixo, uma vez por mensagem física), então
@@ -6067,16 +6463,19 @@ async function executarTurnoDoAgente(
                     {
                       sleep,
                       jitter,
-                      restantes: () => maxSendsPerTurn - seq,
+                      restantes: () => maxSendsPerTurnSdr - seq,
                       enviarFoto: (foto, legenda) => enviar(legenda, foto).then(marcarFoto),
                       enviarTexto: (texto) =>
                         enviarVoz(texto, seqDoEnvio) ??
                         sendInBubbles(texto, {
-                          enabled: agentConfig?.splitMessages ?? false,
-                          maxChars: agentConfig?.splitMaxChars ?? 600,
+                          // SDR híbrido sai em bolhas por desenho, mesmo
+                          // com split_messages desligado na config do agente
+                          // (era 1 bolha só em 15/dez).
+                          enabled: (agentConfig?.splitMessages ?? false) || contextoAngulo !== null,
+                          maxChars: contextoAngulo ? 220 : (agentConfig?.splitMaxChars ?? 600),
                           // O teto do turno vale para as bolhas: o que passa dele vai
                           // junto na última.
-                          maxBubbles: Math.max(1, maxSendsPerTurn - seq),
+                          maxBubbles: Math.max(1, maxSendsPerTurnSdr - seq),
                           sleep,
                           jitter,
                           // A pausa humana do turno NÃO mora mais aqui: ela subiu para
@@ -6377,6 +6776,80 @@ async function executarTurnoDoAgente(
             contactId: leadId,
             agentId: agentConfig?.agentId ?? null,
           });
+          // Estado por desfecho após envio aceito (ângulo híbrido): link que
+          // saiu avança para o Estado 2, recado ao robô e despedida ficam
+          // gravados para a parada única valer nos próximos turnos/follow-up.
+          if (!preview && contextoAngulo && (outcome.kind === 'sent' || outcome.kind === 'already_sent')) {
+            const agoraIso = new Date().toISOString();
+            const inboundEhRobo = inboundEhRoboAngulo({
+              desfecho: desfechoAngulo,
+              mensagemDoJobEhRobo: mensagemDoJob
+                ? ehRespostaDeRobo(mensagemDoJob, openingContext.context.messages)
+                : false,
+              estado: contextoAngulo.estado,
+            });
+            const siteUrlAng = contextoAngulo.fatos.siteUrl;
+            const linkSaiu = Boolean(siteUrlAng && body.includes(siteUrlAng));
+            const fatosCitadosTurno = tiposFatoCitados(
+              body,
+              contextoAngulo.fatos.empresa,
+              contextoAngulo.fatos,
+            );
+            await gravarEstadoDoContexto(pool, tenantId, contextoAngulo, {
+              variante_sdr: varianteDoPrompt(agentConfig?.systemPrompt),
+              ...(fatosCitadosTurno.length > 0 && !contextoAngulo.estado?.fato_citado_em
+                ? { fato_citado_em: agoraIso, fatos_citados: fatosCitadosTurno }
+                : {}),
+              ...(linkSaiu
+                ? { link_enviado_em: agoraIso, estado: Math.max(contextoAngulo.estado?.estado ?? 0, 2) as 0 | 1 | 2 | 3 | 4 }
+                : {}),
+              ...(desfechoAngulo === 'nome_dono' && !contextoAngulo.estado?.pesquisa_mostrada_em
+                ? { pesquisa_mostrada_em: agoraIso }
+                : {}),
+              ...(desfechoAngulo === 'confirmou_sem_site' && !contextoAngulo.estado?.dor_mostrada_em
+                ? { dor_mostrada_em: agoraIso }
+                : {}),
+              ...(desfechoAngulo === 'reconheceu_dor' && !contextoAngulo.estado?.solucao_apresentada_em
+                ? { solucao_apresentada_em: agoraIso }
+                : {}),
+              ...(inboundEhRobo && !contextoAngulo.estado?.recado_robo_em
+                ? { recado_robo_em: agoraIso }
+                : {}),
+              ...((desfechoAngulo === 'atendente' ||
+                desfechoAngulo === 'atendente_que_trata') &&
+              !contextoAngulo.estado?.recado_atendente_em
+                ? { recado_atendente_em: agoraIso }
+                : {}),
+              ...(desfechoAngulo === 'recusa' ||
+              desfechoAngulo === 'encerramento' ||
+              desfechoAngulo === 'objecao_repetida'
+                ? { despedida_enviada_em: agoraIso }
+                : {}),
+              // Contorno da objeção suave saiu: grava para a repetição
+              // virar despedida (sem loop) e a dor como mostrada.
+              ...((desfechoAngulo === 'objecao_nao_precisa' ||
+                desfechoAngulo === 'objecao_nao_quero' ||
+                desfechoAngulo === 'objecao_resposta_vaga' ||
+                desfechoAngulo === 'ja_tem_site' ||
+                desfechoAngulo === 'site_em_criacao') &&
+              !contextoAngulo.estado?.objecao_contornada_em
+                ? {
+                    objecao_contornada_em: agoraIso,
+                    ...(contextoAngulo.estado?.dor_mostrada_em
+                      ? {}
+                      : { dor_mostrada_em: agoraIso }),
+                  }
+                : {}),
+            });
+            if (
+              desfechoAngulo === 'objecao_nao_precisa' ||
+              desfechoAngulo === 'objecao_nao_quero' ||
+              desfechoAngulo === 'objecao_resposta_vaga' ||
+              desfechoAngulo === 'ja_tem_site' ||
+              desfechoAngulo === 'site_em_criacao'
+            )
+              objecaoContornadaNoTurno = true;
+          }
           switch (outcome.kind) {
             case 'sent':
             case 'already_sent':
@@ -6720,7 +7193,7 @@ async function executarTurnoDoAgente(
   // payload do modelo. É MUTANTE (cria cron_job), por isso fica fora de
   // READ_ONLY_TOOLS.
   const followupKnobs = deps.knobs.followup;
-  if (podeExporScheduleFollowup(agentConfig?.followup, followupKnobs)) {
+  if (!input.semAgendarFollowup && podeExporScheduleFollowup(agentConfig?.followup, followupKnobs)) {
     rawTools.schedule_followup = tool({
       // Com `crm_schedule_followup` ligada, a nativa leva o que só ela tinha (o
       // negócio e a frase de compromisso) — a do catálogo sai do turno. O
@@ -7058,13 +7531,22 @@ async function executarTurnoDoAgente(
           ferramentasDoOperador: agentConfig.operatorToolIds,
           ferramentasDoConversador: agentConfig.toolIds,
         });
+        // SDR simplificado (15/dez): só as tools MCP usadas de verdade no
+        // roteiro; o resto é peso de contexto (Rudinei carregava 28).
+        const TOOLS_MCP_DO_SDR = new Set([
+          'crm_move_lead_stage',
+          'crm_update_lead',
+          'crm_get_lead',
+          'crm_create_task',
+        ]);
+        const toolIdsDoTurno = agentConfig.toolIds.filter(
+          (t) =>
+            !catalogoEntregue.includes(t) && (!contextoAngulo || TOOLS_MCP_DO_SDR.has(t)),
+        );
         const configDoTurno =
-          catalogoEntregue.length === 0
+          toolIdsDoTurno.length === agentConfig.toolIds.length
             ? agentConfig
-            : {
-                ...agentConfig,
-                toolIds: agentConfig.toolIds.filter((t) => !catalogoEntregue.includes(t)),
-              };
+            : { ...agentConfig, toolIds: toolIdsDoTurno };
         if (catalogoEntregue.length > 0) {
           runLog.info('capacidades de catálogo entregues ao operador', {
             entregues: catalogoEntregue,
@@ -7234,6 +7716,12 @@ async function executarTurnoDoAgente(
     // A remoção é CONDICIONAL a o novo dono existir (ver entrega-de-capacidade):
     // tirar de um lado sem garantir o outro não separa papéis, perde capacidade.
     for (const nome of entregues) delete rawTools[nome];
+    // Sem agendar retorno neste turno: a do catálogo sai aqui, depois da ponte
+    // MCP que a montou — tirar só a nativa deixaria a porta dos fundos aberta.
+    if (input.semAgendarFollowup) {
+      delete rawTools.schedule_followup;
+      delete rawTools.crm_schedule_followup;
+    }
     if (entregues.length > 0) {
       runLog.info('capacidades entregues ao operador — fora do turno do conversador', {
         entregues,
@@ -7492,7 +7980,8 @@ async function executarTurnoDoAgente(
     // `skillSignal` leva a transcrição, a descrição ou o texto do PDF e a moldura
     // de instrução do agente, que o aceite ("cada mensagem, sozinha") não cobre
     // (R4). Mídia fica de fora da pergunta dele.
-    const manipulacaoLigada = camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined);
+    const manipulacaoLigada =
+      !contextoAngulo && camadaLigada(camadas.jailbreak, deps.knobs.jailbreak !== undefined);
     const perguntaAoJev =
       manipulacaoLigada && !preview && job?.kind === 'inbound_turn'
         ? perguntarManipulacaoAoJev(
@@ -7530,6 +8019,7 @@ async function executarTurnoDoAgente(
       estagioLigado: deps.knobs.stageClassifier !== undefined,
       temQuemConfirmeOEstagio: rawTools.update_lead_state !== undefined,
       manipulacaoLigada,
+      temEtapaPropria: contextoAngulo !== null,
       ultimaMensagemDoCliente: skillSignal,
     });
     const inicioDosClassificadores = performance.now();
@@ -7727,6 +8217,7 @@ async function executarTurnoDoAgente(
       origemBlock,
       passagemBlock,
       formatoDoHistorico: deps.knobs.historyFormat ?? 'json',
+      negocioBlock,
       ...(currentInboundText !== null ? { currentInboundText } : {}),
       // #2729 — o autor da mensagem canônica, quando ela é de grupo. Vai junto
       // do texto: sem ele o modelo ouve a voz e não sabe de quem é.
@@ -8562,6 +9053,9 @@ async function executarTurnoDoAgente(
             conversation_id: input.conversationId,
             origin_job_id: liveJob().id,
             agent_id: agentConfig?.agentId ?? null,
+            // A trava de não agendar atravessa: o Operador roda depois e tem a
+            // mão que agenda — sem isto, o retorno em minutos nascia nele.
+            ...(input.semAgendarFollowup ? { sem_agendar_followup: true } : {}),
           },
         });
         runLog.info('turno do operador enfileirado', { deduped });
@@ -8957,6 +9451,9 @@ export async function runAgentPreview(
             undefined,
             '',
             formatoDoHistorico,
+            '',
+            // Prévia/sandbox: sem bloco do negócio/dado real.
+            '',
           ),
       },
       preview,
@@ -9211,6 +9708,7 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
         currentInboundSender,
         formatoDoHistorico,
         passagemBlock,
+        negocioBlock,
       }) =>
         buildOpeningMessage(
           previous,
@@ -9225,6 +9723,7 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
           origemBlock,
           formatoDoHistorico,
           passagemBlock,
+          negocioBlock,
         ),
     });
   };

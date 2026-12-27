@@ -199,3 +199,23 @@ describe("instrucaoDeBolhas", () => {
     expect(turno).not.toMatch(/Prefira várias mensagens curtas/);
   });
 });
+
+describe("bolha nunca termina em título (vigia 16/dez 10:27)", () => {
+  it("parágrafo terminado em Dra. junta com o nome do próximo", () => {
+    const bolhas = splitIntoBubbles(
+      "Você consegue chamar a Dra.\n\nAna aqui, ou me passar o contato dela?",
+      220,
+    );
+    expect(bolhas).toEqual([
+      "Você consegue chamar a Dra. Ana aqui, ou me passar o contato dela?",
+    ]);
+    expect(bolhas.some((b) => /\b(?:Dra|Dr|Sr|Sra)\.$/.test(b))).toBe(false);
+  });
+
+  it("vizinho: parágrafos normais continuam bolhas separadas", () => {
+    expect(splitIntoBubbles("Primeiro parágrafo.\n\nSegundo parágrafo.", 220)).toEqual([
+      "Primeiro parágrafo.",
+      "Segundo parágrafo.",
+    ]);
+  });
+});

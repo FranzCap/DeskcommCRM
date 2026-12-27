@@ -81,8 +81,8 @@ export type PublishValidationError = {
  * dado alheio para dar uma lição.
  */
 export const PUBLISH_WARNING_CODES = [
-  /** Fluxo de silêncio sem teto: alcança todo contato calado além do mínimo, de uma vez, ao ser ligado. */
-  'silencio_sem_teto',
+  /** Fluxo de silêncio sem teto explícito: vale o padrão de 30 dias. */
+  'silencio_teto_padrao',
   /** Fluxo de silêncio sem teto de repetições: a pausa só espaça, e quem nunca responde recomeça para sempre. */
   'silencio_sem_limite_de_repeticoes',
   /** Fluxo de silêncio que alcança quem a EQUIPE não respondeu. */
@@ -161,9 +161,9 @@ export function avisosDoGatilho(trigger: TriggerConfig | undefined): PublishVali
 
   if (!p.max_silence_minutes) {
     avisos.push({
-      code: 'silencio_sem_teto',
+      code: 'silencio_teto_padrao',
       message:
-        'Sem “silêncio máximo”, o fluxo alcança TODO contato calado há mais que o mínimo — inclusive quem sumiu há meses — e começa para todos eles na primeira varredura, um minuto depois de publicar.',
+        'Sem “silêncio máximo” explícito, vale o padrão de 30 dias: o fluxo só começa para quem está calado há no máximo 30 dias — quem sumiu há mais tempo fica de fora. Preencha o campo se quiser um teto menor.',
     });
   }
   if (!p.max_enrollments_por_contato) {

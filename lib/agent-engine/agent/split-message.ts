@@ -26,10 +26,23 @@ export function splitIntoBubbles(text: string, maxChars: number): string[] {
   // Vazio, ou só com caractere invisível (spec 28): não há bolha a mandar.
   if (semConteudoVisivel(trimmed)) return [];
 
-  const bubbles: string[] = [];
+  // Parágrafo que termina em título/abreviação ("...chamar a Dra." /
+  // "Ana aqui, ou me passar o contato dela?") é um nome partido pelo
+  // modelo: junta com o próximo antes de fatiar — bolha nunca termina em
+  // "Dra."/"Dr."/"Sr."/"Sra." (vigia 16/dez, 3ª vez). Só troca a quebra
+  // por espaço; nenhum texto é inventado nem apagado.
+  const paragrafos: string[] = [];
   for (const para of trimmed.split(/\n{2,}/)) {
     const p = para.trim();
     if (p === "" || semConteudoVisivel(p)) continue;
+    const anterior = paragrafos[paragrafos.length - 1];
+    if (anterior !== undefined && terminaEmTituloOuInicial(anterior))
+      paragrafos[paragrafos.length - 1] = `${anterior} ${p}`;
+    else paragrafos.push(p);
+  }
+
+  const bubbles: string[] = [];
+  for (const p of paragrafos) {
     if (p.length <= maxChars) {
       bubbles.push(p);
       continue;
@@ -55,7 +68,34 @@ export function splitIntoBubbles(text: string, maxChars: number): string[] {
     }
     if (cur !== "") bubbles.push(cur);
   }
-  return bubbles;
+  // Coalescência final: nenhuma bolha (menos a última, que o validador do
+  // SDR barra) termina em título/abreviação/inicial/artigo — nome nunca
+  // sai partido, mesmo se o fatiamento por sentença/palavra criou a fronteira.
+  const juntas: string[] = [];
+  for (const b of bubbles) {
+    const anterior = juntas[juntas.length - 1];
+    if (anterior !== undefined && terminaEmTituloOuInicial(anterior))
+      juntas[juntas.length - 1] = `${anterior} ${b}`;
+    else juntas.push(b);
+  }
+  return juntas;
+}
+
+/**
+ * Bolha termina onde um nome continua: título/abreviação (com ou sem
+ * ponto, com formatação do WhatsApp ou emoji no fim), inicial ou artigo.
+ */
+export function terminaEmTituloOuInicial(bolha: string): boolean {
+  const limpa = bolha
+    .trim()
+    .replace(/[\s*_~"'”’)]+$/u, "")
+    .replace(/\p{Extended_Pictographic}+$/u, "")
+    .trim();
+  return (
+    /\b(?:Dra|Dr|Drs|Dras|Sra|Sr|Srs|Sras|Srta|Srtas|Profa|Prof|Profs|Eng|Enga|Arq|Adv|Av|Ltda|Cia|Obs|Aprox|Exmo|Exma|Ilmo|Ilma)\.?$/i.test(limpa) ||
+    /\b[A-ZÀ-Þ]\.$/.test(limpa) ||
+    /\b(?:a|o|da|do|das|dos|de|para|com|ao|à)$/i.test(limpa)
+  );
 }
 
 /**
@@ -155,7 +195,14 @@ function splitWords(text: string, maxChars: number): string[] {
   for (const w of text.split(/\s+/)) {
     if (w === "") continue;
     const joined = cur === "" ? w : `${cur} ${w}`;
-    if (joined.length <= maxChars) cur = joined;
+    // Bolha nunca termina em título/inicial: o nome seguinte entra mesmo
+    // passando um pouco do teto.
+    if (
+      joined.length <= maxChars ||
+      /\b(?:Dra|Dr|Sra|Sr|Srta|Profa|Prof)\.$/i.test(cur) ||
+      /\b[A-ZÀ-Þ]\.$/.test(cur)
+    )
+      cur = joined;
     else {
       if (cur !== "") out.push(cur);
       cur = w;

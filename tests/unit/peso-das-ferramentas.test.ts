@@ -232,7 +232,7 @@ const TETO: Readonly<Record<string, { tokens: number; motivo: string }>> = {
   "crm_amigo_patient_update": { tokens: 648, motivo: AMIGO },
   "crm_amigo_places": { tokens: 158, motivo: AMIGO },
   "crm_amigo_specialties": { tokens: 144, motivo: AMIGO },
-  "iniciar_abordagem_indicado": { tokens: 303, motivo: "nova ferramenta da PR #32 para contato_indicado" },
+  "iniciar_abordagem_indicado": { tokens: 328, motivo: "PR #67: a descrição passou a cobrir número digitado/áudio/imagem e mandar confirmar sem pedir o número de novo (caso Inbox Vidros 14/12, o agente nunca chamava a ferramenta)" },
 };
 
 // 29952 até 2026-11-05; +142 com `ler_documento` (#4133), que só é montada no
@@ -293,7 +293,9 @@ const TETO: Readonly<Record<string, { tokens: number; motivo: string }>> = {
 // 48071): 48530 = 48071 + 459, não somado à mão.
 // +303 com `iniciar_abordagem_indicado` (PR #32, contato_indicado), medido no CI
 // da PR: 48833 = 48530 + 303, não somado à mão.
-const TETO_TOTAL = 48833;
+// +25 na descrição da mesma ferramenta (PR #67, decisor passado por texto/áudio/
+// imagem), medido local: 48858 = 48833 + 25.
+const TETO_TOTAL = 48858;
 
 const VARIANTE = "schedule_followup (com negócio)";
 

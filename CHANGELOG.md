@@ -8,6 +8,269 @@ Se você roda o DeskcommCRM numa VPS, **leia a seção da versão para a qual es
 
 ## [Não lançado]
 
+## [1.130.0] — 2026-12-11
+
+### ⚠️ Requer atenção
+
+- **App e worker passam a subir ligados à rede do FraLib (o LLM não cai mais a cada deploy)** O comando de deploy passa a levar o arquivo novo:
+
+  `docker compose -f docker-compose.prod.yml -f docker-compose.fralib-rede.yml --env-file .env up -d --no-deps --force-recreate app worker scheduler`
+
+  Antes de recriar, o pré-voo confere que a rede `fralib_default` existe (`docker network inspect fralib_default`) e que o `docker compose config` renderizado mostra app e worker nas duas redes. Se a rede não existir, o deploy para antes de tocar em qualquer coisa — nunca crie uma rede vazia com esse nome. Quem rodar o `up -d` sem a opção nova recria os containers sem a ligação e o problema volta.
+
+### Adicionado
+
+- **Controles separados de domingo no sync FraLib: responder no domingo e prospecção no domingo** Antes, o admin da FraLib tinha um controle só de domingo: bloquear o domingo nos dias bloqueados desligava a prospecção E a resposta no domingo. Na prática, salvar no admin com o domingo bloqueado (o padrão, porque a fila não manda no domingo) escrevia `allow_sunday=false` no CRM e o agente ficava mudo no domingo — mesmo com o seletor "Responder mensagens recebidas" em "Sempre, 24/7".
+
+  Agora são dois controles separados no admin (tela Agentes / CONTROLE DO SDR): "Responder no domingo", LIGADO por padrão, e os dias bloqueados, que mandam só na prospecção. Com o padrão, o próximo save do admin escreve resposta no domingo LIGADA e prospecção de segunda a sábado — o agente continua respondendo no domingo e a fila continua sem mandar no domingo. Desmarcar "Responder no domingo" desliga só a resposta, sem tocar na prospecção; e tirar o domingo dos dias bloqueados liga só a prospecção, sem tocar na resposta.
+
+  Payloads antigos, sem o controle novo, continuam valendo como antes (a resposta no domingo deriva dos dias de prospecção quando o campo não vem). Nada muda para quem não usa o sync da FraLib.
+
+- **Encerramento seguro e condicional de conversas via REST e MCP** Integrações autorizadas (escopo `conversations:write`) podem encerrar conversas de forma condicional em `POST /api/v1/conversations/[id]/close` e `crm_close_conversation`, com `safe_close: true` ou uma pré-condição (`expected_status`, `expected_last_inbound_message_id`, `expected_last_inbound_at`, `expected_assigned_to_user_id`, `expected_sector_id`). No modo condicional, `expected_revision` e `expected_last_inbound_message_id` (ou `expected_last_inbound_at`) são obrigatórios, a recusa por humano atribuído e por pendência aberta é sempre aplicada (`reject_human_assigned`/`reject_open_pendencies: false` recebem 422) e `idempotency_key` faz o replay da mesma chamada. `expected_last_inbound_at` e os `reject_*` existem só na REST. A validação e a transição ocorrem atomicamente em `fn_safe_close_conversation` sob `fn_service_lock` + `FOR NO KEY UPDATE`, recusando com `409 Conflict` e motivo estruturado quando há nova mensagem recebida, troca de responsável/setor, assunção humana, pendência aberta ou revisão desatualizada, mantendo 100% de compatibilidade com o encerramento manual.
+
+  O botão Fechar da tela e os clientes que já fecham conversas continuam no encerramento de sempre: só `safe_close` ou uma pré-condição ligam o modo condicional. Nada a fazer na atualização. Contribuição de @fcostamil-hub.
+
+- **A abordagem da fila cita o concorrente e a avaliação do card do lead** Quando a fila escreve a mensagem de abordagem ou follow-up, o agente agora recebe os campos do card do lead que o funil marcou como legíveis pela IA — por exemplo o concorrente e a avaliação do cliente no Google. Antes ele só via nome, cidade e site, então a mensagem saía genérica e o roteiro mandava não inventar o dado. Só entra o campo declarado no funil com a marca "A IA pode ler": campo sem a marca, ou chave que o funil não declara, continua fora da mensagem. Nada muda para quem não declarou nenhum campo.
+
+- **Fila B2B: follow-up de abordagem vencida entra na fila sozinho, para todos os tenants** Até agora o follow-up só era agendado quando a abordagem tinha saído pela própria fila. A abordagem que saiu por fora — envio direto pelo WhatsApp, turno ao vivo, ou antes do rewire — nunca ganhava follow-up e morria sem próximo passo. Agora o tick varre, em cada organização, as abordagens enviadas há 2 dias ou mais sem resposta do lead e enfileira o follow-up: mesmo texto escrito pelo agente na hora, mesma janela de envio, mesmo teto diário da campanha, mesma base legal. Se o lead respondeu, se a conversa foi silenciada, fechada ou assumida por um humano, nada é enfileirado.
+
+  O que muda para quem opera: nada a configurar e nada a fazer no deploy — a varredura roda sozinha no tick, no máximo 20 follow-ups por organização por rodada, e o resto fica para a próxima. O envio pela fila não dispara o silêncio de "resposta fora do CRM": a mensagem nasce no CRM antes de falar com o canal, então o eco do WhatsApp é reconhecido como envio nosso e a IA segue ligada.
+
+- **Cada regra de etapa pode enviar a conversão à conta Google Ads correspondente** Em Configurações → Conversões, uma mesma etapa do funil pode ter regras para contas Google Ads diferentes. A conta identificada no clique do negócio escolhe o destino, sem enviar a mesma conversão às outras contas. Regras existentes continuam usando a conta padrão. Novos envios guardam seu destino para que uma edição posterior não redirecione tentativas pendentes. A autorização nativa de conversões precisa ter acesso às contas escolhidas; as conexões de relatórios e a configuração da compra permanecem independentes. Crédito: @SerusoNakamoto.
+
+- **Quadro da prospecção anda sozinho — e o follow-up vira selo no card** O quadro da prospecção passa a acompanhar o trabalho sem ninguém mover card à mão: o lead do site gerado nasce em Lead Capturado (na fila) e, quando o envio da abordagem sai, o card anda sozinho para Abordado D0; o follow-up agendado aparece como selo no card ("follow-up agendado para <data>") em vez de estágio; e o funil ganha a etapa "Chamar humano", para onde o card vai quando o atendimento precisa de uma pessoa. Nada a fazer na atualização: a migração corrige a fonte do site gerado e cria a etapa sozinha, sem mover nenhum lead.
+
+- **Admin da FraLib passa a mandar no agente, na fila B2B e no kanban** O admin da FraLib (tela Agentes / CONTROLE DO SDR) passa a controlar o agente do tenant no CRM: nome, objetivo, personalidade, conhecimento, treino e gatilhos de handoff chegam por um sync autenticado (`POST /api/v1/tenants/[tenantId]/settings/sync`, token compartilhado) e viram um bloco "CONFIGURACAO DO TENANT" no prompt do agente — sem reescrever os prompts publicados. A fila B2B passa a ler janela, ritmo, teto diário, follow-up e liga/desliga do admin, e cada evento do agente no WhatsApp (follow-up, qualificação, negociação, fechamento, opt-out e handoff) move o card no kanban da FraLib. Sem sync, tudo continua como hoje; sem vínculo com o lead, a ponte não move nada. A fila nunca desliga sozinha: só o botão liga/desliga do admin pausa ou religa a campanha — fila vazia, erro ou falta de cópia não mudam o status. Para ligar, o deploy precisa do mesmo `FRALIB_SYNC_TOKEN` nas envs dos dois lados e de `FRALIB_BASE_URL` no CRM.
+
+- **Mensagens institucionais por token e MCP sem efeitos colaterais no atendimento** Integrações via API REST (`POST /api/v1/messages`) e MCP (`crm_send_whatsapp_message`) podem classificar avisos operacionais, lembretes ou comunicados com `dispatch_mode: "institutional"` usando o escopo dedicado `messages:institutional`. A mensagem exige `conversation_id` explícito de uma conversa não encerrada, respeita janela, anti-ban, bloqueios, histórico (`sent_via = "system"`) e auditoria, sem alterar `last_outbound_at`, `awaiting_since`, `unread_count_for_assignee`, `bot_silenced_until`, prévia, `contacts.last_activity_at` ou atribuição.
+
+- **Escolha na tela quem conduz cada consulta** Na Agenda, ao marcar uma consulta e no detalhe dela, o campo "Quem conduz" mostra o responsável principal e permite acrescentar até nove pessoas, que ficam com o horário ocupado. A consulta aparece na agenda de cada uma, no quadro por profissional e, nos blocos de uma hora ou mais, com a linha "Conduz com". Se alguém não estiver disponível no horário (outro compromisso, fora do expediente ou com "Disponível" desligado), o aviso diz o nome. Em sessão coletiva, a equipe é definida por quem abre a sessão. Quem não usa o campo continua como antes.
+
+  Crédito: @paulolimajr77.
+
+- **Config do admin da FraLib chega por evento de webhook e só vale com a flag do tenant ligada** Quando o tenant salva na tela Agentes / CONTROLE DO SDR, a FraLib empurra a config para o webhook de entrada do CRM (o mesmo caminho do `site_ready`), com o evento `sdr_config_updated` e a assinatura HMAC da fonte. O CRM guarda a cópia por tenant e o agente passa a usá-la no próximo carregamento da config publicada: o nome fixo "Franz" do prompt base vira o `agent_name` do tenant e o bloco CONFIGURACAO DO TENANT é anexado ao system_prompt.
+
+  A novidade vem DESLIGADA: a cópia nova ganha a flag `ativo` em `false`, e a flag só é ligada por tenant, por ordem do dono (o primeiro é o 89). Atenção a quem já tinha cópia guardada pelo sync: com esta versão o bloco deixa de ser aplicado até a flag ser ligada — o comportamento volta a ser o nativo (Franz, sem bloco) até a ativação. Nada a fazer na atualização; a ativação é um comando no banco por tenant.
+
+- **Teto de silêncio de 30 dias passa a ser o padrão dos fluxos de follow-up** Antes, um fluxo de follow-up com gatilho de silêncio nascia sem "silêncio máximo": na primeira varredura depois de publicado, ele alcançava todo contato calado há mais que o mínimo — inclusive quem sumiu há meses. E quem queria pôr um teto só conseguia até 7 dias (10080 minutos).
+
+  Agora todo gatilho de silêncio NOVO já nasce com teto de 30 dias (43200 minutos), e o máximo permitido no campo subiu de 7 para 30 dias. Vale para fluxos criados na tela e para os instalados a partir de modelo pronto, em todas as organizações, sem exceção.
+
+  Fluxos que já existem e não têm teto explícito também passam a valer 30 dias na varredura — sem ninguém precisar abrir e salvar de novo. Nada muda no que está gravado: quem já tem um teto próprio continua com ele, e quem quiser um teto menor é só preencher o campo.
+
+### Corrigido
+
+- **E2E: parte 7 desdobrada numa nona parte; o relógio para de cortar PR sem culpa** O e2e cortava a parte 7 pelo relógio em toda PR: dois cortes em 24h, sem caso vermelho, e nas rodadas seguintes ela passava acima do orçamento. Redistribuir as specs entre as partes existentes não cabia mais, porque a suíte comum já estava na capacidade das sete partes.
+
+  `navegacao` e `prova-painel-provedores` passam a rodar na parte 9, nova, com os mesmos seeds das demais partes comuns. A parte 7 cai de ~1.140 s para ~570 s de suíte; a 9 nasce com ~570 s. Nada muda no produto nem no que é testado, só onde cada spec roda. Nada a fazer na atualização.
+
+- **Fila B2B envia com o agente do próprio tenant, não com o do tenant 2** A fila de prospecção resolvia o agente que escreve a abordagem por um mapa
+  fixo no código, que só conhecia os agentes do tenant 2. Para qualquer outro
+  tenant, o envio falhava antes de escrever a mensagem — o item voltava para
+  a fila a cada 15 minutos, para sempre, sem erro gravado. O tenant 82, por
+  exemplo, tinha 34 itens parados e 0 enviados, mesmo com o agente próprio
+  publicado e a campanha apontando para ele.
+
+  Agora o agente sai da campanha do item (`config.agent_id`): cada tenant
+  envia com o seu próprio SDR. Quando a org não tem agente publicado, o item
+  falha de forma visível (status `failed`, com o motivo registrado), em vez de
+  girar na fila em silêncio — e pode ser reenfileirado depois que o agente
+  for publicado. O tenant 2 não muda nada: a campanha dele já apontava para o
+  mesmo agente do mapa, e a origem hunter continua com o agente B2B de sempre.
+  Os itens antigos parados retomam sozinhos no próximo ciclo, sem conserto
+  de dados.
+
+- **Fila B2B: os envios voltam — os ids da fila deixam de ser texto e viram uuid** A fila B2B parou em silêncio: desde o deploy de 04/dez/2026 nenhum envio saía, e o único sinal era um aviso no log. A causa estava no banco — quatro colunas da fila (`channel_session_id`, `conversation_id`, `contact_id` e `agent_id`) guardavam ids como texto, enquanto as tabelas com as quais a fila conversa guardam os mesmos ids como uuid. Na hora de reservar o próximo item e de varrer os follow-ups vencidos, o Postgres recusava a consulta e o tick morria antes de enviar qualquer coisa.
+
+  A correção converte as quatro colunas para uuid. Nada muda para quem opera: nenhum ajuste de tela, nenhuma ação no deploy — no próximo tick depois da atualização a fila volta a reservar, enviar e agendar follow-ups normalmente. Os envios que ficaram parados desde a pane não se perdem: os itens continuam pendentes e saem na ordem, dentro da janela e do teto diário da campanha.
+
+- **Fila B2B: campanha desliga sem WhatsApp e liga sozinha quando ele volta** A campanha da fila B2B passa a seguir o WhatsApp dela (decisão do usuário,
+  03/dez/2026): sem número conectado ela fica desligada; conectou, volta a
+  `running` sozinha — assim nenhum lead é queimado. A pausa automática é só por
+  falta de WhatsApp; a pausa do tenant no botão do admin é separada e nunca é
+  desfeita pelo tick.
+
+  O que muda no envio: a fila só reserva item com a campanha `running` e a
+  sessão `WORKING`; mensagem que fica `queued` no canal volta a `pending` em
+  vez de marcar `sent` sem nada sair; e a campanha que pausa entre a reserva e
+  o envio devolve o item a `pending` em vez de marcá-lo `failed`.
+
+  Schema: coluna `pausada_por_falta_de_whatsapp` em `prospecting_campaigns`
+  (migration 9520) — a marca que separa a pausa automática da manual.
+
+- **Fila B2B passa a ter só 2 origens: superadmin_pendente é removida** A Fila B2B tinha 3 origens e a terceira (`superadmin_pendente`) nunca teve nenhum lead: zero itens na fila e zero bases legais com essa origem. A fila passa a aceitar só `site_gerado` (prioridade 10) e `hunter_b2b` (prioridade 5) — na API de ingestão, `superadmin_pendente` agora é rejeitada na validação com 400, e os CHECKs do banco nas tabelas `prospecting_queue_items` e `prospecting_legal_bases` passam a listar só as 2 origens. Nenhum fluxo em produção usava a origem removida, então nada muda para quem opera. Crédito: @CodeAll.
+
+- **Fila B2B: a abordagem passa a ser escrita pelo agente na hora do envio** A fila não manda mais texto fixo: na hora do envio, o agente da origem escreve a mensagem com os dados da empresa — SDR para site gerado, B2B para hunter — e o link do site só sai conforme o roteiro (após autorização do cliente). A resposta volta para o mesmo agente que abordou.
+
+  O que muda para quem opera: follow-up automático 2 dias depois do envio, se não responder, dentro da janela de envio; a pausa de 10–15 min entre lotes passa a valer de verdade; a fila passa a respeitar o `daily_limit` da campanha (hoje 10/dia na 46facf0b — para subir o volume, muda-se o `daily_limit` na campanha); falha de envio no WhatsApp não é mais marcada como enviada; e o handoff por palavra solta (o "para" da saudação automática) não acontece mais. No deploy, os itens hunter com o agente errado (SDR) são corrigidos para o B2B.
+
+- **A campanha da fila B2B não se desliga mais sozinha quando a fila esvazia** Quando a fila ficava sem candidato e sem item pendente, o tick marcava a campanha como terminada — inclusive a campanha da fila B2B, que vive de sites prontos que ainda vão chegar. Nenhum caminho a reativava depois, e o próximo site pronto falhava ao enviar. Agora a campanha da fila fica em andamento e ociosa, esperando o próximo site; só o tenant desliga, pausando no admin. A campanha comum continua terminando como antes quando a lista acaba. Nada a fazer na atualização.
+
+- **Fila B2B blindada por tenant: evento de outro tenant não vira lead na org errada** O webhook de captação nunca olhava o `tenant_id` do evento — confiava só na fonte. Um lote de `site_ready` carimbado com o tenant errado caía inteiro na mesma organização e a fila mandava mensagem para leads de outros tenants. Agora a fonte com fila só aceita o tenant dela: evento divergente (ou sem tenant) é recusado na porta com 409 `tenant_divergente`, sem criar lead, e aparece na tela "Leads recebidos" com o motivo. Como segunda rede, a validação do envio falha o item com `tenant_divergente` quando o tenant dele diverge do tenant da campanha — sem enviar e sem pausar a campanha. O enqueue também dedupa por (organização, lead, campanha) enquanto houver item ativo, então um reenvio com outro formato de chave não duplica o lead na fila. Crédito: @CodeAll.
+
+- **Fila B2B volta a drenar: campanha com IDs do seed não pausa mais sozinha** A campanha da Fila B2B pausava sozinha no primeiro ciclo depois de ligada e nenhum lead recebia a mensagem do site: o validador do config rejeitava os IDs gravados pelo seed (`agent_id 22222222-...` e `pipeline_id 56490001-0000-...`) porque o Zod 4 exige UUID no formato rígido, enquanto o banco aceita qualquer hexadecimal 8-4-4-4-12. O validador passa a aceitar o formato do banco nesses dois campos, e a campanha sem candidato clássico não é mais marcada como terminada enquanto houver item pendente na fila — ela segue ligada e os itens saem um por ciclo, no ritmo anti-ban. Crédito: @CodeAll.
+
+- **Sync do FraLib com followup_days não pausa mais a campanha** Antes, quando o FraLib sincronizava as configurações da fila e gravava `followup_days` no config da campanha, a validação recusava o config inteiro porque o campo não existia no schema — e a campanha pausava sozinha com "Falha inesperada no envio", sem enviar nada. Agora o campo existe no schema (opcional, de 1 a 30 dias, igual ao lado FraLib), o sync passa e a campanha segue enviando. Campanha gravada antes, sem o campo, continua funcionando igual.
+
+- **O agente não fica mais em silêncio quando a resposta a uma mensagem se perde no caminho** Quando a resposta a uma mensagem do cliente falhava no envio e um retry marcava a mensagem como vista sem respondê-la, o agente concluía que outro turno já tinha respondido e ficava em silêncio — o cliente não recebia resposta nenhuma. A guarda anti-duplicata agora só conta um envio como resposta quando ele saiu depois da mensagem do cliente. Nada muda na operação: nenhum ajuste na VPS.
+
+- **Fila B2B recusa número sem WhatsApp na ingestão e avisa a FraLib quando o envio falha por isso** Antes, um lead com telefone fixo sem WhatsApp entrava na fila, o envio falhava e o item ficava marcado como enviado (caso H2O Piscinas). Agora a ingestão pergunta ao WhatsApp antes de enfileirar e recusa o item sem criar base legal nem item; quando o envio falha porque o número não tem WhatsApp, o tick avisa a FraLib para mover o card para `sem_whatsapp`. A checagem falha aberta quando o WhatsApp não responde — o item segue como antes. O stage `sem_whatsapp` só é aceito pela FraLib depois da PR do vocabulário no fralib-core; até lá, a ponte registra e segue.
+
+- **App e worker passam a subir ligados à rede do FraLib (o LLM não cai mais a cada deploy)** Todo deploy que recriava os containers derrubava a rota do app e do worker para o `omniroute` (o gateway do LLM da FraLib), porque a ligação era feita à mão e não estava escrita em arquivo nenhum. Aconteceu em 11 deploys seguidos — depois de cada um, alguém tinha que religar a rede à mão para o agente voltar a responder.
+
+  Agora a ligação está declarada num arquivo novo, `docker-compose.fralib-rede.yml`, que liga só app e worker à rede externa `fralib_default`, além da rede interna. O comando de deploy ganha uma opção a mais (`-f docker-compose.fralib-rede.yml`) e a recriação mantém a ligação sozinha. O `docker-compose.prod.yml` não foi tocado, nenhum serviço além de app e worker muda, nenhuma porta é publicada, nenhuma variável nova no `.env`, nenhuma migration.
+
+- **Resposta a quem escreveu sai na hora, sem esperar o espaçamento anti-ban** Quem escrevia para o número ficava esperando a resposta por até 14 min 20 s — o espaçamento anti-ban entre envios (12 min + jitter) era cobrado também da resposta. Pior: com o timeout de visibilidade da fila em 10 min, o turno era dado como morto no meio da espera e a resposta já gerada era descartada sem enviar.
+
+  Agora a resposta em conversa que já existe sai na hora, sem esperar o espaçamento e sem limite de quantidade. O que continua exatamente como antes: o envio novo (abordagem fria, follow-up e campanha) mantém o espaçamento de 12–14 min entre mensagens; a janela horária de resposta continua valendo (fora dela, a resposta espera a abertura); e o `lastSentAt` continua avançando a cada resposta, então o próximo envio novo depois de uma resposta espera o gap cheio desde ela.
+
+- **Salvar o agente volta a funcionar quando o funil tem id semeado** O botão "Salvar rascunho" da tela do agente nunca habilitava quando o agente tinha o funil "Prospeccao SDR & Demonstracao" marcado. O funil tem um id semeado (`56490001-0000-0000-0000-000000000001`) que o banco aceita, mas a validação do formulário rejeitava como UUID inválido — e a tela não mostrava nenhuma mensagem de erro, então nada parecia errado. A validação agora aceita o formato que o Postgres aceita nesses ids, igual ao que já foi feito para a fila B2B. Quem tem agente com funil semeado volta a conseguir salvar; os demais agentes não mudam nada. Nada a fazer na atualização.
+
+- **WhatsApp volta a gerar o QR Code (WAHA 2026.11.1)** O WAHA pinado (2026.7.2) parou de gerar o código de conexão: a sessão ficava presa em STARTING e o QR nunca aparecia, nem no onboarding nem em Conexões. O pin sobe para 2026.11.1 (x86 `latest-2026.11.1`, ARM `noweb-arm-2026.11.1`), que traz o protocolo NOWEB atualizado (2.3000.1056179073). No próximo `update.sh` o contêiner do WAHA é recriado com a nova imagem; as sessões já pareadas vivem no volume `waha-data` e não precisam de novo QR. Crédito: @CodeAll.
+
+## [1.129.0] — 2026-12-11
+
+### Adicionado
+
+- **Agenda do Outlook bloqueia os horários ocupados** Cada pessoa pode conectar a própria conta do Outlook (empresa ou pessoal) na Agenda, e o horário ocupado lá deixa de ser oferecido no CRM. Vem desligado: quem instalou o sistema cadastra o aplicativo da Microsoft em Administração, na tela Agenda do Outlook. Nesta versão a leitura é só de ida: o conteúdo dos eventos não é guardado, nada é escrito no Outlook e ainda não há link do Teams. Nada a fazer na atualização.
+
+- **Áudio de contato pessoal passa a ser transcrito para o agente** Antes, o áudio de um contato marcado como pessoal nunca era transcrito: o agente não ouvia o que foi dito e a conversa ficava sem resposta sobre o áudio. Agora o agente ouve o áudio de contato pessoal e responde o que foi dito, como já fazia com os demais contatos.
+
+  Foto, vídeo e documento de contato pessoal continuam sem ir ao provedor — só o que foi FALADO na conversa vira texto para o agente. A marca de pessoal continua tirando o contato da campanha, do follow-up e da prospecção; só a transcrição de áudio mudou. O áudio vai ao serviço de transcrição da instalação (o mesmo que já transcreve os demais áudios). Referente à issue #3592.
+
+- **Envio por telefone aceita escolher de qual número a mensagem sai (channel_session_id opcional)** O `POST /api/v1/messages` com `phone_number` passa a aceitar um campo opcional `channel_session_id`: com mais de um número conectado, quem chama escolhe por qual sessão a mensagem sai. Sem o campo nada muda, nem no envio por telefone nem no envio por `conversation_id` — a escolha automática continua sendo a de sempre.
+
+  A sessão pedida precisa ser da mesma organização que a autenticação resolveu (o corpo não traz organização) e precisa estar conectada. Quando ela não serve, a resposta é uma só: `422` `validation_error` com `details.campo` = `channel_session_id`, tanto para sessão inexistente quanto para sessão desligada ou fora do ar. A resposta não diz se a sessão existe em outra organização — é por isso que ela não é mais `404` nem `409` nesse caso; esses dois números continuam valendo quando nenhum canal foi escolhido.
+
+  Com `conversation_id`, o canal já está fixado pela conversa: nesse caminho o campo é inerte e o envio é idêntico ao de sempre. (#5028)
+
+- **O webhook de saída leva a origem do anúncio do contato em um bloco attribution** Quando o contato tem origem de anúncio gravada, o `contact` do envelope de saída
+  passa a trazer um bloco `attribution` com uma lista fechada de chaves: `platform`,
+  `click_id`, `click_source`, `ad_id`, `campaign_id` e `campaign_name`. É o que quem
+  monta um painel externo (planilha, BI) precisa para cruzar anúncio e campanha com
+  o lead e a venda sem uma segunda chamada à API por contato.
+
+  O bloco é montado dos metadados do próprio contato, na hora da entrega, sem
+  consulta nova no caminho do webhook. Cada chave só aparece quando existe: um
+  contato que só tem `ad_platform` recebe só `platform`, e um contato sem origem
+  sai exatamente como antes, sem `attribution`. O `source_metadata` cru nunca é
+  repassado — `fbc`, `fbp` e o payload bruto do transporte ficam fora do envelope.
+  Os nomes oficiais de campanha, conjunto e anúncio continuam nas rotas
+  `GET /api/v1/contacts/{id}` e `GET /api/v1/contacts/{id}/hierarquia-do-anuncio`;
+  o guia de webhooks de saída foi atualizado com o exemplo do bloco e as regras.
+
+  Contribuição de @webtecnica, a partir da issue #5152.
+
+- **Opção para a mensagem enviada pelo celular não pausar a IA antes da primeira resposta do lead** Na prospecção, o vendedor costuma complementar a abordagem à mão depois que a campanha dispara — "vi que vocês atendem até 19h, consigo encaixar você amanhã" — e cada mensagem enviada pelo WhatsApp do próprio celular pausava a IA por 60 minutos. O lead respondia "me conta mais" e ficava sem resposta automática, como se a conversa tivesse morrido.
+
+  A nova opção fica em Configurações da Prospecção, no card "Pausa da IA na prospecção", e vem DESLIGADA: nada muda para quem não optar. Ligada, a mensagem do celular numa conversa que nasceu de uma campanha não desliga a IA enquanto o lead não respondeu. O limite é explícito: depois da primeira resposta do lead, cada mensagem sua pelo celular volta a pausar a IA como sempre — aí já é atendimento, e a IA não pode falar por cima de quem está negociando. Conversa que não é de campanha de prospecção e o comando `#off` continuam exatamente como estavam.
+
+  A dispensa fica registrada na auditoria da mensagem (`pausa_pulada: "prospeccao_sem_resposta_do_lead"`), para que "a IA continuou ligada" seja um fato explicado na trilha, e não um silêncio. Vale para o canal WhatsApp por QR (WAHA); os canais Meta Cloud e Zernio ficam como estão nesta versão. Referente à issue #5179.
+
+- **Cada número pode entrar direto numa fila de atendimento** Em Configurações › Distribuição de atendimento, cada número ganhou a opção **Setor de entrada**.
+  Escolhido um setor, a conversa nova desse número já nasce nessa fila, e a distribuição escolhe
+  entre quem atende nela. Vale também para o cliente que volta a escrever numa conversa encerrada
+  que não tinha fila: a conversa reaberta entra na fila do número. Conversa que já tem fila, por
+  exemplo uma que foi transferida, fica com a dela.
+
+  A opção só aparece com o módulo **Setores** ligado, e só para quem administra a empresa. A tela
+  recusa um setor sem nenhum atendente. Vem vazia: sem setor escolhido, nada muda. Nada a fazer na
+  atualização. Contribuição de @ThiagoBarbosa05.
+
+- **Fila B2B unificada com cadência anti-ban e consumo no tick de prospecção** A prospecção ganha a Fila B2B unificada com ingestão autenticada (via cron interno ou Bearer dsk_), controle rigoroso de janela de envio (08:00 às 19:00 no fuso America/Sao_Paulo) e cadência de lotes com intervalos de 180 a 240 segundos e pausas de 600 a 900 segundos persistidos em banco (`prospecting_send_batches`).
+
+  O consumo é executado periodicamente pelo tick de prospecção (`/api/v1/cron/prospecting`), que processa o próximo item elegível respeitando as fronteiras de isolamento multitenant, registra o `external_id` no envio aceito, emite eventos canônicos de auditoria (`api_audit_log` e `prospecting_queue_events`) e recupera automaticamente itens presos em reserva por mais de 10 minutos. O operador da VPS não precisa alterar `.env` nem rodar comandos manuais: a migration 9514 é aplicada pelo fluxo canônico de release e o baseline foi atualizado com RLS completo.
+
+- **Leads site_ready da FraLib entram automaticamente na Fila B2B** Quando a FraLib publica um site e envia o evento `site_ready`, o lead entra automaticamente na Fila B2B do tenant configurado na fonte do webhook. O envio usa campanha, canal e agente configurados no banco, com idempotência por lead e validação de LGPD antes da mensagem. Crédito: @CodeAll.
+
+- **A IA volta sozinha quando o atendimento humano fica parado** Quando uma conversa passava para um humano, o bot silenciava para sempre: se ninguém olhasse a caixa, o cliente ficava sem resposta e nenhum aviso aparecia. Agora o handoff expira sozinho: depois de 1 hora sem mensagem humana, a IA volta a responder a conversa sozinha — e, quando ela volta, um aviso aparece na Central avisando que o atendimento ficou parado.
+
+  O prazo de 1 hora é o padrão para quem nunca configurou nada: nenhuma ação é necessária na atualização. Quem quiser outro prazo muda em Configurações › Atendimento, no card "A IA volta sozinha", ou por número, na tela de responsáveis por número. Para desligar de vez, é preciso desligar o card explicitamente — deixar o campo vazio não desliga, volta para 1 hora.
+
+  A mensagem que chega depois do prazo vencido é respondida na hora, sem esperar a varredura de 5 minutos. O aviso na Central se resolve sozinho quando uma pessoa assume a conversa de novo.
+
+- **Suporte proativo avisa o tenant no WhatsApp quando a geração do site dá erro** Quando a geração de um site falha de vez, a FraLib agora avisa o Deskcomm com o evento `site_generation_failed` — e o suporte toma a iniciativa: o aviso entra numa outbox, o agente de suporte escreve a mensagem na hora (com o que foi detectado e o que já está sendo feito) e ela sai pelo número de suporte (85), a qualquer hora, sem esperar o tenant reclamar.
+
+  O aviso nunca promete reembolso nem estorno: só diz o que o sistema de fato fez — por exemplo, que uma nova tentativa automática já está agendada, quando ela existe. Sem tentativa agendada, o agente diz que está olhando e avisa quando resolver, sem inventar prazo.
+
+  Nada a fazer na atualização: a outbox nasce vazia, o cron `suporte-proativo` roda de 5 em 5 minutos e só age quando há aviso pendente. O evento depende da FraLib enviar `site_generation_failed` pelo webhook — sem ele, nada muda.
+
+- **Contato passado na conversa vira abordagem ao decisor** Quando alguém passa o contato do responsável dentro de uma conversa no WhatsApp, o agente agora consegue falar com essa pessoa sozinho, sem mandar mensagem direta.
+
+  O webhook salva o cartão: lê o vCard, cria ou reencontra o contato pelo telefone e registra quem passou, quando e em qual conversa (tabela nova `public.contatos_indicados`). No turno da conversa original, o agente chama a ferramenta nova `iniciar_abordagem_indicado`, que abre a conversa com o decisor e enfileira a primeira mensagem na fila B2B com a origem nova `contato_indicado` — o envio sai pelo número da campanha, na janela e no teto diário, com o texto escrito pelo agente na hora. A ferramenta recusa sozinha os casos que não devem virar abordagem: mesmo número de quem passou, número da empresa, número interno, contato já em abordagem e número sem WhatsApp.
+
+  Nada a fazer na atualização; a migration 9527 cria a tabela, a coluna `indicacao` no item da fila e abre a origem nova nos CHECKs. O trecho "QUANDO PASSAREM UM CONTATO" entra no roteiro do SDR pela interface do Deskcomm, sem código.
+
+- **Agente passa a ver os dados reais do lead ao responder** Quando o card do negócio traz os dados coletados do lead (cidade, segmento, avaliação, quantidade de avaliações, endereço, link do site gerado e o que é dado real ou genérico), o agente agora recebe esses dados no turno em que responde à mensagem do cliente — antes eles só apareciam em follow-up, e a resposta saía genérica. Com o dado no contexto, o agente cita um fato real do negócio, não inventa dado, não afirma que logo ou foto genérica é a real (pede o material do cliente) e manda ele mesmo o link do site. Campos do funil marcados como "A IA pode ler" continuam valendo como antes, sem duplicar. Nada a fazer na atualização.
+
+### Alterado
+
+- **A lista do Inbox mostra até 4 etiquetas, juntando as do contato e as da conversa** Antes, a linha de cada conversa na lista exibia no máximo 2 etiquetas e só as do contato: a etiqueta dada à conversa não aparecia ali de jeito nenhum — era preciso abrir a conversa para vê-la. Agora as duas fontes entram juntas (as do contato primeiro, depois as da conversa, sem repetição) e o limite sobe para 4. O que não couber continua virando o "+N" do costume, e o aviso ao passar o mouse por cima lista exatamente quais etiquetas ficaram de fora. Nada a configurar: quem já usava vê mais etiquetas na mesma linha, sem ação nenhuma.
+
+### Corrigido
+
+- **Os cabeçalhos Email, In-app e Push das preferências de Notificações acompanham o idioma da tela** Na tela de Configurações › Notificações, as colunas "Email", "In-app" e "Push" estavam escritas direto no código e só a coluna "Categoria" seguia o idioma: com a instalação em espanhol, a tabela misturava "Categoría" com os três títulos em português. Agora as três passam pela mesma tradução e aparecem como "Correo" e "En la app" em espanhol, sem mudança no português. Corrige a issue #4755.
+
+- **Com casos humanos ligados, o aviso da passagem para a equipe sai pelo sistema e deixa de abrir caso duplicado** Quando o agente tem casos humanos ligados, a ferramenta de passagem mandava o modelo avisar o cliente antes ("vou chamar alguém da equipe") — e o guardrail que impede prometer humano sem caso aberto vetava exatamente esse aviso. O modelo obedecia à ferramenta e era barrado; na segunda tentativa, o sistema abria um caso humano além da passagem, os dois para o mesmo atendimento.
+
+  Agora, com casos ligados, a descrição da ferramenta diz para **não** escrever o aviso: o modelo chama a passagem e encerra o turno, e o sistema avisa o cliente com a frase do aviso de passagem (a mesma configurável em "Frase do aviso de passagem"). Se o modelo ainda escrever a promessa sem chamar a passagem, o guardrail continua barrando a mensagem — prometer sem chamar deixaria o cliente esperando alguém que ninguém avisou —, mas agora a orientação ao modelo é chamar a passagem, e não abrir um caso. O fail-safe do guardrail também deixa de abrir caso quando a passagem explícita está disponível. Sem a ferramenta de passagem no agente, nada muda: a promessa de humano continua vetada e o caso continua sendo a saída.
+
+  Quem usa o agente sem casos humanos não vê diferença: o texto da ferramenta e o comportamento do guardrail continuam iguais. Nada a fazer na atualização. Contribuição de @webtecnica, a partir da issue #5191.
+
+- **Quem só visualiza não vê mais ações de lote que o servidor recusa — e dois plurais errados no lote** Com negócios selecionados no quadro, quem tem papel **viewer** na organização não vê mais
+  **Mover para…**, **Tag…**, **Marcar como perdido…** nem **Excluir** na barra de seleção. A rota em
+  lote sempre recusou essas ações para quem não é agent ou acima — a barra é que as oferecia, e o
+  clique morria em 403. A seleção e o **Cancelar** continuam à vista: visualizar o quadro e limpar a
+  seleção nunca foi escrita.
+
+  O resultado de "Levar para outro funil" com um só negócio passou a dizer **1 de 1 negócio levado**,
+  e não mais "1 de 1 negócios levados". Do plural em diante a frase continua como estava.
+
+  Em espanhol, a contagem da barra deixou de capitalizar o substantivo no meio da frase: sai
+  **1 negocio seleccionado**, e não "1 Negocio seleccionado". Em português a tela continua
+  exatamente como era.
+
+- **O custo do Claude Haiku 5.5 deixa de cobrar 5× um turno que nunca passou de 100 mil por requisição** O **Claude Haiku 5.5** cobra 5× quando UMA requisição passa de 100 mil tokens de entrada. O custo gravado em **Uso e orçamento** somava os passos do turno antes de olhar esse limite: um turno de 3 requisições de 40 mil tokens (120 mil no total, nenhuma acima do limite) era gravado a 5×. Agora cada passo é avaliado pela própria entrada, então esse turno volta a 1×, e só um passo que realmente passe de 100 mil paga a faixa: 40 mil + 70 mil (110 mil no total) continua a 1×, e 40 mil + 100.001 cobra 5× apenas no passo maior. Um turno com um único passo continua igual, e os outros modelos não mudam. Nada a fazer na atualização.
+
+  A partir da issue #5239 de @hudson-souza-mkt, resto do conserto da #5017.
+
+- **Os rótulos "Temperatura", "Máximo de tokens", "Trechos buscados" e "Limiar de semelhança" saem traduzidos no editor do agente de voz** No editor do agente de voz, os campos de temperatura, limite de tokens, quantidade de trechos buscados e limiar de semelhança do RAG apareciam em inglês tanto em português quanto em espanhol. Agora passam pelo dicionário de idiomas. Nada muda nos valores salvos.
+
+- **Enviar uma proposta não troca mais o valor de um negócio que já tem venda** Num negócio com venda registrada, o valor é a soma das vendas. Ao enviar uma proposta, o total dela era gravado por cima, e o card do negócio mostrava um número enquanto o painel de vendas mostrava outro, até a próxima mudança numa venda. Agora o envio mantém a soma das vendas, e a linha do tempo só registra "valor do negócio atualizado" quando o valor de fato mudou. Negócio sem venda continua recebendo o total da proposta, como antes.
+
+  Crédito: @AyhamJo7.
+
+- **A aba do chat no site em Conexões sai em espanhol na tela em espanhol** Em Conexões, com o perfil em espanhol, a aba do chat no site continuava com o nome "Chat no site". Agora aparece "Chat en el sitio". Em português nada muda. A partir da issue #5292.
+
+- **O agente consegue avisar que cancelou o compromisso** Com a conferência de promessa ligada, a mensagem em que o agente avisava o cliente de um cancelamento feito pela agenda do sistema era barrada. Agora o cancelamento gera um comprovante conferido na própria agenda, e o aviso passa. O comprovante vale só para aquele cancelamento: não autoriza prometer outra data, reembolso ou isenção de taxa. Numa troca de horário, o cancelamento e a nova marcação são conferidos cada um por si. (#5308)
+
+- **Reordenar um cartão dentro da mesma etapa não inicia mais o follow-up de entrada** Arrastar um cartão para outra posição na mesma etapa deixava de ser só reordenação: se a etapa tinha um follow-up de entrada ativo, o contato entrava nele como se o negócio tivesse acabado de chegar. Agora só a mudança de etapa inicia o follow-up. A reordenação continua aparecendo no histórico do negócio.
+
+  Crédito: @franklinferre.
+
+- **Em Conversões › Google, os campos de uma regra ligada cabem no cartão em telas de celular** Em Configurações › Conversões › Google, a 375 px, com uma regra de etapa ligada, os campos Nome da conversão, Ação de conversão (ID), Categoria e Canal de entrada saíam cerca de 30 px para fora do cartão, porque o campo do ID e o botão "Criar no Google" ficavam presos na mesma linha. Agora, no celular, o botão desce para baixo do campo e ocupa a largura toda; a partir de 640 px os dois voltam a ficar lado a lado. Conserto de @Yshuro. Corrige a issue #5360.
+
+- **Conexões › Grupos não afirma ausência de grupos quando o WhatsApp devolve lista vazia** Em Conexões › Grupos, quando a consulta de grupos devolvia uma lista vazia, a tela afirmava "Este número não está em nenhum grupo.". Isso é falso quando o número participa de grupos e o WhatsApp não os devolve, que é o caso medido na #5365: "Guardar o histórico anterior à vinculação" ligado e nenhum grupo ligado ainda. Agora a tela exibe "Nenhum grupo encontrado", sem afirmar nada sobre o número. A lista em si continua vazia nesse estado, e esse conserto segue aberto na #5365. Conserto de @Yshuro.
+
+- **MCP crm_get_conversation_history devolve media_status "failed" para mídias cujo download falhou definitivamente** Quando o download de uma mídia recebida falha de vez no worker de persistência (`media-persist-worker`), a mensagem fica marcada com `metadata.media_status = "failed"`. O MCP `crm_get_conversation_history` continuava devolvendo essa mensagem como `media_status: "pending"`, induzindo clientes MCP a tentarem indefinidamente. Agora a ferramenta devolve `media_status: "failed"` com `media_signed_url: null`. Conserto de @Yshuro. Corrige a issue #5366.
+
+- **A regra "Atribuir dono" com conversas leva também a conversa que a passagem para humano deixou sem dono** Quando a IA pedia um humano e, segundos depois, a regra `assign_owner` (com a
+  opção de levar as conversas) escolhia o dono do card, a conversa ficava aberta e
+  sem dono na Fila, às vezes por horas: a regra só movia conversa que já estava
+  com outra pessoa. Agora ela também leva a conversa do contato que passou por
+  handoff, está sem dono e não está com o automático no comando. A atribuição usa
+  a mesma porta do botão Transferir e não toma conversa que alguém assumiu no meio
+  do caminho.
+
+  Conversa sem dono que nunca passou por handoff continua na Fila, e a conversa
+  que voltou ao automático depois de uma pausa vencida fica com o automático. O
+  caso em que a regra roda segundos ANTES do handoff ainda não é coberto por esta
+  mudança.
+
+  Contribuição de @webtecnica, a partir da issue #5328.
+
+- **O envio não trava mais o número quando o espaçamento anti-ban pede espera** Quando o número precisava esperar o espaçamento anti-ban antes de enviar, a espera acontecia dentro da transação, com a trava do número na mão: todo outro envio do mesmo número enfileirava atrás dela, a espera passava de 60 segundos e o turno morria sem deixar rastro — o cliente ficava sem resposta e ninguém via o caso. Agora a espera acontece antes da transação, a trava tem orçamento de 15 segundos, e o envio que não cabe na hora é adiado para a próxima tentativa em vez de morrer. Quando o agente fica mudo sem razão (o cliente escreveu e nada saiu), o turno é marcado como falha, tenta de novo uma vez e, se falhar de novo, o dono é avisado no WhatsApp.
+
 ## [1.128.0] — 2026-11-27
 
 ### Adicionado
@@ -19448,7 +19711,9 @@ Primeira versão marcada do DeskcommCRM. O projeto vinha sendo desenvolvido publ
 
 - **Node 22 é obrigatório para desenvolvimento.** A suíte de invariantes instancia o cliente do Supabase, que exige o `WebSocket` global — nativo apenas a partir do Node 22. Isso não afeta quem apenas hospeda: a VPS roda a imagem pronta.
 
-[Não lançado]: https://github.com/melgarafael/DeskcommCRM/compare/v1.128.0...HEAD
+[Não lançado]: https://github.com/melgarafael/DeskcommCRM/compare/v1.130.0...HEAD
+[1.130.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.129.0...v1.130.0
+[1.129.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.128.0...v1.129.0
 [1.128.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.127.0...v1.128.0
 [1.127.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.126.0...v1.127.0
 [1.126.0]: https://github.com/melgarafael/DeskcommCRM/compare/v1.125.0...v1.126.0

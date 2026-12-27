@@ -88,7 +88,7 @@ function fakePool(): unknown {
     }
     // O agente da campanha (conserto multi-tenant): lido na ingestão.
     if (String(sql).includes("prospecting_campaigns")) {
-      return { rows: h.agenteDaCampanha ? [{ agent_id: h.agenteDaCampanha }] : [] };
+      return { rows: h.agenteDaCampanha ? [{ config: { agent_id: h.agenteDaCampanha } }] : [] };
     }
     throw new Error(`SQL de pool não previsto no dublê: ${String(sql).slice(0, 80)}`);
   });
@@ -216,6 +216,33 @@ describe("enfileirarItemFilaB2B — rewire: o agente sai da origem, não do cham
     expect(res.created).toBe(true);
     expect(h.ultimoInsertFila?.[FINALIDADE]).toBe("followup");
     expect(h.ultimoInsertFila?.[NEXT_SEND_AT]).toBe(quando.toISOString());
+  });
+});
+
+describe("enfileirarItemFilaB2B — prioridade: follow-up passa primeiro (fila única, item 3)", () => {
+  // Ordem das colunas do INSERT: org, tenant, lead, origin, finalidade,
+  // priority, status, ...
+  const PRIORITY = 5;
+
+  it("follow-up site_gerado nasce com prioridade 110 (10 da origem + 100 do bônus)", async () => {
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ finalidade: "followup" }));
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[PRIORITY]).toBe(110);
+  });
+
+  it("abordagem site_gerado continua com prioridade 10 (sem bônus)", async () => {
+    const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[PRIORITY]).toBe(10);
+  });
+
+  it("follow-up hunter_b2b nasce com prioridade 105 (5 da origem + 100 do bônus)", async () => {
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ origin: "hunter_b2b", finalidade: "followup" }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.ultimoInsertFila?.[PRIORITY]).toBe(105);
   });
 });
 

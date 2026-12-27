@@ -752,7 +752,7 @@
         {
           "nome": "triggerConfigSchema",
           "origem": "@/lib/followup/api-schemas",
-          "hash": "628c82021c4e9969"
+          "hash": "073b45bd6fc55a5a"
         }
       ],
       "resposta": []

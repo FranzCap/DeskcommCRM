@@ -320,6 +320,51 @@ export async function applyLeadStateUpdate(
     state = rows[0]!;
   }
 
+  // PERDIDO SAI DO FOLLOW-UP E NÃO VOLTA (dono, 12/12/2026): quem recusou e foi
+  // marcado `lost` não recebe mais toque automático. Sem isto, a marcação era só
+  // um estágio: a inscrição viva do fluxo seguia andando, o item `followup`
+  // pendente na fila única seguia elegível (medido em produção: contato `lost`
+  // com item pendente) e o gatilho de silêncio reinscrevia depois do cooldown.
+  // O cancelamento mora AQUI, na única porta do `lead_state`, para valer em
+  // todo turno que marca perdido — não só no inbound. Roda também no no-op
+  // (`lost` sobre `lost`): retry da ferramenta termina o serviço se a primeira
+  // tentativa morreu entre gravar o estágio e cancelar. Só `followup` da fila
+  // morre; item de abordagem inicial não é tocado. Item `reserved` (tick no
+  // meio do envio) não é cancelado aqui — quem o barra é a validação do envio
+  // da fila, que lê este mesmo `lost`.
+  if (input.stage === 'lost' && nextStage === 'lost') {
+    await db.query(
+      `with inscricoes as (
+         update followup_enrollments
+            set status = 'cancelled', outcome = 'opted_out',
+                cancel_reason = 'lead_perdido', next_eval_at = null,
+                claimed_until = null, completed_at = now(), updated_at = now()
+          where organization_id = $1 and contact_id = $2
+            and status in ('active','waiting_reply','paused_handoff','dormente','coletando','paused_manual')
+          returning id, current_node_id
+       ),
+       eventos_inscricao as (
+         insert into followup_enrollment_events
+           (organization_id, enrollment_id, node_id, event_type, payload)
+         select $1, id, current_node_id, 'cancelled_lead_perdido',
+                jsonb_build_object('reason', 'lead_perdido')
+           from inscricoes
+       ),
+       itens as (
+         update prospecting_queue_items
+            set status = 'cancelled', updated_at = now()
+          where organization_id = $1 and contact_id = $2
+            and finalidade = 'followup' and status = 'pending'
+          returning id
+       )
+       insert into prospecting_queue_events
+         (organization_id, queue_item_id, event_type, payload)
+       select $1, id, 'cancelled', jsonb_build_object('motivo', 'lead_perdido')
+         from itens`,
+      [ids.tenantId, ids.leadId],
+    );
+  }
+
   const message = transition
     ? `estado atualizado: o lead avançou de "${transition.from}" para "${transition.to}".`
     : noop

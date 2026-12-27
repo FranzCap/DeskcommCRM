@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * A MÍDIA DE CONTATO PESSOAL NÃO VAI AO PROVEDOR DE IA (#3592, spec 21).
+ * A MÍDIA DE CONTATO PESSOAL NÃO VAI AO PROVEDOR DE IA (#3592, spec 21),
+ * EXCETO O ÁUDIO.
  *
  * O contato marcado como pessoal sai da operação inteira: a conversa fecha, o
  * follow-up/campanha/prospecção param, o RAG esquece, a entrada de mensagem
@@ -12,14 +13,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  * conteúdo que ninguém da operação vai ler, e a vida privada de alguém indo
  * parar num provedor.
  *
- * O arquivo em si continua salvo e tocável na conversa — o que não nasce é o
- * `media_derived_text`. Por isso a asserção central de cada caso PESSOAL é
- * dupla: `skipped` (terminal, o dreno do turno não fica esperando 120s) e
- * NADA de Storage, credencial ou transcrição.
+ * EXCEÇÃO — ÁUDIO (decisão do dono, 09/dez/2026): o áudio de contato pessoal
+ * É transcrito. O áudio é a própria conversa — o cliente falando com o número
+ * da empresa — e sem a transcrição o agente não tem como responder o que foi
+ * dito. Foto, vídeo e documento continuam sem derivar.
+ *
+ * O arquivo em si continua salvo e tocável na conversa — o que não nasce (fora
+ * do áudio) é o `media_derived_text`. Por isso a asserção central de cada caso
+ * PESSOAL sem áudio é dupla: `skipped` (terminal, o dreno do turno não fica
+ * esperando 120s) e NADA de Storage, credencial ou transcrição.
  *
  * ─── SABOTAGEM (prova no CI) ───────────────────────────────────────────────
- * - Tirar o corte de contato pessoal de `deriveMessageMedia`: caem os 4 casos
- *   por tipo e os 2 de falha de leitura (6 de 11).
+ * - Tirar o corte de contato pessoal de `deriveMessageMedia`: caem os 3 casos
+ *   por tipo e os 2 de falha de leitura (5 de 12).
+ * - Tirar o `!== "audio"` do corte (o áudio volta a ser pulado): cai o caso
+ *   do áudio pessoal (1 de 12).
  * - Trocar `=== true` por `!== false` na régua compartilhada: não muda nada
  *   aqui (a coluna chega tipada); quem cobra é `contato-pessoal-selects`.
  * - Devolver `skipped` sem gravar `media_derived_status`: cai o caso de falha
@@ -154,6 +162,8 @@ import { resolveOrgLlmConfig } from "@/lib/agent-engine/edge/llm/credentials";
 import { reagirAConclusaoDeDerivacao } from "@/lib/escalacao/handoff-tecnico";
 
 const TIPOS = ["audio", "image", "video", "document"] as const;
+/** Foto, vídeo e documento de contato pessoal continuam sem derivar. */
+const TIPOS_SEM_AUDIO = ["image", "video", "document"] as const;
 const MIME: Record<(typeof TIPOS)[number], string> = {
   audio: "audio/ogg",
   image: "image/jpeg",
@@ -207,8 +217,8 @@ beforeEach(() => {
   vi.mocked(reagirAConclusaoDeDerivacao).mockClear();
 });
 
-describe("#3592 — mídia de contato pessoal não é transcrita, descrita nem enviada ao provedor", () => {
-  it.each(TIPOS)(
+describe("#3592 — mídia de contato pessoal não vai ao provedor, exceto o áudio transcrito", () => {
+  it.each(TIPOS_SEM_AUDIO)(
     "%s de contato pessoal fecha como dispensado, sem download, credencial ou provedor",
     async (tipo) => {
       contato = { is_personal: true };
@@ -243,6 +253,24 @@ describe("#3592 — mídia de contato pessoal não é transcrita, descrita nem e
       expect(reagirAConclusaoDeDerivacao).not.toHaveBeenCalled();
     },
   );
+
+  it("áudio de contato pessoal É transcrito — a exceção do dono (09/dez/2026)", async () => {
+    contato = { is_personal: true };
+    mensagem.type = "audio";
+    mensagem.media_mime = "audio/ogg";
+
+    const resultado = await deriveMessageMedia(evento());
+
+    // O áudio é a própria conversa: sem a transcrição o agente não tem como
+    // responder o que foi dito. O caminho é o mesmo do contato normal.
+    expect(resultado).toEqual({ consumer_key: "media_derive_v1", status: "ok" });
+    expect(downloadMock).toHaveBeenCalledTimes(1);
+    expect(resolveOrgLlmConfig).toHaveBeenCalled();
+    expect(deriveMediaText).toHaveBeenCalledWith("audio", expect.anything(), "audio/ogg", expect.anything());
+    expect(updateEqMock).toHaveBeenCalledWith(
+      expect.objectContaining({ media_derived_text: "transcrição da nota de voz", media_derived_status: "ready" }),
+    );
+  });
 
   it.each(TIPOS)(
     "%s de contato NORMAL continua derivando — o corte é da marca, não do tipo",

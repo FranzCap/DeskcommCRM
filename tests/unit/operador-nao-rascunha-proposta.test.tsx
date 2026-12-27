@@ -94,7 +94,7 @@ describe("o turno do Operador usa a mão filtrada", () => {
     "utf8",
   );
   it("monta as ferramentas com maoDoOperador, nunca com a lista crua", () => {
-    expect(fonte).toContain("const mao = maoDoOperador(agentConfig);");
+    expect(fonte).toContain("const maoBase = maoDoOperador(agentConfig);");
     // A decisão de chamar o modelo lê a mão FILTRADA: com só a proposta
     // marcada, o Operador não gasta uma chamada sem ferramenta nenhuma.
     expect(fonte).toContain("if (mao.toolIds.length > 0)");

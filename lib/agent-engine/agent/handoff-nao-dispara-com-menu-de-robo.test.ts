@@ -36,6 +36,7 @@ import { describe, expect, it } from "vitest";
 import {
   chegouNaJanelaDaSaudacaoAutomatica,
   detectHumanHandoffRequest,
+  ehConfirmacaoDeRobo,
   ehMensagemDeRobo,
   ehMenuDeOpcoesNumeradas,
   ehRespostaDeRobo,
@@ -265,5 +266,30 @@ describe("fiação — o turno USA a guarda nos DOIS pontos de decisão", () => 
     expect(
       (FONTE.match(/!ehRespostaDeRobo\(texto, [^)]+\)\s*&&\s*matchesHandoffKeyword/gu) ?? []).length,
     ).toBe(2);
+  });
+});
+
+describe("confirmação automática de recado também é robô (vigia 12:27)", () => {
+  it("recado registrado não é humano que respondeu", () => {
+    for (const t of [
+      "Recado registrado, equipe vai te chamar.",
+      "Seu recado foi registrado. Nossa equipe retornará em breve.",
+      "Mensagem recebida e encaminhada para o setor responsável.",
+      "Solicitação registrada com sucesso. Protocolo gerado: 12345.",
+    ]) {
+      expect(ehConfirmacaoDeRobo(t), t).toBe(true);
+      expect(ehRespostaDeRobo(t, []), t).toBe(true);
+    }
+  });
+
+  it("vizinhos humanos não viram robô", () => {
+    for (const t of [
+      "Já anotei seu recado, vou passar para ele.",
+      "Recado registrado? Sou eu, pode falar comigo.",
+      "Oi, sou o Carlos, pode falar.",
+    ]) {
+      expect(ehConfirmacaoDeRobo(t), t).toBe(false);
+      expect(ehRespostaDeRobo(t, []), t).toBe(false);
+    }
   });
 });

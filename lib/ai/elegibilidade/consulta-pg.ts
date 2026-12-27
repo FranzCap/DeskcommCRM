@@ -17,6 +17,10 @@ import {
   montarEstadoDeElegibilidade,
   type DecisaoDaConversa,
 } from "./gate";
+import {
+  canalNumeroCompartilhado,
+  outraOrgDonaDaConversaPg,
+} from "./numero-compartilhado";
 
 interface LinhaDeElegibilidade {
   channel_metadata: Record<string, unknown> | null;
@@ -27,6 +31,7 @@ interface LinhaDeElegibilidade {
   conversation_metadata: unknown;
   bot_silenced_until: Date | string | null;
   ai_authorized_at: Date | string | null;
+  last_outbound_at: Date | string | null;
   phone_number: string | null;
   email: string | null;
   /** `contacts.social_identity` — o testador de Instagram/Facebook casa por aqui. */
@@ -38,6 +43,7 @@ interface LinhaDeElegibilidade {
   org_settings: unknown;
   /** `channel_sessions.provider` — o seam de canais decide o teto do anônimo. */
   provider: string | null;
+  channel_phone: string | null;
 }
 
 /**
@@ -62,6 +68,7 @@ export async function decidirElegibilidadeDaConversa(
     `select
         cs.metadata                  as channel_metadata,
         cs.provider                  as provider,
+        cs.phone_number              as channel_phone,
         ct.force_human               as force_human,
         ct.ai_opt_out                as ai_opt_out,
         ct.email                     as email,
@@ -70,6 +77,7 @@ export async function decidirElegibilidadeDaConversa(
         cv.metadata                  as conversation_metadata,
         cv.bot_silenced_until        as bot_silenced_until,
         ct.ai_authorized_at          as ai_authorized_at,
+        cv.last_outbound_at          as last_outbound_at,
         ct.social_identity           as social_identity,
         ct.tags                      as contact_tags,
         o.status                     as org_status,
@@ -101,7 +109,17 @@ export async function decidirElegibilidadeDaConversa(
     );
   }
 
+  let numeroCompartilhadoOutraOrg = false;
+  if (canalNumeroCompartilhado(r.channel_metadata) && r.channel_phone && r.phone_number) {
+    numeroCompartilhadoOutraOrg = await outraOrgDonaDaConversaPg(pool, {
+      organizationId: input.organizationId,
+      channelPhone: r.channel_phone,
+      contactPhone: r.phone_number,
+    });
+  }
+
   const estado = montarEstadoDeElegibilidade({
+    numeroCompartilhadoOutraOrg,
     orgStatus: r.org_status,
     canalDesativado: r.channel_metadata?.disabled,
     aiGate: r.channel_metadata?.ai_gate,
@@ -118,6 +136,7 @@ export async function decidirElegibilidadeDaConversa(
     metadataDaConversa: r.conversation_metadata,
     botSilencedUntil: r.bot_silenced_until,
     aiAuthorizedAt: r.ai_authorized_at,
+    conversaUltimaSaida: r.last_outbound_at,
     agora: input.agora,
     ttlMs: input.ttlMs,
     tetoDoAnonimo:

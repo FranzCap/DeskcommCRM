@@ -271,6 +271,32 @@ async function fecharNegociosDaProspeccao(
       return 0;
     }
     const leads = (data ?? []) as Array<{ id: string; pipeline_id: string }>;
+    // O negócio da FILA (SDR) não nasce com `source='prospecting'` — quem o
+    // liga à prospecção é o item da fila. Sem isto, a recusa gravava o
+    // consent mas o card seguia aberto (medido: nenhum lead da instalação
+    // tem essa source).
+    const { data: itens } = await admin
+      .from("prospecting_queue_items")
+      .select("lead_id")
+      .eq("organization_id", pedido.organizationId)
+      .eq("contact_id", pedido.contactId);
+    const idsDaFila = [
+      ...new Set(
+        ((itens ?? []) as Array<{ lead_id: string | null }>)
+          .map((i) => i.lead_id)
+          .filter((id): id is string => typeof id === "string" && id !== ""),
+      ),
+    ].filter((id) => !leads.some((l) => l.id === id));
+    if (idsDaFila.length > 0) {
+      const { data: daFila } = await admin
+        .from("crm_leads")
+        .select("id, pipeline_id")
+        .eq("organization_id", pedido.organizationId)
+        .eq("contact_id", pedido.contactId)
+        .eq("status", "open")
+        .in("id", idsDaFila);
+      leads.push(...((daFila ?? []) as Array<{ id: string; pipeline_id: string }>));
+    }
     if (leads.length === 0) return 0;
 
     const pipelineIds = [...new Set(leads.map((l) => l.pipeline_id))];

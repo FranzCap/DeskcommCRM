@@ -111,7 +111,7 @@ describe("entrega — o canal recebe só storagePath, de DENTRO do send do guard
     // escolhido continua saindo de dentro do `send`, nunca fora dele.
     expect(send).toContain("enviarComFotos(");
     expect(send).toContain("anexoDoMaterial !== null ? [anexoDoMaterial] : fotosDoProduto,");
-    expect(send).toContain("restantes: () => maxSendsPerTurn - seq,");
+    expect(send).toContain("restantes: () => maxSendsPerTurnSdr - seq,");
   });
 
   it("registra se a foto saiu (OK_KINDS), não só que foi tentada", () => {

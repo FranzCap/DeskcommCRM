@@ -33,6 +33,7 @@ import {
   AIMLAPI_ENDPOINT,
   cabecalhosDeAtribuicaoOpenRouter,
   DEEPSEEK_ENDPOINT,
+  ehOpenRouterOficial,
   fetchDoProvedor,
   OPENAI_CODEX_ENDPOINT,
   OPENROUTER_ENDPOINT,
@@ -222,10 +223,21 @@ export function buildModel(
     // `unsupported_provider` — enquanto a mensagem de verdade seria respondida
     // normalmente pelo worker. Erro no ensaio lê-se como produto quebrado.
     case "openrouter":
+      // base_url da credencial manda: gateway do operador (ex.: TN1)
+      // rotulado openrouter é o endereço real do turno; ignorar aqui
+      // fazia o ensaio falar com a OpenRouter oficial com chave de
+      // gateway. Gateway também pede JSON explícito (ver providers.ts:
+      // sem Accept ele pode responder SSE e o parse morre com
+      // "Invalid JSON response" HTTP 200).
       return createOpenAI({
         apiKey,
-        baseURL: OPENROUTER_ENDPOINT,
-        headers: cabecalhosDeAtribuicaoOpenRouter(),
+        baseURL: baseUrl ?? OPENROUTER_ENDPOINT,
+        headers: {
+          ...cabecalhosDeAtribuicaoOpenRouter(),
+          ...(ehOpenRouterOficial(baseUrl ?? undefined)
+            ? {}
+            : { Accept: "application/json" }),
+        },
       }).chat(modelId); // chat/completions: a OpenRouter não serve /responses para todo modelo (#1130)
     // Mesma fábrica OpenAI-compatível que o registry de produção usa. Sem este
     // caso, o dono que publicou em DeepSeek receberia `unsupported_provider` no

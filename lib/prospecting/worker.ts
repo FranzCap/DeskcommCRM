@@ -17,7 +17,9 @@ import { comSaida } from "./rodape-de-saida";
 import { splitForSend } from "@/lib/agent-engine/agent/split-message";
 import type { Message } from "@/lib/types/messaging";
 import {
+  limiteVariadoDoDia,
   proximoEnvioDaEsteiraFria,
+  TETO_ABORDAGENS_NOVAS_DIA,
   tetoDiarioDaEsteiraFria,
 } from "./ritmo-da-esteira-fria";
 import { parseServiceBoundary } from "@/lib/atendimento/fronteira";
@@ -299,7 +301,19 @@ export async function sendNextCandidate(
     );
     return;
   }
-  if (count.campaign >= cfg.daily_limit || count.total >= 50) {
+  // Teto duro de abordagens novas (dono, 23/dez/2026): no máximo 15/dia
+  // por número, variando por dia — o caminho clássico respeita a mesma
+  // régua da fila, senão ele furaria o teto por fora.
+  const limiteDoDia = limiteVariadoDoDia({
+    tetoBase: Math.min(
+      TETO_ABORDAGENS_NOVAS_DIA,
+      cfg.daily_limit,
+      tetoFrio ?? TETO_ABORDAGENS_NOVAS_DIA,
+    ),
+    chaveNumero: String(canal),
+    dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(now),
+  });
+  if (count.campaign >= limiteDoDia || count.total >= limiteDoDia) {
     await db.query(
       "update prospecting_campaigns set next_send_at=$3 where organization_id=$1 and id=$2",
       [c.organization_id, c.id, count.retry_at],

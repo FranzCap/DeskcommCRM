@@ -378,6 +378,11 @@ export function reguasDeData(pool: pg.Pool): ReguaDeData[] {
  */
 export const FORA_DA_LISTA: readonly { arquivo: string; motivo: string }[] = [
   {
+    arquivo: "lib/ai/elegibilidade/numero-compartilhado.ts",
+    motivo:
+      "`paraData` trata os dois transportes (`Date` do driver pg e string) e devolve null em inválido; o desempate do número compartilhado nasceu 15/dez já correto nos dois",
+  },
+  {
     arquivo: "lib/agent-engine/agent/inbound-turn.ts",
     motivo:
       "é a ESCRITA do snapshot do caso (`sent_at instanceof Date ? toISOString : String`), não uma régua de leitura; quem decide a hora na leitura é `falasDoSnapshot`, coberto",

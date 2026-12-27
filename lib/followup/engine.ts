@@ -111,6 +111,8 @@ export interface FollowupJobRequest {
     service_boundary?: ServiceBoundary | null;
     followup_enrollment_id: string;
     node_id: string;
+    /** Tipo do nó que pediu o turno. A ponte da fila única usa isto para NÃO capturar a confirmação do `match_reply`, que também é send_message+fixed_body. */
+    node_type?: FlowNode["type"];
     source_step_key?: string;
     purpose: "send_message" | "classify" | "plan_timing";
     /** action (mode 'ai_message') — Task 5.1: repassado ao turno pra virar o bloco de orientação. */
@@ -174,7 +176,11 @@ export interface AdminClient {
    * Ausente/`null` = o comportamento de antes (o card de `updated_at` mais
    * recente, de qualquer funil), que é o que todo falso de teste exercita.
    */
-  loadLeadFacts(orgId: string, contactId: string, pipelineId?: string | null): Promise<{
+  loadLeadFacts(
+    orgId: string,
+    contactId: string,
+    pipelineId?: string | null,
+  ): Promise<{
     lead_stage: string | null;
     /**
      * As duas caixas de marcador, unidas — ver `etiquetas-do-lead.ts` (#4586).
@@ -224,7 +230,19 @@ export interface AdminClient {
     payload: Record<string, unknown>;
     idempotency_key: string;
   }): Promise<{ inserted: boolean }>;
-  applyEnrollmentStep?(id:string,orgId:string,patch:EnrollmentPatch,event:{job_claim?:JobClaim;job_id?:string;node_id:string;event_type:string;payload:Record<string,unknown>;idempotency_key:string}):Promise<void>;
+  applyEnrollmentStep?(
+    id: string,
+    orgId: string,
+    patch: EnrollmentPatch,
+    event: {
+      job_claim?: JobClaim;
+      job_id?: string;
+      node_id: string;
+      event_type: string;
+      payload: Record<string, unknown>;
+      idempotency_key: string;
+    },
+  ): Promise<void>;
   updateEnrollment(id: string, orgId: string, patch: EnrollmentPatch): Promise<void>;
   loadFlowPointerName(orgId: string, pointerId: string): Promise<string | null>;
   /**
@@ -233,7 +251,12 @@ export interface AdminClient {
    * ou se falhar, o aviso sai em português — exatamente o texto de antes.
    */
   loadOrgLocale?(orgId: string): Promise<string | null>;
-  insertDeadInboxItem(item: { organization_id: string; title: string; body: string; ref_id: string }): Promise<void>;
+  insertDeadInboxItem(item: {
+    organization_id: string;
+    title: string;
+    body: string;
+    ref_id: string;
+  }): Promise<void>;
   /**
    * Nó `internal_task` (#1540): grava a tarefa no CRM para o contato da
    * inscrição. Opcional como os demais avisos deste adaptador — só a produção
@@ -285,10 +308,15 @@ export interface AdminClient {
   }): Promise<void>;
 }
 
+/** Retorno opcional do enqueue: a fila B2B pode estacionar a inscrição até o item sair (sem gastar rechecks do dead-man enquanto espera campanha/teto/ritmo). */
+export interface EnqueueJobResult {
+  adiarAte?: Date;
+}
+
 export interface TickDeps {
   db: AdminClient;
   clock: () => Date;
-  enqueueJob: (job: FollowupJobRequest) => Promise<void>;
+  enqueueJob: (job: FollowupJobRequest) => Promise<EnqueueJobResult | void>;
 }
 
 export interface TickSummary {
@@ -437,7 +465,9 @@ function interpolarVolta(
 ): string {
   const volta = latestRepeatIndex(events);
   const comVolta = volta
-    ? texto.replaceAll("{{volta}}", String(volta.index)).replaceAll("{{voltas}}", String(volta.total))
+    ? texto
+        .replaceAll("{{volta}}", String(volta.index))
+        .replaceAll("{{voltas}}", String(volta.total))
     : texto;
   return contexto ? renderizarTextoDeFollowup(comVolta, contexto) : comVolta;
 }
@@ -459,7 +489,9 @@ function turnPayloadExtras(
   if (node.type === "action" && node.config.mode === "ai_message") {
     return {
       prompt_hint: interpolarVolta(node.config.prompt_hint, events),
-      ...(node.config.fallback_template_id ? { fallback_template_id: node.config.fallback_template_id } : {}),
+      ...(node.config.fallback_template_id
+        ? { fallback_template_id: node.config.fallback_template_id }
+        : {}),
     };
   }
   if (node.type === "action" && node.config.mode === "text") {
@@ -493,7 +525,10 @@ function turnPayloadExtras(
     };
   }
   if (node.type === "ai_classify") {
-    return { classes: node.config.classes, ...(node.config.hint !== undefined ? { hint: node.config.hint } : {}) };
+    return {
+      classes: node.config.classes,
+      ...(node.config.hint !== undefined ? { hint: node.config.hint } : {}),
+    };
   }
   if (node.type === "trigger") {
     // As esperas vêm do GRAFO PINADO, não do nó — o trigger não as conhece, e é
@@ -529,16 +564,24 @@ async function markDead(
   // usuário só vê o aviso 2x); a ordem inversa arriscaria o pior caso real:
   // status='dead' gravado e o aviso NUNCA sair — enrollment morto em
   // silêncio. Duplicata visível > perda silenciosa.
-  const flowName = (await db.loadFlowPointerName(enrollment.organization_id, enrollment.pointer_id)) ?? enrollment.pointer_id;
+  const flowName =
+    (await db.loadFlowPointerName(enrollment.organization_id, enrollment.pointer_id)) ??
+    enrollment.pointer_id;
   const idioma = await idiomaDoAvisoDoFluxo(db, enrollment.organization_id);
   await db.insertDeadInboxItem({
     organization_id: enrollment.organization_id,
     title: traduzir("Um fluxo de follow-up parou de tentar", idioma),
-    body: preencher(traduzir('O fluxo "{fluxo}" (enrollment {enrollment}) foi marcado como "dead": {motivo}', idioma), {
+    body: preencher(
+      traduzir(
+        'O fluxo "{fluxo}" (enrollment {enrollment}) foi marcado como "dead": {motivo}',
+        idioma,
+      ),
+      {
       fluxo: flowName,
       enrollment: enrollment.id,
       motivo: sanitized,
-    }),
+      },
+    ),
     ref_id: enrollment.id,
   });
 
@@ -691,7 +734,11 @@ async function adiarPelaVagaOcupada(
 function tallyOutcome(result: NodeResult, summary: TickSummary): void {
   if (result.kind === "advance" || result.kind === "complete") {
     summary.advanced++;
-  } else if (result.kind === "wait" || result.kind === "enqueue_turn" || result.kind === "recheck") {
+  } else if (
+    result.kind === "wait" ||
+    result.kind === "enqueue_turn" ||
+    result.kind === "recheck"
+  ) {
     summary.scheduled++;
   }
 }
@@ -895,19 +942,55 @@ async function applyResult(
       patch.next_eval_at = new Date(clock().getTime() + graceMs).toISOString();
       if (!isReplay) {
         await db.assertServiceBoundary?.(enrollment);
-        await enqueueJob({
+        try {
+          const retorno = await enqueueJob({
           organization_id: enrollment.organization_id,
           contact_id: enrollment.contact_id,
           payload: {
             service_boundary: enrollment.service_boundary ?? null,
             followup_enrollment_id: enrollment.id,
             node_id: node.id,
+              node_type: node.type,
             source_step_key: idemKey,
             purpose: result.purpose,
             ...turnPayloadExtras(node, smartWaits, events, contexto, enrollment.contact_id),
             ...(result.fixed_body ? { fixed_body: result.fixed_body } : {}),
           },
         });
+          if (retorno?.adiarAte) patch.next_eval_at = retorno.adiarAte.toISOString();
+        } catch (err) {
+          // FILA ÚNICA (divergência 1): o evento turn_enqueued já foi gravado
+          // acima. Sem um turn_discarded, o próximo tick lê a ocupação como
+          // "turno em voo", nunca re-enfileira e o dead-man mata a inscrição
+          // com diagnóstico falso. Gravar o descarte + avançar steps_taken
+          // rearma o enqueue; relançar mantém attempts/backoff/max_attempts
+          // (e o motivo real) no caminho de falha existente.
+          if (node.type === "action" && result.purpose === "send_message") {
+            try {
+              await db.insertEnrollmentEvent({
+                organization_id: enrollment.organization_id,
+                enrollment_id: enrollment.id,
+                node_id: node.id,
+                event_type: "turn_discarded",
+                payload: { reason: errorMessage(err), source: "enqueue_failed" },
+                idempotency_key: `${idemKey}:descartado`,
+              });
+              await db.updateEnrollment(enrollment.id, enrollment.organization_id, {
+                steps_taken: enrollment.steps_taken + 1,
+                claimed_until: null,
+                updated_at: clock().toISOString(),
+              });
+            } catch (registroErr) {
+              logger.warn("followup: turn_discarded do enqueue falhado não gravou", {
+                organization_id: enrollment.organization_id,
+                enrollment_id: enrollment.id,
+                node_id: node.id,
+                error: registroErr instanceof Error ? registroErr.message : String(registroErr),
+              });
+            }
+          }
+          throw err;
+        }
       }
       break;
     }
@@ -1091,7 +1174,12 @@ async function processEnrollment(
         ref_id: enrollment.id,
       });
     }
-    await db.updateEnrollment(enrollment.id, enrollment.organization_id, { status: "cancelled", cancel_reason: causa.curto, claimed_until: null, completed_at: clock().toISOString() });
+    await db.updateEnrollment(enrollment.id, enrollment.organization_id, {
+      status: "cancelled",
+      cancel_reason: causa.curto,
+      claimed_until: null,
+      completed_at: clock().toISOString(),
+    });
     return;
   }
 
@@ -1110,11 +1198,13 @@ async function processEnrollment(
         payload: { next_eval_at: seguraAte },
         idempotency_key: `${enrollment.current_node_id}:${enrollment.steps_taken}:retorno:${seguraAte}`,
       });
-      await db.updateEnrollment(enrollment.id, enrollment.organization_id, { next_eval_at: seguraAte, claimed_until: null });
+      await db.updateEnrollment(enrollment.id, enrollment.organization_id, {
+        next_eval_at: seguraAte,
+        claimed_until: null,
+      });
       return;
     }
   }
-
 
   if (enrollment.steps_taken > MAX_STEPS) {
     await markDead(db, clock, enrollment, "max_steps");
@@ -1214,7 +1304,12 @@ async function processEnrollment(
     planRecheckCount = events.filter((e) => e.node_id === node.id).length;
   }
 
-  if (node.type === "wait" || node.type === "ai_classify" || node.type === "match_reply" || node.type === "action") {
+  if (
+    node.type === "wait" ||
+    node.type === "ai_classify" ||
+    node.type === "match_reply" ||
+    node.type === "action"
+  ) {
     waitElapsed = resolveWaitPhase(events, node.id, enrollment.steps_taken);
     // match_reply de captação: a confirmação já enfileirou um evento neste nó.
     // O claim seguinte às vezes chega com steps_taken desalinhado da chave
@@ -1302,7 +1397,11 @@ async function processEnrollment(
   // Só quando o envio está sendo ENFILEIRADO agora: `recheck` (turno em voo) e
   // `advance` não mandam nada, e reavaliar ali desviaria uma inscrição cujo
   // envio JÁ saiu.
-  if (result.kind === "enqueue_turn" && result.purpose === "send_message" && node.type === "action") {
+  if (
+    result.kind === "enqueue_turn" &&
+    result.purpose === "send_message" &&
+    node.type === "action"
+  ) {
     const desvio = desvioAntesDoEnvio(graph.nodes, graph.edges, node.id, lead, clock());
     if (desvio) {
       await db.insertEnrollmentEvent({
@@ -1347,12 +1446,18 @@ async function processEnrollment(
   );
 }
 
-export async function runFollowupTick(deps: TickDeps, opts?: { limit?: number }): Promise<TickSummary> {
+export async function runFollowupTick(
+  deps: TickDeps,
+  opts?: { limit?: number },
+): Promise<TickSummary> {
   const summary: TickSummary = { claimed: 0, advanced: 0, scheduled: 0, failed: 0, dead: 0 };
 
   let claimed: EnrollmentRow[];
   try {
-    claimed = await deps.db.claimDueEnrollments(opts?.limit ?? DEFAULT_CLAIM_LIMIT, CLAIM_LEASE_SECONDS);
+    claimed = await deps.db.claimDueEnrollments(
+      opts?.limit ?? DEFAULT_CLAIM_LIMIT,
+      CLAIM_LEASE_SECONDS,
+    );
   } catch (err) {
     // Claim falhando é infra (DB fora do ar) — o tick seguinte tenta de novo, e
     // NUNCA lança: derrubar o worker por isso pararia todos os follow-ups.
@@ -1417,7 +1522,11 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
       });
     },
     async retornoQueSeguraOFluxo(enrollment) {
-      const quando = await quandoDoRetornoVivo(admin, enrollment.organization_id, enrollment.contact_id);
+      const quando = await quandoDoRetornoVivo(
+        admin,
+        enrollment.organization_id,
+        enrollment.contact_id,
+      );
       if (quando === null) return null;
       const { data, error } = await admin
         .from("followup_flow_pointers")
@@ -1426,7 +1535,9 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
         .eq("id", enrollment.pointer_id)
         .maybeSingle();
       if (error) throw new Error(`pointer_query_failed: ${error.message}`);
-      const gatilho = triggerConfigSchema.safeParse((data as { trigger_config?: unknown } | null)?.trigger_config);
+      const gatilho = triggerConfigSchema.safeParse(
+        (data as { trigger_config?: unknown } | null)?.trigger_config,
+      );
       if (!gatilho.success || gatilho.data.kind !== "silence") return null;
       return reavaliarDepoisDoRetorno(quando, gatilho.data.params.threshold_minutes);
     },
@@ -1438,7 +1549,13 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
       // fim, a mensagem que a escolha mandou não mandar). A guarda de moeda
       // continua dentro de `assertAgendaEffectSupabase`.
       const escolha = await escolhaDoFluxo(admin, enrollment.organization_id, enrollment.id);
-      await assertAgendaEffectSupabase(admin,{organizationId:enrollment.organization_id,contactId:enrollment.contact_id,enrollmentId:enrollment.id,nodeId:enrollment.current_node_id,escolhaNoEnvio:escolha});
+      await assertAgendaEffectSupabase(admin, {
+        organizationId: enrollment.organization_id,
+        contactId: enrollment.contact_id,
+        enrollmentId: enrollment.id,
+        nodeId: enrollment.current_node_id,
+        escolhaNoEnvio: escolha,
+      });
     },
     async claimDueEnrollments(limit, leaseSeconds) {
       const { data, error } = await admin.rpc("fn_claim_due_followup_enrollments", {
@@ -1496,17 +1613,25 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
         .select("stage_id, tags, custom_fields")
         .eq("organization_id", orgId)
         .eq("contact_id", contactId);
-      const [{ data: lead, error: leadErr }, { data: contact, error: contactErr }] = await Promise.all([
+      const [{ data: lead, error: leadErr }, { data: contact, error: contactErr }] =
+        await Promise.all([
         (pipelineId ? doContato.eq("pipeline_id", pipelineId) : doContato)
           .order("updated_at", { ascending: false })
           .limit(1)
           .maybeSingle(),
-        admin.from("contacts").select("name, tags").eq("organization_id", orgId).eq("id", contactId).maybeSingle(),
+          admin
+            .from("contacts")
+            .select("name, tags")
+            .eq("organization_id", orgId)
+            .eq("id", contactId)
+            .maybeSingle(),
       ]);
       if (leadErr) throw new Error(leadErr.message);
       if (contactErr) throw new Error(contactErr.message);
       const custom =
-        lead?.custom_fields && typeof lead.custom_fields === "object" && !Array.isArray(lead.custom_fields)
+        lead?.custom_fields &&
+        typeof lead.custom_fields === "object" &&
+        !Array.isArray(lead.custom_fields)
           ? (lead.custom_fields as Record<string, unknown>)
           : {};
       return {
@@ -1527,7 +1652,8 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
      * (`updated_at desc`), senão dois caminhos dariam dados diferentes.
      */
     async loadRenderContext(orgId, contactId) {
-      const [{ data: lead, error: leadErr }, { data: contact, error: contactErr }] = await Promise.all([
+      const [{ data: lead, error: leadErr }, { data: contact, error: contactErr }] =
+        await Promise.all([
         admin
           .from("crm_leads")
           .select("*")
@@ -1536,7 +1662,12 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
           .order("updated_at", { ascending: false })
           .limit(1)
           .maybeSingle(),
-        admin.from("contacts").select("*").eq("organization_id", orgId).eq("id", contactId).maybeSingle(),
+          admin
+            .from("contacts")
+            .select("*")
+            .eq("organization_id", orgId)
+            .eq("id", contactId)
+            .maybeSingle(),
       ]);
       if (leadErr) throw new Error(leadErr.message);
       if (contactErr) throw new Error(contactErr.message);
@@ -1612,7 +1743,11 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
       return data?.name ?? null;
     },
     async loadOrgLocale(orgId) {
-      const { data } = await admin.from("organizations").select("locale").eq("id", orgId).maybeSingle();
+      const { data } = await admin
+        .from("organizations")
+        .select("locale")
+        .eq("id", orgId)
+        .maybeSingle();
       return (data as { locale?: string | null } | null)?.locale ?? null;
     },
     async insertDeadInboxItem(item) {
@@ -1723,7 +1858,9 @@ export function createSupabaseAdminClient(admin: SupabaseClient): AdminClient {
         admin,
         handlerCtx,
         lead.id,
-        motivo ? { to_stage_id: item.config.stage_id, lost_reason: motivo } : { to_stage_id: item.config.stage_id },
+        motivo
+          ? { to_stage_id: item.config.stage_id, lost_reason: motivo }
+          : { to_stage_id: item.config.stage_id },
       );
     },
     /**

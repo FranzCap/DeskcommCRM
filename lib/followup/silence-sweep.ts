@@ -1,3 +1,4 @@
+import { ehEncerramentoOuRecusa } from '@/lib/prospecting/encerramento';
 import { protecaoAgendaSupabase } from "@/lib/agenda/protecao-followup";
 import { assertServiceBoundarySupabase } from "@/lib/atendimento/origem";
 import { StaleServiceBoundaryError, parseServiceBoundary, assertCurrentServiceBoundary, type ServiceBoundary } from "@/lib/atendimento/fronteira";
@@ -152,6 +153,7 @@ import {
   montarEstadoDeElegibilidade,
   ttlDaAutorizacaoMs,
 } from "@/lib/ai/elegibilidade/gate";
+import { recusaRegistrada } from "@/lib/lgpd/recusa-registrada";
 import { logger } from "@/lib/logger";
 
 import { flowGraphSchema } from "./graph-schema";
@@ -165,6 +167,7 @@ import {
 import { emPausaDeReentrada, type BaseDaPausa, type FatosDaReentrada } from "./pausa-de-reentrada";
 import { contatosQueORetornoSegura, folgaDepoisDoRetorno } from "./retorno-segura-o-fluxo";
 import { contatosQueSoResponderamAAutomacao, type CandidatoDoSilencio } from "./resposta-a-automacao";
+import { MAX_SILENCIO_MINUTOS } from "./teto-de-silencio";
 /**
  * O predicado do índice único `idx_followup_enrollments_one_live` — a lista e
  * a leitura moram em `./inscricao-viva`, a MESMA fonte da condição "contato tem
@@ -181,7 +184,7 @@ export interface SilencePointer {
   segments: string[];
   /** Pausa antes de recomeçar para quem já encerrou uma inscrição deste fluxo; ausente/0 = sem pausa. */
   reentry_pause_minutes?: number;
-  /** Teto do silêncio: só entra quem está calado há MENOS que isto; ausente = sem teto. */
+  /** Teto do silêncio: só entra quem está calado há MENOS que isto; ausente = o padrão de 30 dias (`MAX_SILENCIO_MINUTOS`). */
   max_silence_minutes?: number;
   /** De onde a pausa de reentrada conta; ausente = `ultima_mensagem`. */
   reentry_pause_basis?: BaseDaPausa;
@@ -310,6 +313,30 @@ export interface SilenceSweepDb {
    * continua tratado no insert: ele cobre a corrida, não o caso comum.
    */
   loadContatosComInscricaoViva(orgId: string, contactIds: string[]): Promise<Set<string>>;
+  /**
+   * Dos `contactIds`, os que JÁ têm um follow-up ATIVO na fila (`pending` ou
+   * `reserved`, `finalidade='followup'`) — o outro lado do dedup estendido
+   * (fila única, item 3): inscrever no fluxo quem já vai receber o follow-up
+   * da fila seria o SEGUNDO follow-up sobre o mesmo contato, com texto e
+   * ritmo diferentes.
+   *
+   * OPCIONAL e fail-open (ausente = conjunto vazio = comportamento de antes):
+   * os falsos de teste implementam só o que medem, e a ausência aqui não é
+   * guarda de segurança — o pior caso é inscrever quem já tem follow-up na
+   * fila, que o dedup do enqueue (`followup_em_andamento_no_fluxo`, no outro
+   * sentido) ainda barra quando a fila tentar agendar o dela. O índice
+   * `idx_prospecting_queue_items_followup_ativo` serve esta leitura.
+   */
+  loadContatosComFollowupNaFila?(orgId: string, contactIds: string[]): Promise<Set<string>>;
+  /**
+   * Dos `contactIds`, os que RECUSARAM ou foram marcados PERDIDOS —
+   * `lead_state.stage='lost'` ou recusa de marketing gravada no consent.
+   * Quem disse não não volta pelo relógio: sem esta leitura, o cooldown
+   * vencia e a varredura reinscrevia quem a recusa já tinha encerrado.
+   * OPCIONAL e fail-open como o dedup da fila (ausente = conjunto vazio);
+   * o adapter de produção responde sempre.
+   */
+  loadContatosPerdidosOuRecusados?(orgId: string, contactIds: string[]): Promise<Set<string>>;
   /** Insere o enrollment nascendo no nó trigger; `inserted:false` = 23505 (já vivo nesse pointer) → skip. */
   insertEnrollment(input: {
     organization_id: string;
@@ -341,6 +368,8 @@ export interface SilenceSweepSummary {
   skipped_resposta_a_automacao: number;
   /** Silenciosos que já bateram o teto de repetições deste fluxo. */
   skipped_teto_de_repeticoes: number;
+  /** Silenciosos que já têm um follow-up ativo na fila (dedup estendido, fila única item 3). */
+  skipped_followup_na_fila: number;
   /**
    * Silenciosos cujo canal (número da conversa) não tem nenhum agente publicado
    * armando este fluxo (#3852). Antes, eles eram inscritos com o agente do OUTRO
@@ -348,6 +377,8 @@ export interface SilenceSweepSummary {
    * `agent_id` nulo, não escreve persona nenhuma).
    */
   skipped_sem_agente_no_canal: number;
+  /** Silenciosos marcados perdidos ou com recusa de marketing gravada — não voltam pelo relógio. */
+  skipped_lead_perdido: number;
   /**
    * Pointers que FALHARAM nesta varredura (logados e pulados). Um pointer ruim
    * — de uma empresa só — não pode calar a varredura de todas as outras: antes,
@@ -376,7 +407,9 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
     skipped_sem_resposta_da_equipe: 0,
     skipped_resposta_a_automacao: 0,
     skipped_teto_de_repeticoes: 0,
+    skipped_followup_na_fila: 0,
     skipped_sem_agente_no_canal: 0,
+    skipped_lead_perdido: 0,
     pointers_failed: 0,
   };
 
@@ -424,9 +457,15 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
       }
 
       const cutoffIso = new Date(clock().getTime() - pointer.threshold_minutes * 60_000).toISOString();
+      // Teto de silêncio com default de 30 dias: sem teto explícito no
+      // pointer, a varredura só alcança quem está calado há no máximo
+      // 30 dias — a reativação de um fluxo não reinscreve quem sumiu há
+      // meses. O valor explícito sempre vence o default; teto menor ou
+      // igual ao mínimo é o mesmo que sem teto (comportamento de antes).
+      const tetoSilencio = pointer.max_silence_minutes ?? MAX_SILENCIO_MINUTOS;
       const desdeIso =
-        pointer.max_silence_minutes && pointer.max_silence_minutes > pointer.threshold_minutes
-          ? new Date(clock().getTime() - pointer.max_silence_minutes * 60_000).toISOString()
+        tetoSilencio > pointer.threshold_minutes
+          ? new Date(clock().getTime() - tetoSilencio * 60_000).toISOString()
           : undefined;
       const contactIds = await db.loadSilentContactIds(pointer.organization_id, cutoffIso, pointer.segments, desdeIso);
       if (contactIds.length === 0) continue;
@@ -482,8 +521,25 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
             new Map(contactIds.map((id) => [id, teto])))
           : new Map<string, number>();
       const comInscricaoViva = await db.loadContatosComInscricaoViva(pointer.organization_id, contactIds);
+      // Dedup estendido (fila única, item 3): quem já tem follow-up ativo na
+      // fila não é inscrito no fluxo. Fail-open: método ausente no adapter =
+      // conjunto vazio, comportamento de antes (ver o contrato do método).
+      const comFollowupNaFila =
+        (await db.loadContatosComFollowupNaFila?.(pointer.organization_id, contactIds)) ??
+        new Set<string>();
+      // Perdido/recusado não volta pelo relógio (dono, 12/12/2026): a recusa
+      // encerrou inscrição e item, e esta leitura é o que impede a varredura
+      // de reinscrever quando o cooldown vencer.
+      const perdidosOuRecusados =
+        (await db.loadContatosPerdidosOuRecusados?.(pointer.organization_id, contactIds)) ??
+        new Set<string>();
 
       for (const contactId of contactIds) {
+        // Antes de tudo: não é throttle, é "esta pessoa disse não".
+        if (perdidosOuRecusados.has(contactId)) {
+          summary.skipped_lead_perdido++;
+          continue;
+        }
         if (comRetorno.has(contactId)) {
           summary.skipped_pending_return++;
           continue;
@@ -521,6 +577,14 @@ export async function runSilenceSweep(deps: SilenceSweepDeps): Promise<SilenceSw
         // só que agora sem a tentativa que o banco recusaria.
         if (comInscricaoViva.has(contactId)) {
           summary.skipped_existing++;
+          continue;
+        }
+        // Dedup estendido (fila única, item 3): o follow-up da fila já está
+        // a caminho — inscrever no fluxo seria o segundo follow-up sobre o
+        // mesmo contato. Fica para a próxima varredura, quando o item da fila
+        // já tiver saído (ou morrido).
+        if (comFollowupNaFila.has(contactId)) {
+          summary.skipped_followup_na_fila++;
           continue;
         }
         // #3852: a decisão do agente é do CANAL desta conversa. Sem canal
@@ -584,7 +648,7 @@ type ContactEmbed =
  */
 type LinhaDaConversa = {
   id: string; service_revision: number; current_demanda_id: string | null; demandas: { revision: number; fechada_em: string | null } | null;
-  status: string; messages: Array<ServiceBoundary & { sent_at: string }>;
+  status: string; messages: Array<ServiceBoundary & { sent_at: string; body?: string | null }>;
   assignee_kind?: string | null; bot_silenced_until?: string | null;
   contact_id: string;
   last_inbound_at: string;
@@ -771,6 +835,7 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
           respondido: boolean;
           /** Número da conversa do inbound vencedor — a que o enrollment pinará (#3852). */
           canal: string | null;
+          encerrado: boolean;
         }
       >();
       for (const row of data) {
@@ -836,13 +901,18 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
               typeof row.channel_session_id === "string" && row.channel_session_id.length > 0
                 ? row.channel_session_id
                 : null,
+            // Encerramento/recusa na última inbound: follow-up de silêncio
+            // não reinscreve quem já encerrou (vigia 11:27).
+            encerrado: row.messages.some(
+              (m) => m.body && ehEncerramentoOuRecusa(m.body),
+            ),
           });
         }
       }
 
       const silentIds: string[] = [];
       for (const [contactId, v] of latest) {
-        if (v.blocked) continue;
+        if (v.blocked || v.encerrado) continue;
         // A mesma regra do atendimento de entrada vale antes de criar o
         // enrollment: no pré-go-live só testadores avançam; no allowlist comum
         // continua valendo a autorização temporária da origem.
@@ -959,6 +1029,48 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
       return lerContatosComInscricaoViva(admin, orgId, contactIds);
     },
 
+    // Dedup estendido (fila única, item 3): quem já tem follow-up ativo na
+    // fila não é inscrito no fluxo. O índice
+    // `idx_prospecting_queue_items_followup_ativo` serve esta leitura.
+    async loadContatosComFollowupNaFila(orgId, contactIds) {
+      if (contactIds.length === 0) return new Set<string>();
+      const { data, error } = await admin
+        .from("prospecting_queue_items")
+        .select("contact_id")
+        .eq("organization_id", orgId)
+        .eq("finalidade", "followup")
+        .in("status", ["pending", "reserved"])
+        .in("contact_id", contactIds);
+      if (error) throw new Error(error.message);
+      return new Set((data ?? []).map((row: { contact_id: string }) => row.contact_id));
+    },
+
+    // Perdido (`lead_state.stage='lost'`, a marca do agente na recusa) ou
+    // recusa de marketing no consent (a frase determinística / a ficha): os
+    // dois são "disse não" gravado, e nenhum dos dois volta pelo relógio.
+    async loadContatosPerdidosOuRecusados(orgId, contactIds) {
+      const fora = new Set<string>();
+      for (let i = 0; i < contactIds.length; i += LOTE_DE_CONTATOS) {
+        const lote = contactIds.slice(i, i + LOTE_DE_CONTATOS);
+        const [perdidos, contatos] = await Promise.all([
+          admin
+            .from("lead_state")
+            .select("contact_id")
+            .eq("organization_id", orgId)
+            .eq("stage", "lost")
+            .in("contact_id", lote),
+          admin.from("contacts").select("id, consent").eq("organization_id", orgId).in("id", lote),
+        ]);
+        if (perdidos.error) throw new Error(perdidos.error.message);
+        if (contatos.error) throw new Error(contatos.error.message);
+        for (const row of (perdidos.data ?? []) as Array<{ contact_id: string }>)
+          fora.add(row.contact_id);
+        for (const row of (contatos.data ?? []) as Array<{ id: string; consent: unknown }>)
+          if (recusaRegistrada(row.consent)) fora.add(row.id);
+      }
+      return fora;
+    },
+
     loadContatosComRetornoVivo(orgId, folgaMs) {
       return contatosQueORetornoSegura(admin, orgId, folgaMs);
     },
@@ -1029,7 +1141,7 @@ async function consultarConversasDoSilencio(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, service_revision, current_demanda_id, demandas!conversations_current_demanda_id_fkey(revision,fechada_em), status, assignee_kind, bot_silenced_until, last_outbound_at, messages!messages_conversation_id_fkey(organization_id,contact_id,conversation_id,service_revision,demanda_id,demanda_revision,sent_at), contact_id, last_inbound_at, channel_session_id, contacts:contact_id(tags, is_blocked, ai_authorized_at, phone_number, social_identity, force_human, ai_opt_out), sessao:channel_session_id(metadata)",
+      "id, service_revision, current_demanda_id, demandas!conversations_current_demanda_id_fkey(revision,fechada_em), status, assignee_kind, bot_silenced_until, last_outbound_at, messages!messages_conversation_id_fkey(organization_id,contact_id,conversation_id,service_revision,demanda_id,demanda_revision,sent_at,body), contact_id, last_inbound_at, channel_session_id, contacts:contact_id(tags, is_blocked, ai_authorized_at, phone_number, social_identity, force_human, ai_opt_out), sessao:channel_session_id(metadata)",
     )
     .eq("organization_id", orgId).eq("demandas.organization_id", orgId)
     .eq("contacts.organization_id", orgId).eq("sessao.organization_id", orgId)

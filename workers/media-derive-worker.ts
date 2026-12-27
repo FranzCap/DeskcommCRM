@@ -152,7 +152,7 @@ export async function deriveMessageMedia(row: EventRow): Promise<HandlerResult> 
   if (!msg.media_storage_path) return markSkipped("no media");
   if (msg.media_derived_status === "ready") return { consumer_key, status: "skipped", detail: "already derived" };
 
-  // ⚠️ CONTATO PESSOAL (spec 21) NÃO É LEITURA DE IA — #3592.
+  // ⚠️ CONTATO PESSOAL (spec 21) NÃO É LEITURA DE IA — #3592, EXCETO O ÁUDIO.
   //
   // A marca tira o contato da operação inteira: a conversa fechada, o
   // follow-up, a campanha e a prospecção param, o RAG esquece, e a entrada de
@@ -164,6 +164,14 @@ export async function deriveMessageMedia(row: EventRow): Promise<HandlerResult> 
   // de alguém indo parar num terceiro — exatamente o que a marca promete
   // evitar. O arquivo CONTINUA salvo e tocável na conversa; o que não nasce é
   // o `media_derived_text`.
+  //
+  // EXCEÇÃO — ÁUDIO (decisão do dono, 09/dez/2026): o áudio de contato
+  // pessoal É transcrito. O áudio é a própria conversa — o cliente falando
+  // com o número da empresa — e sem a transcrição o agente não tem como
+  // responder o que foi dito. Foto, vídeo e documento continuam bloqueados
+  // pelo corte abaixo: a vida privada continua sem ir ao provedor de
+  // visão/leitura, e só o que foi FALADO na conversa vira texto para o
+  // agente.
   //
   // A régua é uma só (`contacts.is_personal`, via
   // `lib/contacts/contato-pessoal.ts`): este worker só conhece a conversa, e
@@ -193,7 +201,7 @@ export async function deriveMessageMedia(row: EventRow): Promise<HandlerResult> 
     });
     return { consumer_key, status: "error", detail: "personal_check_failed" };
   }
-  if (donoDaMidia.pessoal) return markSkipped("contato pessoal");
+  if (donoDaMidia.pessoal && msg.type !== "audio") return markSkipped("contato pessoal");
 
   if (!TIPOS_DERIVAVEIS.has(msg.type)) return { consumer_key, status: "skipped", detail: `type ${msg.type}` };
   // Vídeo é opt-in (custo: ffmpeg + N chamadas de visão): só deriva se algum agente
