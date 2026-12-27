@@ -160,11 +160,18 @@ export const MARCADOR_BLOCO_DO_TENANT = "CONFIGURACAO DO TENANT";
 export function montarBlocoConfiguracaoDoTenant(config: ConfigTenantFralib | null): string | null {
   if (config === null) return null;
   const agente = config.agent;
-  if (agente === undefined || agente.base_mode === "native") return null;
+  if (agente === undefined) return null;
   const linhas: string[] = [`[${MARCADOR_BLOCO_DO_TENANT}]`];
   const nome = agente.agent_name?.trim();
   if (nome) {
     linhas.push(`Seu nome é ${nome}. Apresente-se como ${nome} e assine como ${nome}.`);
+  }
+  // Nome é identidade, não regra customizada: vale também no modo nativo
+  // (tenant trocou o nome na tela Agentes sem mudar o modo — 27/dez/2026,
+  // JoZem). No nativo, SÓ o nome entra; objetivo/personalidade/regras
+  // continuam fora até o tenant escolher "Personalizado".
+  if (agente.base_mode === "native") {
+    return nome && nome !== "Franz" ? linhas.join("\n") : null;
   }
   if (agente.objective) {
     const objetivo: Record<string, string> = {
@@ -267,7 +274,7 @@ export function aplicarConfigDoTenantAoPrompt(
   if (copia === null) return systemPrompt;
   if (systemPrompt.includes(MARCADOR_BLOCO_DO_TENANT)) return systemPrompt;
   const agente = copia.agent;
-  if (agente === undefined || agente.base_mode === "native") return systemPrompt;
+  if (agente === undefined) return systemPrompt;
   let prompt = systemPrompt;
   const nome = agente.agent_name?.trim();
   if (nome && nome !== "Franz" && prompt.includes("Franz")) {
@@ -309,11 +316,22 @@ export async function carregarCopiaDoTenant(
     );
     const row = rows?.[0];
     if (!row) return null;
-    // Fail-closed: linha sem `ativo` (ou `false`) é tenant DESLIGADO — a
-    // cópia existe mas não vale. O `!== true` cobre o NULL e o dublê sem a
-    // coluna, que é o estado de antes da 9524.
-    if (row.ativo !== true) return null;
-    return configValida(row.payload);
+    const copia = configValida(row.payload);
+    // Fail-closed: linha sem `ativo` (ou `false`) é tenant DESLIGADO para
+    // a config customizada — regras/personalidade/horário não valem. O
+    // NOME público é exceção: identidade configurada pelo tenant vale
+    // sempre, senão quem trocou o nome na tela continua "Franz" para o
+    // lead (27/dez/2026). Devolve cópia mínima só com o nome, modo nativo.
+    if (row.ativo !== true) {
+      const nome = copia?.agent?.agent_name?.trim();
+      if (!copia || !nome || nome === "Franz") return null;
+      return {
+        tenantId: copia.tenantId,
+        agent: { agent_name: nome, base_mode: "native" },
+        origem: copia.origem,
+      };
+    }
+    return copia;
   } catch (err) {
     logger.warn("[tenant-config-fralib] cópia do tenant ilegível — seguindo com o nativo", {
       organization_id: organizationId,
