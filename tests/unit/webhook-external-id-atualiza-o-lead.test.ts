@@ -363,3 +363,35 @@ describe("corrida do retry: o índice único derruba o segundo INSERT (#2316)", 
     expect((res as Response).status).toBe(200);
   });
 });
+
+describe("identidade FraLib no nascimento (28/dez)", () => {
+  const LEAD = "2f02a1ba-c1fe-4045-adc2-9df02d7207c0";
+
+  it("external_id fralib_lead_<id> carimba fralib_lead_id no card", async () => {
+    h.leituras.set("crm_leads", [{ data: CARD, error: null }]);
+    const res = await enviar({
+      external_id: `fralib_lead_${LEAD}`,
+      nome: "Joana",
+      telefone: "+5511999990000",
+      valor_pago: "100",
+      area_ha: "2",
+    });
+    expect((res as Response).status).toBe(200);
+    expect(patchEnviado()).toEqual({
+      custom_fields: { fralib_lead_id: LEAD },
+    });
+  });
+
+  it("external_id e fralib_lead_id divergentes recusam na porta", async () => {
+    h.leituras.set("crm_leads", [{ data: CARD, error: null }]);
+    const res = await enviar({
+      external_id: `fralib_lead_${LEAD}`,
+      fralib_lead_id: "outro-lead",
+      nome: "Joana",
+      telefone: "+5511999990000",
+    });
+    expect((res as Response).status).toBe(409);
+    expect(h.criarLead).not.toHaveBeenCalled();
+    expect(h.atualizarLead).not.toHaveBeenCalled();
+  });
+});

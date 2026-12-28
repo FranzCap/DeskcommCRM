@@ -37,6 +37,10 @@ const h = vi.hoisted(() => ({
   telefoneDoContato: "556635319833" as string | null,
   /** `config.agent_id` da campanha (null = sem agente configurado). */
   agenteDaCampanha: null as string | null,
+  /** Card do lead no carimbo de identidade (null = sem card). */
+  cardExternalId: null as string | null,
+  cardFralibLeadId: null as string | null,
+  carimbosIdentidade: null as unknown[] | null,
 }));
 
 /** O canal é pedido pela porta do seam (`@/lib/channels`), nunca pelo nome do provider. */
@@ -72,6 +76,15 @@ function fakePool(): unknown {
       h.insertsNaFila += 1;
       h.ultimoInsertFila = values ?? null;
       return { rows: [{ id: "q-novo" }] };
+    }
+    if (s.includes("UPDATE public.crm_leads")) {
+      h.carimbosIdentidade = values ?? null;
+      return { rows: [] };
+    }
+    if (s.includes("FROM public.crm_leads")) {
+      return {
+        rows: [{ external_id: h.cardExternalId, fralib_lead_id: h.cardFralibLeadId }],
+      };
     }
     if (s.includes("prospecting_queue_events")) return { rows: [] };
     throw new Error(`SQL não previsto no dublê: ${s.slice(0, 80)}`);
@@ -125,6 +138,9 @@ beforeEach(() => {
   h.chamadasNumeroTemConta = 0;
   h.telefoneDoContato = "556635319833";
   h.agenteDaCampanha = null;
+  h.cardExternalId = null;
+  h.cardFralibLeadId = null;
+  h.carimbosIdentidade = null;
 });
 
 describe("enfileirarItemFilaB2B — dedupe por (org, lead, campanha)", () => {
@@ -389,5 +405,62 @@ describe("enfileirarItemFilaB2B — checagem na ingestão (H2O, Parte 4)", () =>
 
     expect(res.created).toBe(true);
     expect(h.chamadasNumeroTemConta).toBe(0);
+  });
+});
+
+describe("enfileirarItemFilaB2B — identidade FraLib no nascimento (28/dez)", () => {
+  const LEAD = "2f02a1ba-c1fe-4045-adc2-9df02d7207c0";
+
+  it("fralibLeadId carimba external_id + fralib_lead_id no card", async () => {
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ tenantId: 6, reference: "teste manual", fralibLeadId: LEAD }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.carimbosIdentidade).toEqual([
+      "org-1",
+      "lead-1",
+      `fralib_lead_${LEAD}`,
+      LEAD,
+    ]);
+  });
+
+  it("reference canônica fralib_lead_<id> também carimba", async () => {
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ tenantId: 6, reference: `fralib_lead_${LEAD}` }),
+    );
+    expect(res.created).toBe(true);
+    expect(h.carimbosIdentidade?.[3]).toBe(LEAD);
+  });
+
+  it("reference e fralibLeadId divergentes recusam sem inserir", async () => {
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({
+        tenantId: 6,
+        reference: `fralib_lead_${LEAD}`,
+        fralibLeadId: "outro-lead",
+      }),
+    );
+    expect(res).toMatchObject({
+      created: false,
+      reason: "identidade_lead_divergente",
+    });
+    expect(h.insertsNaFila).toBe(0);
+  });
+
+  it("card com identidade divergente recusa sem inserir", async () => {
+    h.cardFralibLeadId = "outro-lead";
+    const res = await enfileirarItemFilaB2B(
+      fakePool() as never,
+      entrada({ tenantId: 6, fralibLeadId: LEAD }),
+    );
+    expect(res).toMatchObject({
+      created: false,
+      reason: "identidade_lead_divergente",
+    });
+    expect(h.insertsNaFila).toBe(0);
+    expect(h.carimbosIdentidade).toBeNull();
   });
 });

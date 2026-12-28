@@ -26,6 +26,9 @@ const ingestItemSchema = z.object({
   contactId: z.string().nullable().optional(),
   conversationId: z.string().nullable().optional(),
   siteUrl: z.string().url().nullable().optional(),
+  // Lead FraLib: com o id, o nascimento carimba external_id +
+  // fralib_lead_id no card (sem isso o item estaciona sem_identidade_lead).
+  fralibLeadId: z.string().min(1).max(128).nullable().optional(),
 });
 
 const ingestBodySchema = z.object({

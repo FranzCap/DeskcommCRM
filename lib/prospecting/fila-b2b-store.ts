@@ -55,6 +55,11 @@ import { agenteDoEnqueue, agenteDoTick } from "./experimento-sdr";
 import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
 import { consultaPelaConexao } from "./whatsapp";
 import { marcarAbordadoNoKanban, registrarFollowUpEnviadoNoCard } from "./fila-b2b-kanban";
+import {
+  extrairLeadIdDoExternalId,
+  resolverIdentidadeFralib,
+  type IdentidadeFralib,
+} from "./identidade-fralib";
 
 /** `KnobsDaFila` → o shape de janela que as regras puras esperam. */
 export function knobsDaFilaParaJanela(knobs: KnobsDaFila): ChannelKnobsJanela {
@@ -210,6 +215,13 @@ export interface EnqueueFilaB2BInput {
   textoFixo?: string | null;
   followupEnrollmentId?: string | null;
   followupNodeId?: string | null;
+  /**
+   * Id do lead na FraLib (`leads.id`), quando o item é de lead FraLib.
+   * Com ele (ou com `reference = fralib_lead_<id>`), o nascimento carimba
+   * o card: `external_id = fralib_lead_<id>` + `custom_fields.fralib_lead_id`.
+   * Sem carimbo o item nasce `sem_identidade_lead` no vigia (28/dez).
+   */
+  fralibLeadId?: string | null;
 }
 
 export interface EnqueueFilaB2BResult {
@@ -327,6 +339,32 @@ export async function enfileirarItemFilaB2B(
     };
   }
 
+  // IDENTIDADE FRALIB (28/dez): `fralibLeadId` explícito ou a referência
+  // canônica `fralib_lead_<id>` identificam o lead; divergência entre os
+  // dois recusa o nascimento (fail-closed), nunca estaciona depois.
+  const resolucaoIdentidade = resolverIdentidadeFralib({
+    externalId: input.reference,
+    fralibLeadId: input.fralibLeadId,
+  });
+  if (!resolucaoIdentidade.ok) {
+    logger.warn("[fila-b2b] identidade FraLib divergente; item recusado", {
+      request_id: input.requestId,
+      tenant_id: input.tenantId,
+      organization_id: input.organizationId,
+      origin: input.origin,
+      etapa: "ingestao",
+      status: "rejected_identidade_divergente",
+    });
+    return {
+      created: false,
+      queueItemId: null,
+      legalBasisId: null,
+      reason: "identidade_lead_divergente",
+    };
+  }
+  const identidadeFralib: IdentidadeFralib | null =
+    input.origin === "site_gerado" ? resolucaoIdentidade.identidade : null;
+
   const finalidade: FinalidadeFilaB2B = input.finalidade ?? "abordagem_inicial";
   const idempotencyKey =
     input.idempotencyKey ??
@@ -437,6 +475,68 @@ export async function enfileirarItemFilaB2B(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+
+    // Carimbo da identidade no card, na MESMA transação do item: card sem
+    // marca ganha as duas; card com marca divergente recusa o item.
+    // `external_id` só é gravado se estiver vazio e nenhum outro card da
+    // mesma (org, source) já tiver a marca (índice único) — card duplicado
+    // do mesmo lead fica só com `fralib_lead_id`, que é o que o vigia lê.
+    if (identidadeFralib) {
+      const card = await client.query<{
+        external_id: string | null;
+        fralib_lead_id: string | null;
+      }>(
+        `SELECT external_id, custom_fields->>'fralib_lead_id' AS fralib_lead_id
+           FROM public.crm_leads
+          WHERE organization_id = $1 AND id::text = $2
+          FOR UPDATE`,
+        [input.organizationId, input.leadId],
+      );
+      const existente = card.rows[0];
+      if (existente) {
+        const doExternal = extrairLeadIdDoExternalId(existente.external_id);
+        if (
+          (doExternal && doExternal !== identidadeFralib.fralibLeadId) ||
+          (existente.fralib_lead_id &&
+            existente.fralib_lead_id !== identidadeFralib.fralibLeadId)
+        ) {
+          await client.query("ROLLBACK");
+          return {
+            created: false,
+            queueItemId: null,
+            legalBasisId: null,
+            reason: "identidade_lead_divergente",
+          };
+        }
+        await client.query(
+          `UPDATE public.crm_leads
+              SET external_id = CASE
+                    WHEN external_id IS NOT NULL THEN external_id
+                    WHEN EXISTS (
+                      SELECT 1 FROM public.crm_leads outro
+                       WHERE outro.organization_id = crm_leads.organization_id
+                         AND outro.source = crm_leads.source
+                         AND outro.external_id = $3
+                         AND outro.id <> crm_leads.id
+                    ) THEN external_id
+                    ELSE $3
+                  END,
+                  custom_fields = jsonb_set(
+                    COALESCE(custom_fields, '{}'::jsonb),
+                    '{fralib_lead_id}',
+                    to_jsonb($4::text)
+                  ),
+                  updated_at = now()
+            WHERE organization_id = $1 AND id::text = $2`,
+          [
+            input.organizationId,
+            input.leadId,
+            identidadeFralib.externalId,
+            identidadeFralib.fralibLeadId,
+          ],
+        );
+      }
+    }
 
     const basisRes = await client.query<{ id: string; revoked_at: string | null }>(
       `INSERT INTO public.prospecting_legal_bases (

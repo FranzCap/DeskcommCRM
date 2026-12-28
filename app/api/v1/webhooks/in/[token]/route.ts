@@ -18,6 +18,7 @@ import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { enfileirarItemFilaB2B } from "@/lib/prospecting/fila-b2b-store";
+import { resolverIdentidadeFralib } from "@/lib/prospecting/identidade-fralib";
 import { createLeadHandler, moveLeadHandler, updateLeadHandler } from "@/app/api/v1/leads/_handler";
 import type { HandlerCtx } from "@/lib/api/handlers/types";
 import { emitLeadActivity } from "@/lib/leads/activity-emitter";
@@ -381,7 +382,7 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
   // aninhado; sem este fallback, um retry do Respondi (timeout, reenvio manual)
   // criaria um segundo lead para a mesma resposta de formulário.
   const externalIdRaw = payload["external_id"];
-  const externalId =
+  let externalId =
     typeof externalIdRaw === "string" && externalIdRaw.trim()
       ? externalIdRaw.trim().slice(0, 255)
       // O MESMO corte do ramo acima. A assimetria era de uma linha e o desfecho
@@ -512,6 +513,36 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
     );
   }
 
+  // IDENTIDADE FRALIB NO NASCIMENTO (28/dez): lead FraLib nasce com as duas
+  // marcas — `external_id = fralib_lead_<lead_id>` E
+  // `custom_fields.fralib_lead_id`. Quem manda só uma ganha a outra
+  // derivada (o `lead_id` genérico só conta em fonte com fila, onde ele é
+  // o lead da FraLib); marcas divergentes recusam na porta, fail-closed —
+  // card com identidade errada estaciona na fila ou, pior, aborda o lead
+  // errado. O carimbo em `custom_fields` entra no `mapped` logo abaixo,
+  // então criação, adoção e reenvio carregam a mesma marca.
+  const resolucaoIdentidade = resolverIdentidadeFralib({
+    externalId,
+    fralibLeadId:
+      payload["fralib_lead_id"] ??
+      (tenantDaFila !== null && tenantDaFila !== undefined ? payload["lead_id"] : undefined),
+  });
+  if (!resolucaoIdentidade.ok) {
+    logger.warn("[webhooks.in] identidade FraLib divergente — evento recusado na porta", {
+      organization_id: source.organization_id,
+      webhook_source_id: source.id,
+      request_id: requestId,
+    });
+    return fail(
+      "identidade_lead_divergente",
+      "external_id e fralib_lead_id apontam para leads diferentes",
+      409,
+      { requestId },
+    );
+  }
+  const identidadeFralib = resolucaoIdentidade.identidade;
+  if (identidadeFralib && !externalId) externalId = identidadeFralib.externalId;
+
   const respondWithLead = (leadId: string): NextResponse => {
     if (isForm && source.redirect_to) {
       return comIdDaRequisicao(NextResponse.redirect(source.redirect_to as string, 303), requestId);
@@ -573,7 +604,8 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
         tenantId,
         leadId,
         origin: "site_gerado",
-        reference: externalId ?? `fralib_lead_${leadId}`,
+        reference: identidadeFralib?.externalId ?? externalId ?? `fralib_lead_${leadId}`,
+        fralibLeadId: identidadeFralib?.fralibLeadId ?? null,
         requestId,
         campaignId,
         channelSessionId,
@@ -701,6 +733,14 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
     rdStationMapped ??
     elementorMapped ??
     mapInboundPayload(externalId ? payloadForMapping : payload, fieldMap);
+  // A segunda marca da identidade: sem ela o vigia de elegibilidade só tem
+  // o external_id — e card adotado/manual sem external_id ficava
+  // `sem_identidade_lead`. `lead_id` genérico sai do card: a marca
+  // canônica é `fralib_lead_id`.
+  if (identidadeFralib) {
+    mapped.custom_fields.fralib_lead_id = identidadeFralib.fralibLeadId;
+    delete mapped.custom_fields.lead_id;
+  }
   if (!mapped.phone) {
     const rawPhone = findRawPhoneIfUnnormalized(payload, fieldMap);
     if (rawPhone) mapped.source_metadata.raw_phone = rawPhone;
