@@ -274,14 +274,14 @@ export async function computePreventiveSignals(
             and e.event_type = 'channel_session.status_changed'
             and e.payload->>'channel_session_id' = $2::text
             and e.payload->>'from_status' = 'WORKING'
-            and e.payload->>'to_status' <> 'WORKING'
+            and e.payload->>'to_status' in ('FAILED', 'SCAN_QR_CODE', 'STOPPED')
             and e.created_at >= (select t from janela))::int as exits_window,
        (select count(*) from event_log e
           where e.organization_id = $1
             and e.event_type = 'channel_session.status_changed'
             and e.payload->>'channel_session_id' = $2::text
             and e.payload->>'from_status' = 'WORKING'
-            and e.payload->>'to_status' <> 'WORKING'
+            and e.payload->>'to_status' in ('FAILED', 'SCAN_QR_CODE', 'STOPPED')
             and e.created_at >= now() - interval '24 hours')::int as exits_24h,
        (select count(*) from messages m
           left join conversations c on c.id = m.conversation_id
@@ -308,7 +308,9 @@ export async function computePreventiveSignals(
             and regexp_replace(coalesce(outra.phone_number, ''), '[^0-9]', '', 'g') =
                 (select regexp_replace(coalesce(s2.phone_number, ''), '[^0-9]', '', 'g')
                    from channel_sessions s2 where s2.id = $2::uuid)
-            and coalesce(outra.phone_number, '') <> '')::int as duplicate_working,
+            and coalesce(outra.phone_number, '') <> ''
+            and exists (select 1 from channel_sessions eu
+                         where eu.id = $2::uuid and eu.status = 'WORKING'))::int as duplicate_working,
        (select count(distinct m.conversation_id) from messages m
           where m.organization_id = $1 and m.channel_session_id = $2::uuid
             and m.direction = 'outbound'
