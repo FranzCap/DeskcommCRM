@@ -455,13 +455,13 @@ function corpoDoFreio(
   }).format(retomada);
   return preencher(
     traduzir(
-      'Freio preventivo no número {numero}: {motivo}. As mensagens proativas (abordagem, follow-up, guia e oferta) estão pausadas para proteger o número de bloqueio. Responder quem escreveu continua funcionando. Retomada prevista a partir de {quando}, gradual e espaçada, se o sinal limpar — ou resolva este item para retomar antes, também gradual.',
+      'Freio preventivo no número {numero}: {motivo}. As mensagens proativas (abordagem, follow-up, guia e oferta) estão pausadas para proteger o número de bloqueio. Responder quem escreveu continua funcionando. Retomada prevista a partir de {resume_at}, gradual e espaçada, se o sinal limpar — ou resolva este item para retomar antes, também gradual.',
       idioma,
     ),
     {
       numero: mascararNumero(phoneNumber),
       motivo: traduzir(MOTIVO_DO_FREIO[decisao.reason], idioma),
-      quando,
+      resume_at: quando,
     },
   );
 }

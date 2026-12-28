@@ -685,6 +685,18 @@ export function criarDubleDoHandler(
         return cadeia;
       }
 
+      if (tabela === "channel_session_health") {
+        // Freio preventivo: sem linha de saúde, o número não está em hold e
+        // o envio segue. O hold em si é provado no teste da porta
+        // (lib/channels/freio-preventivo-envio.test.ts).
+        const cadeia = {
+          select: () => cadeia,
+          eq: () => cadeia,
+          maybeSingle: async () => ({ data: null, error: null }),
+        };
+        return cadeia;
+      }
+
       throw new Error(`duble-do-handler: tabela inesperada '${tabela}'`);
     },
     rpc: async (nome: string, args?: Record<string, unknown>) => {

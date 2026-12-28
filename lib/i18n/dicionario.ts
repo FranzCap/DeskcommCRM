@@ -20894,6 +20894,15 @@ export const DICIONARIO: Traducoes = {
 
   // O item da trava de número novo na Central (lib/agent-engine/health/circuit.ts, doc 109).
   "Número novo aguardando liberação (go-live)": { es: "Número nuevo en espera de liberación (go-live)" },
+  "Freio preventivo do WhatsApp — proativo pausado para proteger o número": { es: "Freno preventivo de WhatsApp: envío proactivo pausado para proteger el número" },
+  "Freio preventivo no número {numero}: {motivo}. As mensagens proativas (abordagem, follow-up, guia e oferta) estão pausadas para proteger o número de bloqueio. Responder quem escreveu continua funcionando. Retomada prevista a partir de {resume_at}, gradual e espaçada, se o sinal limpar — ou resolva este item para retomar antes, também gradual.": { es: "Freno preventivo en el número {numero}: {motivo}. Los mensajes proactivos (abordaje, seguimiento, guía y oferta) están pausados para proteger el número de un bloqueo. Responder a quien escribió sigue funcionando. Reanudación prevista a partir de {resume_at}, gradual y espaciada, si la señal se limpia; o resuelve este ítem para reanudar antes, también gradual." },
+  "o mesmo número está conectado em duas sessões ao mesmo tempo": { es: "el mismo número está conectado en dos sesiones al mismo tiempo" },
+  "vários sinais de risco apareceram juntos no mesmo dia": { es: "varias señales de riesgo aparecieron juntas el mismo día" },
+  "mensagens enviadas sem confirmação de entrega se repetiram": { es: "los mensajes enviados sin confirmación de entrega se repitieron" },
+  "erros de envio se repetiram": { es: "los errores de envío se repitieron" },
+  "a sessão caiu e voltou várias vezes": { es: "la sesión se cayó y volvió varias veces" },
+  "houve rajada de mensagens proativas": { es: "hubo una ráfaga de mensajes proactivos" },
+  "número novo mandou volume de número antigo": { es: "un número nuevo envió volumen de número antiguo" },
   "Os retornos automáticos deste número estão parados até você liberar. Eles esperam na fila, nada é perdido, e voltam espaçados ao longo das horas seguintes. Responder quem te escreveu continua funcionando normalmente. Marque este item como resolvido quando o número estiver pronto para disparar.": {
     es: "Los seguimientos automáticos de este número están detenidos hasta que lo liberes. Esperan en la cola, no se pierde nada, y vuelven espaciados a lo largo de las horas siguientes. Responder a quien te escribió sigue funcionando con normalidad. Marca este elemento como resuelto cuando el número esté listo para enviar.",
   },
