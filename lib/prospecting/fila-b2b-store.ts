@@ -10,6 +10,7 @@ import {
 import { COLUNAS_DO_CONTATO, motivoDoVetoDoContato } from "./guard";
 import { ProspectingError } from "./provider";
 import { ehOperante, OrgNaoOperanteError } from "@/lib/organizacao/operante";
+import { ehFreioPreventivoError } from "@/lib/channels/freio-preventivo-envio";
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
 import {
   BONUS_PRIORIDADE_FOLLOWUP,
@@ -2227,6 +2228,26 @@ export async function processarItemFilaB2BNoTick(
     }
   } catch (err) {
     if (item) {
+      if (ehFreioPreventivoError(err)) {
+        // Freio preventivo: o número está em risco e o proativo pausou na
+        // porta de envio. Item volta a pending e adia até a retomada — sem
+        // marcar failed nem queimar a abordagem.
+        await pool
+          .query(
+            `UPDATE public.prospecting_queue_items
+             SET status = 'pending', updated_at = now()
+             WHERE id = $1 AND organization_id = $2`,
+            [item.id, organizationId],
+          )
+          .catch(() => {});
+        await retornarAoFluxo(
+          pool,
+          item,
+          { kind: "deferred", until: err.liberaEm, reason: `freio_preventivo:${err.motivo}` },
+          requestId,
+        );
+        return { processed: false, queueItemId: item.id, reason: "freio_preventivo" };
+      }
       if (err instanceof OrgNaoOperanteError) {
         // Organização parada: a porta de saída lança ANTES de qualquer envio.
         // O item volta a 'pending' sem contar tentativa nem registrar 'failed',

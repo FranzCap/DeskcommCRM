@@ -10120,5 +10120,14 @@
   "Recarregue o saldo na conta do provedor.": "Top up the balance in the provider account.",
   "Avise quem administra o CRM.": "Let your CRM admin know.",
   "Ver provedores de IA": "View AI providers",
-  "Não foi possível consultar o saldo da IA.": "Could not check the AI balance."
+  "Não foi possível consultar o saldo da IA.": "Could not check the AI balance.",
+  "Freio preventivo do WhatsApp — proativo pausado para proteger o número": "WhatsApp preventive brake — proactive sending paused to protect the number",
+  "Freio preventivo no número {numero}: {motivo}. As mensagens proativas (abordagem, follow-up, guia e oferta) estão pausadas para proteger o número de bloqueio. Responder quem escreveu continua funcionando. Retomada prevista a partir de {quando}, gradual e espaçada, se o sinal limpar — ou resolva este item para retomar antes, também gradual.": "Preventive brake on number {numero}: {motivo}. Proactive messages (outreach, follow-up, guide and offer) are paused to protect the number from being blocked. Replying to people who wrote to you keeps working. Expected to resume from {quando}, gradually and spaced out, if the signal clears — or resolve this item to resume sooner, also gradually.",
+  "o mesmo número está conectado em duas sessões ao mesmo tempo": "the same number is connected in two sessions at the same time",
+  "vários sinais de risco apareceram juntos no mesmo dia": "several risk signals appeared together on the same day",
+  "mensagens enviadas sem confirmação de entrega se repetiram": "sent messages without delivery confirmation kept repeating",
+  "erros de envio se repetiram": "send errors kept repeating",
+  "a sessão caiu e voltou várias vezes": "the session dropped and came back several times",
+  "houve rajada de mensagens proativas": "there was a burst of proactive messages",
+  "número novo mandou volume de número antigo": "a new number sent old-number volume"
 }
