@@ -8,7 +8,7 @@ import { canalDaCampanha } from "./canal-da-campanha";
  * Antes, cinco autoridades escreviam `status='running'`: a tela
  * (start/resume), a retomada da janela, a retomada por WhatsApp, o
  * sync FraLib (`queue.enabled=true` ligava direto, sem olhar o canal)
- * e o vigia FraLib (que lê o WAHA real). Pausa do dono podia ser
+ * e o vigia FraLib (que lê o canal real). Pausa do dono podia ser
  * desfeita, campanha ligava com canal arquivado/compartilhado e
  * ninguém sabia quem tinha ligado.
  *
@@ -19,7 +19,7 @@ import { canalDaCampanha } from "./canal-da-campanha";
  *   e nenhuma automação desfaz.
  * - Quem escreve `running` é só esta porta, chamada pelo tick
  *   (retomadas) e pela tela (start/resume do dono presente). O vigia
- *   FraLib lê o WAHA real e sincroniza `channel_sessions` + intenção;
+ *   FraLib lê o canal real e sincroniza `channel_sessions` + intenção;
  *   ele não escreve `running`.
  * - A porta confere, na hora de ligar: campanha não arquivada, canal
  *   existe, NÃO arquivado, `WORKING`, com telefone, telefone NÃO
