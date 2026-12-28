@@ -37,6 +37,7 @@ import type pg from 'pg';
 
 import { traduzir } from '@/lib/i18n/dicionario';
 import { preencher } from '@/lib/i18n/idioma-do-aviso';
+import { tagDeIdioma } from '@/lib/i18n/datas';
 import { normalizarIdioma, type Idioma } from '@/lib/i18n/idiomas';
 import { redeSocial } from '@/lib/channels/social/catalog';
 
@@ -446,7 +447,7 @@ function corpoDoFreio(
   idioma: Idioma = 'pt-BR',
 ): string {
   const retomada = new Date(Date.now() + k.cooldownMs);
-  const quando = new Intl.DateTimeFormat(idioma === 'pt-BR' ? 'pt-BR' : idioma, {
+  const quando = new Intl.DateTimeFormat(tagDeIdioma(idioma), {
     day: '2-digit',
     month: '2-digit',
     hour: '2-digit',
