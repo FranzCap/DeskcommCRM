@@ -38,7 +38,8 @@ const mocks = vi.hoisted(() => ({
   msgStatus: "sent" as string,
   msgErrorCode: null as string | null,
   abordagemOk: true,
-  abordagemTexto: "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
+  abordagemTexto:
+    "Olá! A Energia Solar é referência em Campina Grande. Posso mostrar como o site novo ajuda a fechar mais orçamentos?",
   conversation: {
     status: "open",
     last_inbound_at: null as string | null,
@@ -68,7 +69,9 @@ vi.mock("@/app/api/v1/messages/_handler", () => ({
 
 vi.mock("./fila-b2b-abordagem", () => ({
   gerarAbordagemDaFila: vi.fn(async () =>
-    mocks.abordagemOk ? { ok: true, texto: mocks.abordagemTexto } : { ok: false, reason: "modelo_indisponivel" },
+    mocks.abordagemOk
+      ? { ok: true, texto: mocks.abordagemTexto }
+      : { ok: false, reason: "modelo_indisponivel" },
   ),
 }));
 
@@ -114,7 +117,10 @@ function makeMockDb() {
             };
           if (table === "conversations") return { data: mocks.conversation, error: null };
           if (table === "organizations")
-            return { data: { id: "org-1", status: "active", suspended_at: null, redacted_at: null }, error: null };
+            return {
+              data: { id: "org-1", status: "active", suspended_at: null, redacted_at: null },
+              error: null,
+            };
           if (table === "webhook_sources") return { data: null, error: null };
           return { data: null, error: null };
         },
@@ -171,7 +177,9 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   // na campanha e na sessão, o teste morre aqui, não no comportamento.
   if (s.includes("FOR UPDATE OF q SKIP LOCKED")) {
     if (!s.includes("prospecting_campaigns") || !s.includes("channel_sessions"))
-      throw new Error("a reserva não tem a guarda de sessão (JOIN em prospecting_campaigns/channel_sessions)");
+      throw new Error(
+        "a reserva não tem a guarda de sessão (JOIN em prospecting_campaigns/channel_sessions)",
+      );
     if (!s.includes("c.status = 'running'") || !s.includes("s.status = 'WORKING'"))
       throw new Error("a reserva não exige campanha running e sessão WORKING");
     const liberado = mocks.reservaVeCampanhaRodando && mocks.reservaVeSessaoWorking;
@@ -188,17 +196,21 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
     return { rows: mocks.batchPaused ? [mocks.batchPaused] : [] };
   // Último número de lote
   if (s.includes("ORDER BY batch_number DESC")) return { rows: [{ batch_number: 1 }] };
-  if (s.includes("INSERT INTO public.prospecting_send_batches")) return { rows: [{ id: "batch-novo" }] };
+  if (s.includes("INSERT INTO public.prospecting_send_batches"))
+    return { rows: [{ id: "batch-novo" }] };
   if (s.includes("UPDATE public.prospecting_send_batches")) return { rows: [] };
   // Recuperação de presos em reserved
-  if (s.includes("status = 'reserved'") && s.includes("RETURNING id")) return { rows: [], rowCount: 0 };
+  if (s.includes("status = 'reserved'") && s.includes("RETURNING id"))
+    return { rows: [], rowCount: 0 };
   // Teto diário
-  if (s.includes("config->>'daily_limit'")) return { rows: [{ daily_limit: String(mocks.dailyLimit) }] };
+  if (s.includes("config->>'daily_limit'"))
+    return { rows: [{ daily_limit: String(mocks.dailyLimit) }] };
   if (s.includes("count(*)::text AS total")) return { rows: [{ total: String(mocks.sentToday) }] };
   // Enqueue do follow-up (legal bases + dedupe + insert)
   if (s.includes("prospecting_legal_bases")) return { rows: [{ id: "lb-1", revoked_at: null }] };
   if (s.includes("SELECT id FROM public.prospecting_queue_items")) return { rows: [] };
-  if (s.includes("INSERT INTO public.prospecting_queue_items")) return { rows: [{ id: "q-followup" }] };
+  if (s.includes("INSERT INTO public.prospecting_queue_items"))
+    return { rows: [{ id: "q-followup" }] };
   if (s.includes("FROM public.messages")) return { rows: [{ body: "Olá! Primeira mensagem." }] };
   if (s.includes("prospecting_queue_events")) return { rows: [] };
   // Carimbo de pertencimento antes do envio (conserto 15/dez).
@@ -208,7 +220,10 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   // Sem enrollment vivo nestes testes — o follow-up da fila é agendado.
   if (s.includes("FROM public.followup_enrollments")) return { rows: [] };
   // UPDATEs de status / next_send_at / sticky
-  if (s.includes("UPDATE public.prospecting_queue_items") || s.includes("UPDATE public.conversations"))
+  if (
+    s.includes("UPDATE public.prospecting_queue_items") ||
+    s.includes("UPDATE public.conversations")
+  )
     return { rows: [] };
   throw new Error(`SQL não previsto no dublê: ${s.slice(0, 90)}`);
 }
@@ -294,10 +309,14 @@ describe("queued não é envio", () => {
 
       const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
 
-      expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "mensagem_em_fila_no_canal" });
+      expect(res).toEqual({
+        processed: false,
+        queueItemId: "q-1",
+        reason: "mensagem_em_fila_no_canal",
+      });
       expect(vi.mocked(sendMessageHandler)).toHaveBeenCalledTimes(1);
       // O item voltou a pending (o UPDATE sem next_send_at é o da devolução).
-      const devolvidos = chamadasCom("SET status = 'pending', updated_at");
+      const devolvidos = chamadasCom("attempts = greatest(attempts - 1, 0)");
       expect(devolvidos).toHaveLength(1);
       // ...e NADA de sent: nenhum aceite, nenhum avanço de lote, nenhum
       // follow-up, nenhuma conversa grudada no agente.
@@ -328,7 +347,7 @@ describe("a campanha que pausa entre a reserva e o envio", () => {
 
     expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "campanha_pausada" });
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
-    const devolvidos = chamadasCom("SET status = 'pending', updated_at");
+    const devolvidos = chamadasCom("attempts = greatest(attempts - 1, 0)");
     expect(devolvidos).toHaveLength(1);
     const failed = chamadasCom("SET status = $3").filter((c) => c.values?.[2] === "failed");
     expect(failed).toHaveLength(0);

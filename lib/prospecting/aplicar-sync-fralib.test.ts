@@ -13,8 +13,10 @@ import type { PayloadSyncFralib } from "./tenant-config-fralib";
  *   allow_sunday só de work_sunday ("responder no domingo");
  * - response_mode grava resposta_start/end (always → 0/24; same_as_outbound
  *   → janela de envio);
- * - queue grava daily_limit/followup_days no config da campanha e
- *   enabled → status running/paused; payload SEM enabled NÃO muda o status;
+ * - queue grava daily_limit (cortado em 15)/followup_days no config e
+ *   enabled é INTENÇÃO: true → espera com marca (nunca running direto,
+ *   porta única), false → pausa do dono sem marca; payload SEM
+ *   enabled NÃO muda o status;
  * - A FILA NUNCA DESLIGA SOZINHA (dez/2026): o único caminho de pausa é o
  *   botão do admin (`queue.enabled` no sync). Fila vazia, erro numa seção ou
  *   falta de cópia NÃO pausam a campanha — o auto-complete do worker é outra
@@ -127,9 +129,13 @@ describe("aplicarSyncFralib", () => {
       String(campanha.find((c) => c.sql.includes("config = COALESCE"))?.values?.[2]),
     );
     expect(patch).toEqual({ daily_limit: 15, followup_days: 3 });
-    expect(campanha.some((c) => c.sql.includes("status = $3") && c.values?.[2] === "running")).toBe(
-      true,
-    );
+    // Intenção, nunca running direto: espera com marca para a porta.
+    expect(
+      campanha.some(
+        (c) =>
+          c.sql.includes("pausada_por_falta_de_whatsapp = true") && !c.sql.includes("'running'"),
+      ),
+    ).toBe(true);
   });
 
   it("always → resposta 0–24h", async () => {
@@ -149,18 +155,28 @@ describe("aplicarSyncFralib", () => {
     });
     expect(r.aplicado.ligaDesliga).toBe("ok");
     const status = pool.chamadas.filter(
-      (c) => c.sql.includes("UPDATE public.prospecting_campaigns") && c.sql.includes("status = $3"),
+      (c) =>
+        c.sql.includes("UPDATE public.prospecting_campaigns") &&
+        c.sql.includes("pausada_por_falta_de_whatsapp"),
     );
     expect(status).toHaveLength(0);
+    // daily_limit velho (20) é cortado no teto único de 15.
+    const patch = JSON.parse(
+      String(pool.chamadas.find((c) => c.sql.includes("config = COALESCE"))?.values?.[2]),
+    );
+    expect(patch.daily_limit).toBe(15);
   });
 
-  it("enabled false → paused", async () => {
+  it("enabled false → pausa do dono, sem marca", async () => {
     const pool = poolCom(rotearComDestino(destino89));
     await aplicarSyncFralib(pool, { tenant_id: 89, queue: { enabled: false } });
     const status = pool.chamadas.find(
-      (c) => c.sql.includes("UPDATE public.prospecting_campaigns") && c.sql.includes("status = $3"),
+      (c) =>
+        c.sql.includes("UPDATE public.prospecting_campaigns") &&
+        c.sql.includes("pausada_por_falta_de_whatsapp = false"),
     );
-    expect(status?.values?.[2]).toBe("paused");
+    expect(status).toBeDefined();
+    expect(status?.sql).toContain("status = 'paused'");
   });
 
   it("erro numa seção NÃO pausa a campanha (só o botão do admin pausa)", async () => {

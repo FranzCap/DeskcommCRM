@@ -39,7 +39,6 @@ import {
   adjustPace,
   adjustTags,
   arquivarCampanha,
-  assertCanalLivre,
   configureCredential,
   createSearch,
   desarquivarCampanha,
@@ -52,6 +51,7 @@ import {
   withProspectingLock,
   type Campaign,
 } from "@/lib/prospecting/store";
+import { ligarCampanhaPelaPorta, MOTIVO_DA_ESPERA } from "@/lib/prospecting/porta-da-campanha";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -618,22 +618,20 @@ export async function POST(req: NextRequest) {
           );
           exigirAprovacaoAntesDoPrimeiroContato(candidatos.rows, config);
         }
-        // A MESMA régua do `start` (#3896): a retomada também é do NÚMERO. Com
-        // a checagem só no início, retomar uma campanha pausada continuava
-        // travada pela organização — o caminho inverso do mesmo defeito.
-        await assertCanalLivre(db, org, body.id, config.channel_session_id);
-        try {
-          await db.query(
-            "update prospecting_campaigns set status='running',pausada_pela_janela=false,channel_session_id=$3,error=null,channel_down_since=null,next_send_at=greatest(next_send_at,now()+interval '1 minute'),updated_at=now() where organization_id=$1 and id=$2",
-            [org, body.id, config.channel_session_id],
+        // PORTA ÚNICA (28/dez): retomar pela tela passa pela mesma
+        // porta do tick — canal arquivado/fora do ar, número
+        // compartilhado ou ocupado não liga, com motivo nomeado.
+        const porta = await ligarCampanhaPelaPorta(db, org, body.id, {
+          exigirMarca: false,
+          channelSessionId: config.channel_session_id,
+        });
+        if (!porta.ligou) {
+          throw new ProspectingError(
+            porta.motivo && porta.motivo !== "pausa_do_dono"
+              ? MOTIVO_DA_ESPERA[porta.motivo]
+              : "A campanha não pôde ser retomada agora.",
+            409,
           );
-        } catch (error) {
-          // 23505 = `prospecting_one_running_canal`: alguém ocupou o número
-          // entre a checagem e o UPDATE. Vira o MESMO 409 com o nome de quem
-          // ocupa — nunca um 500.
-          if ((error as { code?: string }).code === "23505")
-            await assertCanalLivre(db, org, body.id, config.channel_session_id);
-          throw error;
         }
         return { resumed: true };
       });
