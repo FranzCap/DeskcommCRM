@@ -68,11 +68,11 @@ import {
   janelaDaCampanhaAberta,
   janelaDaCampanhaSchema,
   proximaAberturaDaJanelaDaCampanha,
-  MOTIVO_DA_ESPERA_PELO_NUMERO,
   MOTIVO_DA_PAUSA_PELA_JANELA,
   pausarCampanhasForaDaJanela,
   retomarCampanhasNaJanela,
 } from "@/lib/prospecting/janela-da-campanha";
+import { MOTIVO_DA_ESPERA } from "@/lib/prospecting/porta-da-campanha";
 import { withProspectingLock, type Campaign } from "@/lib/prospecting/store";
 import { sendNextCandidate, tickProspecting } from "@/lib/prospecting/worker";
 
@@ -261,11 +261,24 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
       if (sql.includes("status='running' and config ? 'janela'"))
         return { rows: estado.rodando ?? [] };
       // A varredura da retomada: pausadas PELA janela.
-      if (sql.includes("pausada_pela_janela and coalesce(config->>'arquivada_em'"))
+      if (sql.includes("pausada_pela_janela and status in ('paused','draft')"))
         return { rows: estado.pausadas ?? [] };
-      // `assertCanalLivre` — a trava de uma campanha por número.
-      if (sql.includes("status='running' and id<>$3"))
-        return { rows: estado.ocupante ? [estado.ocupante] : [] };
+      // A porta única lê campanha+canal numa consulta só.
+      if (sql.includes("numero_compartilhado"))
+        return {
+          rows: [
+            {
+              config: {},
+              channel_session_id: CANAL,
+              canal_status: "WORKING",
+              canal_arquivado: false,
+              canal_telefone: "5511999990000",
+              numero_compartilhado: false,
+              outro_running: Boolean(estado.ocupante),
+            },
+          ],
+        };
+      if (sql.includes("set status='running',")) return { rows: [{ id: CAMPANHA_A }] };
       if (sql.includes("order by next_send_at,id")) return { rows: [] };
       return { rows: [] };
     });
@@ -287,7 +300,7 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
     expect(pausa).toBeTruthy();
     expect(pausa!.params).toEqual([ORG, CAMPANHA_A, MOTIVO_DA_PAUSA_PELA_JANELA]);
     // E não retomou nada: a mesma campanha não volta no mesmo tick, fora da janela.
-    expect(writes.some((w) => w.sql.includes("status='running',pausada_pela_janela=false"))).toBe(
+    expect(writes.some((w) => w.sql.includes("set status='running',"))).toBe(
       false,
     );
   });
@@ -299,14 +312,12 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
     });
     await montarTick(db);
 
-    // A trava foi consultada ANTES de voltar (a régua do #3896 continua valendo).
-    const trava = writes.findIndex((w) => w.sql.includes("status='running' and id<>$3"));
-    const retomada = writes.findIndex((w) =>
-      w.sql.includes("status='running',pausada_pela_janela=false"),
-    );
+    // A porta foi consultada ANTES de voltar (canal/número conferidos).
+    const trava = writes.findIndex((w) => w.sql.includes("numero_compartilhado"));
+    const retomada = writes.findIndex((w) => w.sql.includes("set status='running',"));
     expect(trava).toBeGreaterThanOrEqual(0);
     expect(retomada).toBeGreaterThan(trava);
-    expect(writes[retomada]!.params).toEqual([ORG, CAMPANHA_A]);
+    expect(writes[retomada]!.params).toEqual([ORG, CAMPANHA_A, null, true]);
   });
 
   it("(d) a janela abriu com OUTRA campanha running no mesmo número: a trava decide e a espera é NOMEADA", async () => {
@@ -321,11 +332,11 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
     })();
 
     // Não voltou a rodar...
-    expect(resumo.some((w) => w.sql.includes("status='running',pausada_pela_janela=false"))).toBe(
+    expect(resumo.some((w) => w.sql.includes("set status='running',"))).toBe(
       false,
     );
     // ...e o motivo da espera foi gravado na campanha (nada de silêncio).
-    const espera = resumo.find((w) => w.params?.includes(MOTIVO_DA_ESPERA_PELO_NUMERO));
+    const espera = resumo.find((w) => w.params?.includes(MOTIVO_DA_ESPERA.canal_ocupado));
     expect(espera).toBeTruthy();
     // A escrita é na campanha que continua pausada — a marca é o sujeito.
     expect(espera!.sql).toMatch(/and pausada_pela_janela/);
@@ -334,11 +345,23 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
   it("(b) a varredura direta: retomada num número livre devolve o id; ocupado devolve a espera", async () => {
     const livre = {
       query: vi.fn(async (sql: string) => {
-        if (sql.includes("pausada_pela_janela and coalesce(config->>'arquivada_em'"))
+        if (sql.includes("pausada_pela_janela and status in ('paused','draft')"))
           return { rows: [{ ...campanha(), status: "paused", pausada_pela_janela: true }] };
-        if (sql.includes("status='running' and id<>$3")) return { rows: [] };
-        if (sql.includes("set status='running',pausada_pela_janela=false"))
-          return { rows: [{ id: CAMPANHA_A }] };
+        if (sql.includes("numero_compartilhado"))
+          return {
+            rows: [
+              {
+                config: {},
+                channel_session_id: CANAL,
+                canal_status: "WORKING",
+                canal_arquivado: false,
+                canal_telefone: "5511999990000",
+                numero_compartilhado: false,
+                outro_running: false,
+              },
+            ],
+          };
+        if (sql.includes("set status='running',")) return { rows: [{ id: CAMPANHA_A }] };
         return { rows: [] };
       }),
     };
@@ -348,10 +371,22 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
 
     const ocupado = {
       query: vi.fn(async (sql: string) => {
-        if (sql.includes("pausada_pela_janela and coalesce(config->>'arquivada_em'"))
+        if (sql.includes("pausada_pela_janela and status in ('paused','draft')"))
           return { rows: [{ ...campanha(), status: "paused", pausada_pela_janela: true }] };
-        if (sql.includes("status='running' and id<>$3"))
-          return { rows: [{ id: CAMPANHA_B, name: "Tarde — estética" }] };
+        if (sql.includes("numero_compartilhado"))
+          return {
+            rows: [
+              {
+                config: {},
+                channel_session_id: CANAL,
+                canal_status: "WORKING",
+                canal_arquivado: false,
+                canal_telefone: "5511999990000",
+                numero_compartilhado: false,
+                outro_running: true,
+              },
+            ],
+          };
         return { rows: [] };
       }),
     };
@@ -368,14 +403,26 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
     const linha = { status: "paused", pausada_pela_janela: true };
     const banco = {
       query: vi.fn(async (sql: string) => {
-        if (sql.includes("pausada_pela_janela and coalesce(config->>'arquivada_em'"))
+        if (sql.includes("pausada_pela_janela and status in ('paused','draft')"))
           return { rows: [{ ...campanha(), ...linha }] };
-        if (sql.includes("status='running' and id<>$3")) {
+        if (sql.includes("numero_compartilhado")) {
           linha.pausada_pela_janela = false; // a pausa manual chega aqui
-          return { rows: [] };
+          return {
+            rows: [
+              {
+                config: {},
+                channel_session_id: CANAL,
+                canal_status: "WORKING",
+                canal_arquivado: false,
+                canal_telefone: "5511999990000",
+                numero_compartilhado: false,
+                outro_running: false,
+              },
+            ],
+          };
         }
-        if (sql.startsWith("update prospecting_campaigns set status='running'")) {
-          const comMarca = /and pausada_pela_janela/.test(sql.slice(sql.indexOf(" where ")));
+        if (sql.includes("set status='running',")) {
+          const comMarca = /pausada_pela_janela or pausada_por_falta_de_whatsapp/.test(sql);
           if (linha.status !== "paused" || (comMarca && !linha.pausada_pela_janela))
             return { rows: [] };
           linha.status = "running";
@@ -420,7 +467,7 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
       if (sql.startsWith("select timezone from organizations"))
         return { rows: [{ timezone: FUSO }] };
       if (sql.includes("status='running' and config ? 'janela'")) return { rows: [] };
-      if (sql.includes("pausada_pela_janela and coalesce(config->>'arquivada_em'"))
+      if (sql.includes("pausada_pela_janela and status in ('paused','draft')"))
         return { rows: [campanha({ status: "paused", pausada_pela_janela: true })] };
       return { rows: [] };
     });
@@ -429,11 +476,11 @@ describe("pausa e retomada automáticas pelo caminho que já existe (#4830)", ()
     // O tick entrou na organização: a varredura de retomada foi consultada…
     expect(
       writes.some((w) =>
-        w.sql.includes("pausada_pela_janela and coalesce(config->>'arquivada_em'"),
+        w.sql.includes("pausada_pela_janela and status in ('paused','draft')"),
       ),
     ).toBe(true);
     // …mas às 21h a janela está FECHADA e nada voltou a rodar.
-    expect(writes.some((w) => w.sql.includes("status='running',pausada_pela_janela=false"))).toBe(
+    expect(writes.some((w) => w.sql.includes("set status='running',"))).toBe(
       false,
     );
   });

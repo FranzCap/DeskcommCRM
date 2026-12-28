@@ -167,7 +167,7 @@ describe("POST /api/v1/prospecting por token", () => {
   }
   function bancoPause(estado: LinhaPause) {
     const query = vi.fn(async (sql: string, params?: unknown[]) => {
-      if (sql.startsWith("select") && sql.includes("pausada_pela_janela and coalesce")) {
+      if (sql.startsWith("select") && sql.includes("pausada_pela_janela and status in")) {
         // A varredura da retomada no tick: só quem tem a marca volta sozinha.
         return {
           rows:
@@ -183,7 +183,7 @@ describe("POST /api/v1/prospecting por token", () => {
               : [],
         };
       }
-      if (sql.startsWith("select") && sql.includes("pausada_por_falta_de_whatsapp and coalesce")) {
+      if (sql.startsWith("select") && sql.includes("pausada_por_falta_de_whatsapp and status in")) {
         // A varredura da retomada por falta de WhatsApp no tick: só quem tem
         // a marca volta sozinho quando o número voltar.
         return {
@@ -193,19 +193,39 @@ describe("POST /api/v1/prospecting por token", () => {
               : [],
         };
       }
-      if (sql.startsWith("select") && sql.includes("from channel_sessions")) {
-        // A sessão da campanha na retomada: conectada, para o caso feliz.
-        return { rows: [{ status: "WORKING" }] };
+      if (sql.includes("numero_compartilhado")) {
+        // A porta única: canal de pé, número próprio e livre.
+        return {
+          rows: [
+            {
+              config: {},
+              channel_session_id: ID,
+              canal_status: "WORKING",
+              canal_arquivado: false,
+              canal_telefone: "5511999990000",
+              numero_compartilhado: false,
+              outro_running: false,
+            },
+          ],
+        };
       }
       if (sql.startsWith("select") && sql.includes("and status='paused'")) {
         // A leitura que a ROTA faz antes de retomar: a campanha pausada, com
         // configuração (a `validateConfig` da loja é dublê neste arquivo).
         return { rows: [{ id: ID, status: "paused", config: { instruction: "x" } }], rowCount: 1 };
       }
-      if (!sql.startsWith("update prospecting_campaigns")) return { rows: [], rowCount: 0 };
+      if (!sql.trimStart().startsWith("update prospecting_campaigns"))
+        return { rows: [], rowCount: 0 };
       const onde = sql.slice(sql.indexOf(" where "));
       const set = sql.slice(sql.indexOf(" set "), sql.indexOf(" where "));
-      if (!linhaAceita(onde, estado)) return { rows: [], rowCount: 0 };
+      if (sql.includes("set status='running',")) {
+        // Porta única: exige marca só quando o tick pede ($4=true).
+        const exigirMarca = params?.[3] === true;
+        const aceita =
+          (estado.status === "paused" || estado.status === "draft") &&
+          (!exigirMarca || estado.pausada_pela_janela || estado.pausada_por_falta_de_whatsapp);
+        if (!aceita) return { rows: [], rowCount: 0 };
+      } else if (!linhaAceita(onde, estado)) return { rows: [], rowCount: 0 };
       // `SET` vê o valor ANTIGO da linha (regra do Postgres): o `case` do erro
       // depende do estado de ANTES das escritas do mesmo update.
       if (
