@@ -303,6 +303,22 @@ describe("activateCampaign: rascunho arquivado não inicia (#4430)", () => {
       }
       const rows = (() => {
         if (text.includes("pg_try_advisory_lock")) return [{ locked: true }];
+        // Porta única de ligar (28/dez/2026): lê config + canal numa
+        // consulta só; canal WORKING com telefone próprio e livre.
+        if (text.includes("numero_compartilhado"))
+          return [
+            {
+              config: configDaCampanha,
+              channel_session_id: CONFIG.channel_session_id,
+              canal_status: "WORKING",
+              canal_arquivado: false,
+              canal_telefone: "+5511999990000",
+              numero_compartilhado: false,
+              outro_running: false,
+            },
+          ];
+        if (text.startsWith("update prospecting_campaigns") && text.includes("status='running'"))
+          return [{ id: CAMPANHA }];
         if (text.includes("from ai_agents a join ai_agent_versions"))
           return [{ tool_ids: ["crm_move_lead_stage"], pipeline_ids: [CONFIG.pipeline_id] }];
         if (text.includes("from channel_sessions")) return [{ provider: "waha", status: "WORKING" }];
