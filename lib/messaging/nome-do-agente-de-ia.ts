@@ -27,6 +27,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { logger } from "@/lib/logger";
+import { nomePublicoDoAgente } from "./nome-publico-agente";
 
 /** `ai_agents.id` é uuid: id em outro formato nem chega ao banco (aviso do sistema). */
 const FORMATO_DE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -46,7 +47,7 @@ export async function nomeDoAgenteDeIA(
   try {
     const { data, error } = await supabase
       .from("ai_agents")
-      .select("name")
+      .select("name, config")
       .eq("organization_id", organizationId)
       .eq("id", id)
       .maybeSingle();
@@ -59,8 +60,10 @@ export async function nomeDoAgenteDeIA(
       });
       return null;
     }
-    const nome = (data as { name?: string | null } | null)?.name?.trim();
-    return nome && nome.length > 0 ? nome : null;
+    const agente = data as { name?: string | null; config?: unknown } | null;
+    // Nome do registro pode ser rotulo interno unico na org; assinatura e
+    // historico usam so o nome publico configurado.
+    return nomePublicoDoAgente(agente?.name, agente?.config);
   } catch (err) {
     logger.warn("[assinatura] leitura do nome do agente falhou — assinatura cai no nome da IA", {
       organization_id: organizationId,

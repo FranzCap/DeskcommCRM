@@ -18,6 +18,7 @@ import { isoLocalComOffset } from '@/lib/tempo/agora';
 import { logger } from '@/lib/logger';
 import { nomeDoContato } from '@/lib/contacts/rotulo-do-contato';
 import { lerRemetenteDeGrupo } from '@/lib/messaging/remetente-de-grupo';
+import { nomeHistoricoSeguro } from '@/lib/messaging/nome-publico-agente';
 import { parseVcard } from '@/lib/messaging/contact-card';
 // A mesma régua de "primeiro nome" do balão (#4031): o rótulo do prompt e o da
 // tela saem iguais para a mesma pessoa.
@@ -360,7 +361,7 @@ export function remetenteDaSaida(
   }
 
   if (sentVia === 'ai') {
-    const nome = textoUtil(m.metadata?.ai_actor_name);
+    const nome = nomeHistoricoSeguro(textoUtil(m.metadata?.ai_actor_name));
     return { name: nome !== null ? `IA · ${nome}` : 'IA', phone: null };
   }
 

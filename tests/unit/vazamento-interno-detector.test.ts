@@ -344,6 +344,16 @@ describe("detectarVazamentoInterno — os vazamentos medidos", () => {
     expect(detectarVazamentoInterno("o WEBHOOK não está configurado").achou).toBe(true);
   });
 
+  it("nome interno de agente não chega ao cliente", () => {
+    const r = detectarVazamentoInterno(
+      "Prazer, sou SDR Venda de Sites Locais - Tenant 153 [A/B B].",
+    );
+    expect(r.achou).toBe(true);
+    expect(r.categorias).toContain("nome_interno");
+    expect(detectarVazamentoInterno("Prazer, sou Davi.").achou).toBe(false);
+    expect(detectarVazamentoInterno("Trabalho como SDR e posso ajudar.").achou).toBe(false);
+  });
+
   it("no-op em string vazia", () => {
     expect(detectarVazamentoInterno("")).toEqual({ achou: false, termos: [], categorias: [] });
   });

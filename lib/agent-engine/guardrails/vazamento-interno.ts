@@ -55,7 +55,7 @@ import { TOOL_CATALOG, catalogEntry } from '@/lib/mcp/tools/catalog';
 import { CHANNEL_CAPABILITIES } from '@/lib/channels/capabilities';
 
 /** Categoria da regra que pegou o termo — vai ao trace (rótulo nosso, nunca o corpo). */
-export type CategoriaVazamento = 'snake_case' | 'tool' | 'papel' | 'arquitetura' | 'erro_cru';
+export type CategoriaVazamento = 'snake_case' | 'tool' | 'papel' | 'arquitetura' | 'erro_cru' | 'nome_interno';
 
 export interface VazamentoInterno {
   achou: boolean;
@@ -224,6 +224,10 @@ const RE_ARQUIVO_DE_CODIGO = new RegExp(
 );
 
 const REGRAS: ReadonlyArray<RegraTexto> = [
+  // Nome interno de agente/tenant: o modelo copiou o rotulo do historico
+  // ("sou SDR ... Tenant 153 [A/B B]", Davi 28/dez/2026). Forma estreita:
+  // SDR/B2B sozinhos sao vocabulario comercial legitimo e nao barram.
+  { categoria: 'nome_interno', rotulo: 'nome interno do agente', re: /\btenant\s*\d+\b|\[a\/b\s*[ab]\]|\bsdr\s+venda\s+de\s+sites\s+locais\b|\b[a-z]+\s+(?:sdr|b2b)\s*\([^)]*tenant\s*\d+[^)]*\)/g },
   { categoria: 'arquitetura', re: alternacao([...PALAVRAS_ARQUITETURA, ...PROVIDERES_DE_CANAL]) },
   { categoria: 'papel', re: alternacao(PALAVRAS_PAPEL) },
   { categoria: 'papel', rotulo: 'admin', re: RE_ADMIN },
@@ -528,7 +532,7 @@ export function renderVetoDeVazamento(termos: readonly string[]): string {
     `Sua mensagem leva vocabulário INTERNO do sistema ao cliente: ${partes.join(', ')}. ` +
     'Quem lê é o cliente da empresa: ele não tem acesso ao sistema e não conhece ferramenta, ' +
     'tabela, campo, papel de acesso nem código de erro — ler isso quebra a confiança dele. ' +
-    'REESCREVA a MESMA mensagem trocando o termo técnico pelo EFEITO na vida dele: diga o que ' +
+    'REESCREVA a MESMA mensagem trocando o termo técnico pelo EFEITO na vida dele. Se era nome interno, apresente-se só pelo nome público configurado/primeiro nome, sem SDR, Tenant, número interno, A/B ou função interna. Diga o que ' +
     'você conseguiu ou não conseguiu fazer, em português de gente, ou simplesmente omita o ' +
     'detalhe interno. Se o termo era a razão de você não conseguir algo, diga apenas que não ' +
     'conseguiu — sem nomear o motivo interno.'
