@@ -17,6 +17,7 @@ import {
   montarEstadoDeElegibilidade,
   type DecisaoDaConversa,
 } from "./gate";
+import { AI_GATE_LEAD_SITE, exigeLeadSite, sqlLeadSiteElegivel } from "./lead-site";
 import {
   canalNumeroCompartilhado,
   outraOrgDonaDaConversaPg,
@@ -26,6 +27,8 @@ interface LinhaDeElegibilidade {
   channel_metadata: Record<string, unknown> | null;
   force_human: boolean;
   ai_opt_out: boolean;
+  is_personal: boolean;
+  lead_site_elegivel: boolean;
   assignee_kind: string | null;
   /** `conversations.metadata` — o modo "IA com o dono" (#3967) mora aqui. */
   conversation_metadata: unknown;
@@ -37,6 +40,7 @@ interface LinhaDeElegibilidade {
   /** `contacts.social_identity` — o testador de Instagram/Facebook casa por aqui. */
   social_identity: string | null;
   org_status: string | null;
+  org_slug: string | null;
   /** `contacts.tags` — a régua de contato interno (#2353) e a da equipe (#3534). */
   contact_tags: string[] | null;
   /** `organizations.settings` — as listas moram em `.crm.internal_contact_tags` e `.crm.team_contact_tags`. */
@@ -71,6 +75,8 @@ export async function decidirElegibilidadeDaConversa(
         cs.phone_number              as channel_phone,
         ct.force_human               as force_human,
         ct.ai_opt_out                as ai_opt_out,
+        ct.is_personal               as is_personal,
+        ${sqlLeadSiteElegivel("cv.organization_id", "cv.contact_id")} as lead_site_elegivel,
         ct.email                     as email,
         ct.phone_number              as phone_number,
         cv.assignee_kind             as assignee_kind,
@@ -81,6 +87,7 @@ export async function decidirElegibilidadeDaConversa(
         ct.social_identity           as social_identity,
         ct.tags                      as contact_tags,
         o.status                     as org_status,
+        o.slug                       as org_slug,
         o.settings                   as org_settings
       from conversations cv
       join organizations o on o.id = cv.organization_id
@@ -123,7 +130,9 @@ export async function decidirElegibilidadeDaConversa(
     orgStatus: r.org_status,
     canalDesativado: r.channel_metadata?.disabled,
     aiGate: r.channel_metadata?.ai_gate,
-    aiGateMode: r.channel_metadata?.ai_gate_mode,
+    aiGateMode: exigeLeadSite(r.org_slug, r.channel_metadata)
+      ? AI_GATE_LEAD_SITE
+      : r.channel_metadata?.ai_gate_mode,
     aiTestPhoneNumbers: r.channel_metadata?.ai_test_phone_numbers,
     contactPhoneNumber: r.phone_number,
     aiTestSocialIdentities: r.channel_metadata?.ai_test_social_identities,
@@ -132,6 +141,8 @@ export async function decidirElegibilidadeDaConversa(
     contactTags: r.contact_tags,
     orgSettings: r.org_settings,
     aiOptOut: r.ai_opt_out,
+    contatoPessoal: r.is_personal,
+    leadSiteElegivel: r.lead_site_elegivel,
     assigneeKind: r.assignee_kind,
     metadataDaConversa: r.conversation_metadata,
     botSilencedUntil: r.bot_silenced_until,

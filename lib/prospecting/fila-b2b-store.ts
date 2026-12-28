@@ -56,6 +56,7 @@ import { agenteDoEnqueue, agenteDoTick } from "./experimento-sdr";
 import { notificarEventoDaPonte } from "./ponte-kanban-fralib";
 import { consultaPelaConexao } from "./whatsapp";
 import { marcarAbordadoNoKanban, registrarFollowUpEnviadoNoCard } from "./fila-b2b-kanban";
+import { exigeLeadSite, itemDaFilaProvaLeadSite } from "@/lib/ai/elegibilidade/lead-site";
 import {
   extrairLeadIdDoExternalId,
   resolverIdentidadeFralib,
@@ -1459,7 +1460,8 @@ export async function validarEnvioItemFilaB2B(
     throw new ProspectingError("dados_de_envio_incompletos", 409);
   }
 
-  const [campaign, contact, conversation, organizacao, fonteFila, estadoDoLead] = await Promise.all([
+  const [campaign, contact, conversation, organizacao, fonteFila, estadoDoLead, canal] =
+    await Promise.all([
     db
       .from("prospecting_campaigns")
       .select("status")
@@ -1481,7 +1483,7 @@ export async function validarEnvioItemFilaB2B(
       .maybeSingle(),
     db
       .from("organizations")
-      .select("id,status,suspended_at,redacted_at")
+      .select("id,slug,status,suspended_at,redacted_at")
       .eq("id", item.organization_id)
       .maybeSingle(),
     // A fonte de fila que aponta para esta campanha — é ela que diz de quem
@@ -1494,13 +1496,19 @@ export async function validarEnvioItemFilaB2B(
     // A marca de PERDIDO do agente (`lead_state.stage='lost'`): a segunda rede
     // do cancelamento na marcação — cobre o item que nasceu depois dela ou
     // que já estava `reserved` quando ela aconteceu.
-    db
-      .from("lead_state")
-      .select("stage")
-      .eq("organization_id", item.organization_id)
-      .eq("contact_id", item.contact_id)
-      .maybeSingle(),
-  ]);
+      db
+        .from("lead_state")
+        .select("stage")
+        .eq("organization_id", item.organization_id)
+        .eq("contact_id", item.contact_id)
+        .maybeSingle(),
+      db
+        .from("channel_sessions")
+        .select("metadata")
+        .eq("organization_id", item.organization_id)
+        .eq("id", item.channel_session_id)
+        .maybeSingle(),
+    ]);
 
   if (
     campaign.error ||
@@ -1522,6 +1530,21 @@ export async function validarEnvioItemFilaB2B(
     organizacao.data.redacted_at !== null
   ) {
     throw new ProspectingError("organizacao_nao_operante", 409);
+  }
+
+  // Tenant SDR/lead-site: item sem identidade+site gerado não gera texto,
+  // não carimba autorização e não envia. Falha visível do candidato.
+  if (
+    exigeLeadSite(
+      (organizacao.data as { slug?: string | null }).slug,
+      (canal.data as { metadata?: unknown } | null)?.metadata,
+    ) &&
+    !itemDaFilaProvaLeadSite(
+      { ...item, status: "pending" },
+      (organizacao.data as { slug?: string | null }).slug,
+    )
+  ) {
+    throw new ProspectingError("fora_da_lista_lead_site", 409, "candidato");
   }
 
   // FILTRO DE TENANT (blindagem Passo 4 — segunda rede, no envio): o item

@@ -41,7 +41,26 @@ const TESTADOR_SOCIAL = "instagram:6af9e0ef28984e27de07bef4:1011223655361506";
 const OUTRO_SOCIAL = "instagram:6af9e0ef28984e27de07bef4:2022334466472617";
 
 const pg = (policy: unknown) => ({ query: async () => ({ rows: [{ policy }] }) }) as unknown as Queryable;
-const supa = (data: unknown) => ({ rpc: async () => ({ data, error: null }) }) as unknown as SupabaseClient;
+const supa = (data: unknown) =>
+  ({
+    rpc: async () => ({ data, error: null }),
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { slug: "loja", is_personal: false, metadata: {} },
+              error: null,
+            }),
+          }),
+          maybeSingle: async () => ({
+            data: { slug: "loja", is_personal: false, metadata: {} },
+            error: null,
+          }),
+        }),
+      }),
+    }),
+  }) as unknown as SupabaseClient;
 
 describe("envio do link da agenda em canal pré-go-live", () => {
   describe("negative cases", () => {

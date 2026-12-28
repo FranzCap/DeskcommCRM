@@ -408,6 +408,7 @@ import { blocosNoIdioma, diretivaDeIdioma, ferramentasNoIdioma } from './idioma-
 import type { Idioma } from './idioma-do-turno';
 import { renderAgora } from '@/lib/tempo/agora';
 import { decidirElegibilidadeDaConversa } from '@/lib/ai/elegibilidade/consulta-pg';
+import { conversaExigeLeadSitePg } from '@/lib/ai/elegibilidade/lead-site';
 import {
   anotarUltimaInboundVista,
   respostaFicouObsoleta,
@@ -3240,6 +3241,18 @@ async function executarTurnoDoAgente(
           });
       }
     } catch (err) {
+      const exigeLeadSite = await conversaExigeLeadSitePg(pool, {
+        organizationId: tenantId,
+        conversationId: input.conversationId,
+      }).catch(() => {
+        throw err;
+      });
+      if (exigeLeadSite) {
+        runLog.warn('elegibilidade falhou em lead/site — turno pulado', {
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 160),
+        });
+        return;
+      }
       runLog.warn('checagem de elegibilidade falhou no turno — seguindo', {
         error: (err instanceof Error ? err.message : String(err)).slice(0, 160),
       });
@@ -9555,9 +9568,22 @@ export function createInboundTurnHandler(deps: InboundTurnDeps) {
         return;
       }
     } catch (err) {
-      // Degrada ABERTO, igual ao gêmeo de `runAgentTurn`: falha da consulta
-      // não pode calar um agente cuja conversa está liberada. Quem barra de
-      // verdade — handoff — já rodou acima e falha fechado.
+      // Tenant SDR/lead-site falha fechado também no assistido: fora da lista
+      // não gera nem rascunho. Fora desse modo, degrada como antes.
+      const exigeLeadSite = await conversaExigeLeadSitePg(pool, {
+        organizationId: job.organization_id,
+        conversationId: payload.conversation_id,
+      }).catch(() => {
+        throw err;
+      });
+      if (exigeLeadSite) {
+        deps.log.warn('elegibilidade falhou em lead/site — turno pulado', {
+          job_id: job.id,
+          conversation_id: payload.conversation_id,
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 160),
+        });
+        return;
+      }
       deps.log.warn('checagem de elegibilidade falhou — seguindo', {
         job_id: job.id,
         error: (err instanceof Error ? err.message : String(err)).slice(0, 160),

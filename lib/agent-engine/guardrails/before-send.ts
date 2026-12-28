@@ -98,6 +98,7 @@ import { renderVetoDeAfirmacao, type ConferenciaDeFato } from './factual-claim';
 // segundo caminho de envio que não passa pelo gate de elegibilidade, e é ele que
 // barra o texto FIXO do worker e o modelo aprovado.
 import { sqlContatoInterno } from '@/lib/contacts/tags-internas';
+import { sqlLeadSiteElegivel } from '@/lib/ai/elegibilidade/lead-site';
 import { avaliarHorarios, type HorariosDaAgenda } from './horario-da-agenda';
 import { concessoesSemLastro, renderVetoDeConcessaoSemLastro, type LastroComercial } from './lastro-comercial';
 
@@ -454,7 +455,11 @@ export interface Gate {
  * (`contato_interno`, #2353). O código vai para o modelo no veto e para o
  * `before_send_traces` — o rótulo do motivo é contrato.
  */
-export type MotivoDoStop = 'contato_bloqueado' | 'contato_interno' | 'atendimento_com_humano';
+export type MotivoDoStop =
+  | 'contato_bloqueado'
+  | 'contato_interno'
+  | 'atendimento_com_humano'
+  | 'fora_da_lista_lead_site';
 
 /**
  * Os códigos de veto que mandam PARAR, não reescrever: o gate `stop` (regra dura nº 2), o
@@ -474,6 +479,7 @@ export const VETOS_IRREVOGAVEIS: ReadonlySet<string> = new Set<
   'contato_bloqueado',
   'contato_interno',
   'atendimento_com_humano',
+  'fora_da_lista_lead_site',
   'lgpd_anonymized',
   'lgpd_missing_legal_basis',
   CODIGO_DO_TETO_DE_RESPOSTAS,
@@ -492,6 +498,14 @@ const stopGate: Gate = {
               'este contato é INTERNO (tem uma etiqueta da lista de contatos internos da ' +
               'organização) — não recebe atendimento automático, como numa conversa em ' +
               '"Assumir"; encerre o turno sem tentar de novo.',
+          }
+        : ctx.motivoDoStop === 'fora_da_lista_lead_site'
+        ? {
+            pass: false,
+            code: 'fora_da_lista_lead_site',
+            reason:
+              'este contato não está na lista de prospecção com site gerado — conversa ' +
+              'pessoal/fora da lista recebe zero resposta da IA; encerre o turno sem tentar de novo.',
           }
         : ctx.motivoDoStop === 'atendimento_com_humano'
         ? {
@@ -2117,6 +2131,7 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
       args.tenantId,
       args.leadId,
       meetingPolicy?.humanCommand === true || replyPolicy !== null,
+      args.channelSessionId,
     );
     const optedOut = args.optedOutThisTurn || stopDaFonte.stopped;
     const pacingCfg = await loadChannelKnobs(
@@ -2501,6 +2516,7 @@ export async function readStopFlags(
   organizationId: string,
   contactId: string,
   humanMeetingCommand = false,
+  channelSessionId: string | null = null,
 ): Promise<{ stopped: boolean; motivo: MotivoDoStop | null }> {
   // Pessoal não recebe nem via encontro (spec 21, etapa 11): o `or is_personal`
   // vale nos DOIS ramos — o veto segue o bloqueio até aqui.
@@ -2511,9 +2527,10 @@ export async function readStopFlags(
     stopped: boolean;
     contato_interno: boolean;
     stop_por_handoff: boolean;
+    fora_da_lista_lead_site: boolean;
   }>(
     humanMeetingCommand
-      ? 'select (is_blocked or is_personal) as stopped, false as contato_interno, false as stop_por_handoff from contacts where organization_id = $1 and id = $2'
+      ? 'select (is_blocked or is_personal) as stopped, false as contato_interno, false as stop_por_handoff, false as fora_da_lista_lead_site from contacts where organization_id = $1 and id = $2'
       // `ai_opt_out` (issue 2379): a marca permanente "sempre atendimento
       // humano" entra no MESMO stop, e não numa nova consulta — o custo é
       // nulo e a garantia é que nenhum escritor futuro de `force_human` consegue
@@ -2524,13 +2541,27 @@ export async function readStopFlags(
       // `is_personal` e `ai_opt_out` ficam fora dele: sobrevivem a "Devolver ao
       // automático" e, quando valem junto, vence o opt-out (a mesma ordem de
       // `lib/inbox/comando-da-conversa.ts`).
-      : `select (is_blocked or force_human or is_personal or ai_opt_out or i.contato_interno) as stopped,
+      : `select (contacts.is_blocked or contacts.force_human or contacts.is_personal
+                  or contacts.ai_opt_out or i.contato_interno or ls.fora_da_lista) as stopped,
                 i.contato_interno,
-                (force_human and not (is_blocked or is_personal or ai_opt_out)) as stop_por_handoff
+                (contacts.force_human and not (contacts.is_blocked or contacts.is_personal or contacts.ai_opt_out)) as stop_por_handoff,
+                ls.fora_da_lista as fora_da_lista_lead_site
            from contacts
+           join organizations org_ls on org_ls.id = contacts.organization_id
+           left join channel_sessions cs_ls
+             on cs_ls.id = $3 and cs_ls.organization_id = contacts.organization_id
            cross join lateral (select (${sqlContatoInterno('contacts')}) as contato_interno) i
-          where organization_id = $1 and id = $2`,
-    [organizationId, contactId],
+           cross join lateral (
+             select (
+               (org_ls.slug ~ '^fralib-tenant-[0-9]+$'
+                 or cs_ls.metadata->>'ai_gate_mode' = 'lead_site')
+               and not ${sqlLeadSiteElegivel('contacts.organization_id', 'contacts.id')}
+             ) as fora_da_lista
+           ) ls
+          where contacts.organization_id = $1 and contacts.id = $2`,
+    humanMeetingCommand
+      ? [organizationId, contactId]
+      : [organizationId, contactId, channelSessionId],
   );
   const linha = rows[0];
   if (linha?.stopped !== true) return { stopped: false, motivo: null };
@@ -2543,7 +2574,9 @@ export async function readStopFlags(
         ? 'contato_interno'
         : linha.stop_por_handoff === true
           ? 'atendimento_com_humano'
-          : 'contato_bloqueado',
+          : linha.fora_da_lista_lead_site === true
+            ? 'fora_da_lista_lead_site'
+            : 'contato_bloqueado',
   };
 }
 
