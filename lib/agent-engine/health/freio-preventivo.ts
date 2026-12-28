@@ -74,7 +74,7 @@ export function decidirFreioPreventivo(
 ): DecisaoDoFreio | null {
   if (sinais.duplicateWorkingSessions >= 1) {
     // Um número, uma sessão. Duas WORKING com o mesmo número (a arquivada
-    // viva no WAHA é o caso real de 28/dez/2026) é a repetição do episódio
+    // viva no canal é o caso real de 28/dez/2026) é a repetição do episódio
     // de 23/dez: as duas brigam pelo aparelho e o WhatsApp derruba. Pausa o
     // proativo das duas até resolver — sem derrubar sessão de ninguém.
     return {

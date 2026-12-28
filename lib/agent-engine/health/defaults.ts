@@ -114,7 +114,7 @@ export const HEALTH_DEFAULTS: HealthKnobs = {
   // a retomada manual (resolver o inbox_item) não espera o cool-down.
   cooldownMs: 3_600_000,
   // Freio preventivo — calibrado em dry-run sobre a instalação real em
-  // 28/dez/2026 (15 sessões WAHA): só dispararia no número com 4 ack0 em 38
+  // 28/dez/2026 (15 sessões do canal por QR): só dispararia no número com 4 ack0 em 38
   // envios maduros/6h e no número de 0,4 dia que mandou 43 em 24h e caiu
   // FAILED no mesmo dia. A central (106 envios/6h, 0 ack0) fica limpa.
   ackMatureMs: 1_800_000, // 30min: ack0 mais novo que isso ainda pode entregar
