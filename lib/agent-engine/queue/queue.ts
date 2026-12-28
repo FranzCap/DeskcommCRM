@@ -141,11 +141,15 @@ export const CANAL_DO_JOB_SQL = `coalesce(
 
 /**
  * O watchdog retém em lotes; o claim precisa respeitar a trava também entre
- * dois ticks. Go-live segura só o retorno que o negócio inicia. Canal fora do
- * ar e os demais holds de saúde seguram tanto retorno quanto resposta.
+ * dois ticks. Go-live e o freio preventivo seguram só o retorno que o
+ * negócio inicia — responder quem escreveu segue saindo. Canal fora do ar e
+ * os holds de block/response seguram tanto retorno quanto resposta.
  * O claim retém o job, além de recusá-lo: a liberação precisa encontrar as
  * marcas mesmo quando o humano resolve o aviso antes do próximo watchdog.
  */
+// A lista de reasons do freio espelha FREIO_PREVENTIVO_REASONS
+// (health/defaults.ts) — este módulo não tem imports de runtime de propósito;
+// o teste freio-preventivo.test.ts confere que as duas listas são a mesma.
 const JOB_SEM_HOLD_DE_CANAL_SQL = `(j.kind not in ('inbound_turn', 'followup_turn')
       or not exists (
         select 1 from channel_sessions s
@@ -155,7 +159,10 @@ const JOB_SEM_HOLD_DE_CANAL_SQL = `(j.kind not in ('inbound_turn', 'followup_tur
           and s.id::text = ${CANAL_DO_JOB_SQL}
           and (s.status <> 'WORKING'
                or (coalesce(h.health_hold_active, false)
-                   and (h.health_hold_reason is distinct from 'go_live' or j.kind = 'followup_turn')))
+                   and ((h.health_hold_reason is distinct from 'go_live'
+                         and h.health_hold_reason not in
+                           ('numero_duplicado','ack_sem_entrega','erro_envio','sessao_instavel','rajada_proativa','numero_novo_volume'))
+                        or j.kind = 'followup_turn')))
       ))`;
 
 const CLAIM_SQL = `

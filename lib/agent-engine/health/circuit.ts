@@ -37,17 +37,29 @@ import type pg from 'pg';
 
 import { traduzir } from '@/lib/i18n/dicionario';
 import { preencher } from '@/lib/i18n/idioma-do-aviso';
+import { tagDeIdioma } from '@/lib/i18n/datas';
 import { normalizarIdioma, type Idioma } from '@/lib/i18n/idiomas';
 import { redeSocial } from '@/lib/channels/social/catalog';
 
 import type { Logger } from '../obs/logger';
 import { enforceHolds } from '../edge/crm/session-watchdog';
-import { HEALTH_DEFAULTS, type HealthKnobs } from './defaults';
+import {
+  ehFreioPreventivo,
+  HEALTH_DEFAULTS,
+  type FreioPreventivoReason,
+  type HealthKnobs,
+} from './defaults';
+import {
+  decidirFreioPreventivo,
+  mascararNumero,
+  type DecisaoDoFreio,
+  type SinaisDoNumero,
+} from './freio-preventivo';
 
 /** ref_kind do inbox_item de saúde — o discriminador do episódio (dedup) e o alvo (ref_id=session). */
 export const HEALTH_HOLD_REF_KIND = 'number_health';
 
-type HoldReason = 'go_live' | 'block_rate' | 'response_rate';
+type HoldReason = 'go_live' | 'block_rate' | 'response_rate' | FreioPreventivoReason;
 
 /** Mesma disciplina do normalizeError da fila: 1ª linha truncada — PII fora. */
 function errMsg(err: unknown): string {
@@ -72,6 +84,31 @@ function parseHealthKnobs(value: unknown): HealthKnobs | null {
     responseRateFloor: num(o.responseRateFloor, HEALTH_DEFAULTS.responseRateFloor),
     responseRateMinSends: num(o.responseRateMinSends, HEALTH_DEFAULTS.responseRateMinSends),
     cooldownMs: num(o.cooldownMs, HEALTH_DEFAULTS.cooldownMs),
+    ackMatureMs: num(o.ackMatureMs, HEALTH_DEFAULTS.ackMatureMs),
+    ackMinSends: num(o.ackMinSends, HEALTH_DEFAULTS.ackMinSends),
+    ackMinUndelivered: num(o.ackMinUndelivered, HEALTH_DEFAULTS.ackMinUndelivered),
+    ackUndeliveredRate: num(o.ackUndeliveredRate, HEALTH_DEFAULTS.ackUndeliveredRate),
+    sendErrorMinSends: num(o.sendErrorMinSends, HEALTH_DEFAULTS.sendErrorMinSends),
+    sendErrorMinErrors: num(o.sendErrorMinErrors, HEALTH_DEFAULTS.sendErrorMinErrors),
+    sendErrorRate: num(o.sendErrorRate, HEALTH_DEFAULTS.sendErrorRate),
+    sessionExits24h: num(o.sessionExits24h, HEALTH_DEFAULTS.sessionExits24h),
+    sessionExitsWindow: num(o.sessionExitsWindow, HEALTH_DEFAULTS.sessionExitsWindow),
+    proactiveBurstPerHour: num(o.proactiveBurstPerHour, HEALTH_DEFAULTS.proactiveBurstPerHour),
+    newNumberAgeDays: num(o.newNumberAgeDays, HEALTH_DEFAULTS.newNumberAgeDays),
+    newNumberDailySends: num(o.newNumberDailySends, HEALTH_DEFAULTS.newNumberDailySends),
+    resumeWindowMs: num(o.resumeWindowMs, HEALTH_DEFAULTS.resumeWindowMs),
+    resumeProactiveCap: num(o.resumeProactiveCap, HEALTH_DEFAULTS.resumeProactiveCap),
+    resumeSpacingMs: num(o.resumeSpacingMs, HEALTH_DEFAULTS.resumeSpacingMs),
+    ackMinConversations: num(o.ackMinConversations, HEALTH_DEFAULTS.ackMinConversations),
+    abruptExits24h: num(o.abruptExits24h, HEALTH_DEFAULTS.abruptExits24h),
+    transitions24hFlapping: num(o.transitions24hFlapping, HEALTH_DEFAULTS.transitions24hFlapping),
+    proactiveConversationsCeiling24h: num(
+      o.proactiveConversationsCeiling24h,
+      HEALTH_DEFAULTS.proactiveConversationsCeiling24h,
+    ),
+    trialThrottleMaxMs: num(o.trialThrottleMaxMs, HEALTH_DEFAULTS.trialThrottleMaxMs),
+    trialAgeDays: num(o.trialAgeDays, HEALTH_DEFAULTS.trialAgeDays),
+    softSignalsToSlow: num(o.softSignalsToSlow, HEALTH_DEFAULTS.softSignalsToSlow),
   };
 }
 
@@ -179,6 +216,149 @@ export async function computeSessionRates(
   };
 }
 
+/**
+ * Sinais do freio preventivo do número — só fontes já gravadas: `messages`
+ * (ack/status/sent_via do próprio número), `event_log` (saídas de WORKING) e
+ * a idade do número (`channel_knobs.number_activated_at`, senão a criação da
+ * sessão). Proativo aqui é a MESMA régua da porta de envio
+ * (`ehEnvioProativo`): não-humano para quem não escreveu nas 24h anteriores.
+ */
+export async function computePreventiveSignals(
+  db: pg.Pool,
+  tenantId: string,
+  channelSessionId: string,
+  k: HealthKnobs,
+): Promise<SinaisDoNumero> {
+  const { rows } = await db.query<{
+    mature_sends: number;
+    undelivered: number;
+    attempts: number;
+    send_errors: number;
+    exits_window: number;
+    exits_24h: number;
+    proactive_1h: number;
+    sends_24h: number;
+    age_days: number;
+    duplicate_working: number;
+    undelivered_conversations: number;
+    abrupt_exits_24h: number;
+    transitions_24h: number;
+    proactive_conversations_24h: number;
+    throttle_ms: number | null;
+  }>(
+    `with janela as (select now() - ($3 * interval '1 millisecond') as t),
+          maduro as (select now() - ($4 * interval '1 millisecond') as t)
+     select
+       (select count(*) from messages m
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= (select t from janela)
+            and m.created_at < (select t from maduro))::int as mature_sends,
+       (select count(*) from messages m
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= (select t from janela)
+            and m.created_at < (select t from maduro)
+            and coalesce(m.ack, 0) <= 0 and m.status <> 'failed')::int as undelivered,
+       (select count(*) from messages m
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= (select t from janela))::int as attempts,
+       (select count(*) from messages m
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= (select t from janela)
+            and (m.status = 'failed' or coalesce(m.ack, 0) < 0))::int as send_errors,
+       (select count(*) from event_log e
+          where e.organization_id = $1
+            and e.event_type = 'channel_session.status_changed'
+            and e.payload->>'channel_session_id' = $2::text
+            and e.payload->>'from_status' = 'WORKING'
+            and e.payload->>'to_status' <> 'WORKING'
+            and e.created_at >= (select t from janela))::int as exits_window,
+       (select count(*) from event_log e
+          where e.organization_id = $1
+            and e.event_type = 'channel_session.status_changed'
+            and e.payload->>'channel_session_id' = $2::text
+            and e.payload->>'from_status' = 'WORKING'
+            and e.payload->>'to_status' <> 'WORKING'
+            and e.created_at >= now() - interval '24 hours')::int as exits_24h,
+       (select count(*) from messages m
+          left join conversations c on c.id = m.conversation_id
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= now() - interval '1 hour'
+            and m.sent_via in ('ai', 'automation', 'system')
+            and (c.last_inbound_at is null
+                 or c.last_inbound_at < m.created_at - interval '24 hours'))::int as proactive_1h,
+       (select count(*) from messages m
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= now() - interval '24 hours')::int as sends_24h,
+       coalesce(
+         (select extract(epoch from now() - coalesce(kn.number_activated_at, s.created_at)) / 86400
+            from channel_sessions s
+            left join channel_knobs kn
+              on kn.organization_id = s.organization_id and kn.channel_session_id = s.id
+            where s.organization_id = $1 and s.id = $2::uuid),
+         0)::float as age_days,
+       (select count(*) from channel_sessions outra
+          where outra.id <> $2::uuid and outra.provider = 'waha'
+            and outra.status = 'WORKING'
+            and regexp_replace(coalesce(outra.phone_number, ''), '[^0-9]', '', 'g') =
+                (select regexp_replace(coalesce(s2.phone_number, ''), '[^0-9]', '', 'g')
+                   from channel_sessions s2 where s2.id = $2::uuid)
+            and coalesce(outra.phone_number, '') <> '')::int as duplicate_working,
+       (select count(distinct m.conversation_id) from messages m
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= (select t from janela)
+            and m.created_at < (select t from maduro)
+            and coalesce(m.ack, 0) <= 0 and m.status <> 'failed')::int as undelivered_conversations,
+       (select count(*) from event_log e
+          where e.organization_id = $1
+            and e.event_type = 'channel_session.status_changed'
+            and e.payload->>'channel_session_id' = $2::text
+            and e.payload->>'from_status' = 'WORKING'
+            and e.payload->>'to_status' in ('FAILED', 'SCAN_QR_CODE')
+            and e.created_at >= now() - interval '24 hours')::int as abrupt_exits_24h,
+       (select count(*) from event_log e
+          where e.organization_id = $1
+            and e.event_type = 'channel_session.status_changed'
+            and e.payload->>'channel_session_id' = $2::text
+            and e.created_at >= now() - interval '24 hours')::int as transitions_24h,
+       (select count(distinct m.conversation_id) from messages m
+          left join conversations c on c.id = m.conversation_id
+          where m.organization_id = $1 and m.channel_session_id = $2::uuid
+            and m.direction = 'outbound'
+            and m.created_at >= now() - interval '24 hours'
+            and m.sent_via in ('ai', 'automation', 'system')
+            and (c.last_inbound_at is null
+                 or c.last_inbound_at < m.created_at - interval '24 hours'))::int as proactive_conversations_24h,
+       (select kn.throttle_ms from channel_knobs kn
+          where kn.organization_id = $1 and kn.channel_session_id = $2::uuid) as throttle_ms`,
+    [tenantId, channelSessionId, k.windowMs, k.ackMatureMs],
+  );
+  const r = rows[0];
+  return {
+    matureSends: r?.mature_sends ?? 0,
+    undelivered: r?.undelivered ?? 0,
+    attempts: r?.attempts ?? 0,
+    sendErrors: r?.send_errors ?? 0,
+    sessionExitsWindow: r?.exits_window ?? 0,
+    sessionExits24h: r?.exits_24h ?? 0,
+    proactiveLastHour: r?.proactive_1h ?? 0,
+    sends24h: r?.sends_24h ?? 0,
+    ageDays: r?.age_days ?? 0,
+    duplicateWorkingSessions: r?.duplicate_working ?? 0,
+    undeliveredConversations: r?.undelivered_conversations ?? 0,
+    abruptExits24h: r?.abrupt_exits_24h ?? 0,
+    transitions24h: r?.transitions_24h ?? 0,
+    proactiveConversations24h: r?.proactive_conversations_24h ?? 0,
+    throttleMs: r?.throttle_ms ?? null,
+  };
+}
+
 /** Percentual legível para o diagnóstico (fora de qualquer linha com literal de saúde). */
 function pct(fraction: number): string {
   return `${(fraction * 100).toFixed(0)}%`;
@@ -245,8 +425,50 @@ export async function redeDaSessaoDoGoLive(
  * organização (a Central mostra o texto como foi gravado; `pt-BR` é o de
  * antes). SÓ taxas/contagens — PII jamais.
  */
+const MOTIVO_DO_FREIO: Record<FreioPreventivoReason, string> = {
+  numero_duplicado: 'o mesmo número está conectado em duas sessões ao mesmo tempo',
+  risco_combinado: 'vários sinais de risco apareceram juntos no mesmo dia',
+  ack_sem_entrega: 'mensagens enviadas sem confirmação de entrega se repetiram',
+  erro_envio: 'erros de envio se repetiram',
+  sessao_instavel: 'a sessão caiu e voltou várias vezes',
+  rajada_proativa: 'houve rajada de mensagens proativas',
+  numero_novo_volume: 'número novo mandou volume de número antigo',
+};
+
+/**
+ * Corpo do alerta do freio preventivo: número MASCARADO (4 últimos dígitos),
+ * motivo em palavras simples, o que pausou, o que segue e quando retoma —
+ * gradual, nunca em rajada. Sem conteúdo de conversa, sem telefone inteiro.
+ */
+function corpoDoFreio(
+  decisao: DecisaoDoFreio,
+  phoneNumber: string | null,
+  k: HealthKnobs,
+  idioma: Idioma = 'pt-BR',
+): string {
+  const retomada = new Date(Date.now() + k.cooldownMs);
+  const quando = new Intl.DateTimeFormat(tagDeIdioma(idioma), {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'America/Sao_Paulo',
+  }).format(retomada);
+  return preencher(
+    traduzir(
+      'Freio preventivo no número {numero}: {motivo}. As mensagens proativas (abordagem, follow-up, guia e oferta) estão pausadas para proteger o número de bloqueio. Responder quem escreveu continua funcionando. Retomada prevista a partir de {resume_at}, gradual e espaçada, se o sinal limpar — ou resolva este item para retomar antes, também gradual.',
+      idioma,
+    ),
+    {
+      numero: mascararNumero(phoneNumber),
+      motivo: traduzir(MOTIVO_DO_FREIO[decisao.reason], idioma),
+      resume_at: quando,
+    },
+  );
+}
+
 function diagnosisBody(
-  reason: Exclude<HoldReason, 'go_live'>,
+  reason: Exclude<HoldReason, 'go_live' | FreioPreventivoReason>,
   rates: SessionRates,
   k: HealthKnobs,
   idioma: Idioma = 'pt-BR',
@@ -288,6 +510,7 @@ export interface HealthTickResult {
 
 interface HealthRow {
   health_hold_active: boolean;
+  health_hold_reason: string | null;
   health_released_at: Date | null;
   cooldown_elapsed: boolean;
   has_open_item: boolean;
@@ -304,6 +527,8 @@ async function evaluateSession(
   channelSessionId: string,
   rates: SessionRates,
   k: HealthKnobs,
+  freio: DecisaoDoFreio | null = null,
+  phoneNumber: string | null = null,
 ): Promise<{ held: number; released: number; alerts: number }> {
   const delta = { held: 0, released: 0, alerts: 0 };
   const client = await harness.connect();
@@ -315,6 +540,7 @@ async function evaluateSession(
     const { rows } = await client.query<HealthRow>(
       `select
          h.health_hold_active,
+         h.health_hold_reason,
          h.health_released_at,
          (h.health_held_at is not null and now() - h.health_held_at >= ($3 * interval '1 millisecond'))
            as cooldown_elapsed,
@@ -343,8 +569,14 @@ async function evaluateSession(
       k.responseRateFloor > 0 &&
       rates.sentLeads >= k.responseRateMinSends &&
       rates.respondedLeads / rates.sentLeads < k.responseRateFloor;
-    const unhealthy = blockUnhealthy || responseUnhealthy;
-    const degradeReason: HoldReason = blockUnhealthy ? 'block_rate' : 'response_rate';
+    const unhealthy = blockUnhealthy || responseUnhealthy || freio !== null;
+    // Block/response primeiro: são o sinal já confirmado e retêm tudo. O
+    // freio preventivo é o sinal de risco e pausa só o proativo.
+    const degradeReason: HoldReason = blockUnhealthy
+      ? 'block_rate'
+      : responseUnhealthy
+        ? 'response_rate'
+        : (freio?.reason ?? 'block_rate');
 
     const idiomaDaOrg = async (): Promise<Idioma> => {
       const org = await client.query<{ locale: string | null }>(
@@ -366,10 +598,23 @@ async function evaluateSession(
       const item =
         reason === 'go_live'
           ? textoDoGoLive(idioma, await redeDaSessaoDoGoLive(client, tenantId, channelSessionId))
-          : {
-              title: traduzir('Saúde do número degradada — outbound em espera automática', idioma),
-              body: diagnosisBody(reason, rates, k, idioma),
-            };
+          : ehFreioPreventivo(reason) && freio
+            ? {
+                title: traduzir(
+                  'Freio preventivo do WhatsApp — proativo pausado para proteger o número',
+                  idioma,
+                ),
+                body: corpoDoFreio(freio, phoneNumber, k, idioma),
+              }
+            : {
+                title: traduzir('Saúde do número degradada — outbound em espera automática', idioma),
+                body: diagnosisBody(
+                  reason as Exclude<HoldReason, 'go_live' | FreioPreventivoReason>,
+                  rates,
+                  k,
+                  idioma,
+                ),
+              };
       // inbox item 1× por episódio: só cria se não há item aberto do número (dedup).
       const ins = await client.query(
         `insert into agent_inbox_items (organization_id, kind, severity, title, body, ref_kind, ref_id)
@@ -391,24 +636,73 @@ async function evaluateSession(
     };
 
     const clearHold = async (): Promise<void> => {
+      // Carimba a liberação e MANTÉM o reason: é dele + do carimbo que a
+      // porta de envio deriva a janela de retomada gradual do freio
+      // preventivo (teto menor, espaçamento maior). Quem segura é o
+      // booleano; o reason parado não segura nada.
       await client.query(
         `update channel_session_health
-         set health_hold_active = false, health_hold_reason = null, updated_at = now()
+         set health_hold_active = false, health_released_at = now(), updated_at = now()
          where organization_id = $1 and channel_session_id = $2`,
         [tenantId, channelSessionId],
       );
       delta.released = 1;
     };
 
-    if (row.health_released_at === null) {
+    if (row.health_released_at === null && freio && row.health_hold_active && row.health_hold_reason === 'go_live') {
+      // Número em hold de go-live que MESMO ASSIM está mandando proativo (a
+      // fila de abordagem e o suporte não passavam pelo hold — medido em
+      // 28/dez/2026) e agora mostra sinal de risco: o reason sobe para o
+      // freio, que a porta de envio barra de verdade. Sem isto o freio
+      // nasceria cego justamente nos números que mais mandam sem liberação.
+      await client.query(
+        `update channel_session_health
+         set health_hold_reason = $3, health_held_at = now(), updated_at = now()
+         where organization_id = $1 and channel_session_id = $2`,
+        [tenantId, channelSessionId, freio.reason],
+      );
+      const idioma = await idiomaDaOrg();
+      await client.query(
+        `update agent_inbox_items set severity = 'warn', title = $3, body = $4
+         where organization_id = $1 and ref_kind = $5 and ref_id = $2 and status = 'open'`,
+        [
+          tenantId,
+          channelSessionId,
+          traduzir('Freio preventivo do WhatsApp — proativo pausado para proteger o número', idioma),
+          corpoDoFreio(freio, phoneNumber, k, idioma),
+          HEALTH_HOLD_REF_KIND,
+        ],
+      );
+      delta.alerts = 1;
+    } else if (
+      row.health_released_at === null &&
+      ehFreioPreventivo(row.health_hold_reason) &&
+      row.health_hold_active &&
+      row.has_open_item &&
+      row.cooldown_elapsed &&
+      !unhealthy
+    ) {
+      // Freio sobre go-live, sinal limpo e cool-down vencido: mesma retomada
+      // automática do circuito — gradual pela porta de envio.
+      await clearHold();
+      await client.query(
+        `update agent_inbox_items set status = 'resolved'
+         where organization_id = $1 and ref_kind = $2 and ref_id = $3 and status = 'open'`,
+        [tenantId, HEALTH_HOLD_REF_KIND, channelSessionId],
+      );
+    } else if (row.health_released_at === null) {
       // Número novo (fail-safe): nasce em hold com razão go_live; libera SÓ por ato
       // explícito (humano resolve o item = liberação inicial de go-live).
       if (!row.health_hold_active) {
         await engageHold('go_live');
       } else if (!row.has_open_item) {
+        // Resolver o item é o ato humano de liberação. Se o reason era do
+        // freio, ele fica gravado para a retomada ser gradual, não rajada.
         await client.query(
           `update channel_session_health
-           set health_released_at = now(), health_hold_active = false, health_hold_reason = null, updated_at = now()
+           set health_released_at = now(), health_hold_active = false,
+               health_hold_reason = case when health_hold_reason = 'go_live' then null else health_hold_reason end,
+               updated_at = now()
            where organization_id = $1 and channel_session_id = $2`,
           [tenantId, channelSessionId],
         );
@@ -479,10 +773,31 @@ export async function channelHealthTick(harness: pg.Pool, log?: Logger): Promise
     jobsHeld: 0,
     jobsReleased: 0,
   };
+  // TODA sessão WAHA entra, tenha linha de saúde ou não: sessão sem linha
+  // escapava do circuito inteiro (medido em 28/dez/2026: 3 números WORKING
+  // fora). A linha nasce aqui — número com mais de 1 dia nasce liberado (não
+  // é go-live retroativo), número novo nasce em hold de go-live, como manda
+  // o fail-safe. Sessão de rede social segue entrando pela linha existente.
+  await harness.query(
+    `insert into channel_session_health (organization_id, channel_session_id, status, health_released_at)
+     select s.organization_id, s.id, s.status,
+            case when s.created_at < now() - interval '1 day' then now() else null end
+       from channel_sessions s
+      where s.provider = 'waha' and (s.archived_at is null or s.status = 'WORKING')
+     on conflict (organization_id, channel_session_id) do nothing`,
+  );
   const { rows: sessions } = await harness.query<{
     organization_id: string;
     channel_session_id: string;
-  }>('select organization_id, channel_session_id from channel_session_health');
+    phone_number: string | null;
+    provider: string | null;
+  }>(
+    `select h.organization_id, h.channel_session_id, s.phone_number, s.provider
+       from channel_session_health h
+       left join channel_sessions s
+         on s.organization_id = h.organization_id and s.id = h.channel_session_id
+      where s.id is null or s.archived_at is null or s.status = 'WORKING'`,
+  );
   for (const s of sessions) {
     try {
       const k = await loadHealthKnobs(harness, s.organization_id, s.channel_session_id, log);
@@ -492,7 +807,24 @@ export async function channelHealthTick(harness: pg.Pool, log?: Logger): Promise
         s.channel_session_id,
         k.windowMs,
       );
-      const delta = await evaluateSession(harness, s.organization_id, s.channel_session_id, rates, k);
+      // Freio preventivo só onde há risco de ban (WAHA). Provider desconhecido
+      // falha fechado, como no ritmo por token.
+      const freio =
+        s.provider === null || s.provider === 'waha'
+          ? decidirFreioPreventivo(
+              await computePreventiveSignals(harness, s.organization_id, s.channel_session_id, k),
+              k,
+            )
+          : null;
+      const delta = await evaluateSession(
+        harness,
+        s.organization_id,
+        s.channel_session_id,
+        rates,
+        k,
+        freio,
+        s.phone_number,
+      );
       result.evaluated += 1;
       result.held += delta.held;
       result.released += delta.released;

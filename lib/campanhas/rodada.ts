@@ -50,6 +50,7 @@ import {
 } from "@/lib/channels/erro-da-plataforma";
 import { logger } from "@/lib/logger";
 import { OrgNaoOperanteError, STATUS_OPERANTE, ehOperante, statusDaOrgEmbutida } from "@/lib/organizacao/operante";
+import { ehFreioPreventivoError } from "@/lib/channels/freio-preventivo-envio";
 
 import { baloesDaCampanha, enviarEmBaloes, pausaEntreBaloes } from "./baloes";
 import { motivoParaExcluir, recusouMarketing, statusDaSaida } from "./elegibilidade";
@@ -951,13 +952,14 @@ export async function registrarExcecaoDoEnvio(
   destinatarioId: string,
   err: unknown,
 ): Promise<string> {
-  if (err instanceof OrgNaoOperanteError) {
+  if (err instanceof OrgNaoOperanteError || ehFreioPreventivoError(err)) {
+    // Freio preventivo idem: número em risco não é falha do destinatário.
     await admin
       .from("campaign_recipients")
       .update({ status: "pending", sending_at: null })
       .eq("id", destinatarioId)
       .eq("status", "sending");
-    return "org_nao_operante";
+    return ehFreioPreventivoError(err) ? "freio_preventivo" : "org_nao_operante";
   }
   const motivoErro = err instanceof Error ? err.message : String(err);
   await admin

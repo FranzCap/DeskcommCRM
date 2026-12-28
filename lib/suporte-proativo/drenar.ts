@@ -47,6 +47,7 @@ import type pg from "pg";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { sendMessageHandler } from "@/app/api/v1/messages/_handler";
+import { ehFreioPreventivoError } from "@/lib/channels/freio-preventivo-envio";
 import { audit } from "@/lib/audit";
 import { readServiceBoundarySupabase, assertServiceBoundarySupabase } from "@/lib/atendimento/origem";
 import { buscarSessaoPorRef } from "@/lib/channels/sessao-por-ref";
@@ -201,7 +202,7 @@ export async function drenarSuporteProativo(deps: DepsDoDreno): Promise<ResumoDo
 
   for (const item of pendentes) {
     try {
-      await processarItem(deps, {
+      const desfecho = await processarItem(deps, {
         item,
         organizacaoDoSuporteId,
         canalId: canal.id,
@@ -211,6 +212,9 @@ export async function drenarSuporteProativo(deps: DepsDoDreno): Promise<ResumoDo
         lerStatus,
         resumo,
       });
+      // Freio preventivo no canal: os próximos itens bateriam na mesma
+      // porta. Para a rodada; eles voltam na próxima, já espaçados.
+      if (desfecho === "freio") break;
     } catch (err) {
       // Um item problemático não derruba a rodada: os outros ainda precisam
       // ser avisados, e é justamente numa rodada assim que algum pode estar
@@ -251,7 +255,7 @@ async function processarItem(
     lerStatus: NonNullable<DepsDoDreno["lerStatusMensagem"]>;
     resumo: ResumoDoDreno;
   },
-): Promise<void> {
+): Promise<"freio" | void> {
   const { item, organizacaoDoSuporteId, canalId, requestId, resumo } = ctx;
 
   // Reivindicação atômica: só quem virou `sending` trabalha no item.
@@ -431,6 +435,19 @@ async function processarItem(
       { conversation_id: conversationId, type: "text", body: gerado.texto },
     );
   } catch (err) {
+    if (ehFreioPreventivoError(err)) {
+      // Pausa do número, não falha do item: devolve a tentativa queimada na
+      // reivindicação e volta a pending para a retomada gradual.
+      await deps.pool.query(
+        `update public.suporte_proativo_outbox
+            set status = 'pending', tentativas = greatest(tentativas - 1, 0),
+                last_error = $2, updated_at = now()
+          where id = $1`,
+        [atual.id, `freio_preventivo:${err.motivo}`],
+      );
+      resumo.paraTentarDeNovo += 1;
+      return "freio";
+    }
     // O throw pode ter chegado DEPOIS do envio: a linha da mensagem diz o
     // desfecho real — é ela que decide entre falha (tenta de novo) e incerto.
     const statusReal = await ctx.lerStatus(deps.admin, organizacaoDoSuporteId, atual.id).catch(() => null);

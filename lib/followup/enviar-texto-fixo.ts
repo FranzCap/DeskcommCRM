@@ -25,6 +25,7 @@ import { logger } from "@/lib/logger";
 import { classificarMidiaComLegenda, type TipoDeMidiaComLegenda } from "@/lib/messaging/media/midia-com-legenda";
 import { recusaDeMidiaForaDaJanela } from "@/lib/messaging/media/recusa-de-midia-fora-da-janela";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
+import { ehFreioPreventivoError } from "@/lib/channels/freio-preventivo-envio";
 
 function ponteSupabase(admin: SupabaseClient): TurnBridgeAdminClient {
   const base = createSupabaseAdminClient(admin);
@@ -438,10 +439,12 @@ export async function enviarTextoFixoPendente(
         const { error: falhaDoDescarte } = await admin.rpc("fn_followup_turno_descartado", { p_org: job.organization_id, p_job: job.id });
         if (falhaDoDescarte) throw falhaDoDescarte;
       }
-      await settle(job.organization_id,job.id,jobClaim.acquired_at,err instanceof StaleServiceBoundaryError||err instanceof OrgNaoOperanteError,message,
+      await settle(job.organization_id,job.id,jobClaim.acquired_at,err instanceof StaleServiceBoundaryError||err instanceof OrgNaoOperanteError||ehFreioPreventivoError(err),message,
         err instanceof AgendaDeferredError
           ? { retryAt: err.protection.reavaliar_em ?? null, hold: err.protection.motivo !== "leitura_indisponivel" }
-          : undefined);
+          : ehFreioPreventivoError(err)
+            ? { retryAt: err.liberaEm.toISOString(), hold: true }
+            : undefined);
     }
   }
   return enviados;

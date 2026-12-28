@@ -10,6 +10,7 @@
  */
 import type pg from 'pg';
 
+import { FREIO_PREVENTIVO_REASONS } from '../../health/defaults';
 import type { PacingKnobs } from '../../pacing/defaults';
 import { janelaDeEnvioAberta, proximaAberturaDaJanela } from '../../pacing/engine';
 import { loadChannelKnobs } from '../../pacing/store';
@@ -170,6 +171,11 @@ async function espacarLiberados(db: Queryable, liberados: JobLiberado[]): Promis
  * espaçados (`espacarRetidos`); a resposta a quem escreveu volta na hora.
  */
 export async function enforceHolds(harness: pg.Pool): Promise<{ held: number; released: number }> {
+  // Go-live e freio preventivo pausam só o PROATIVO; block/response pausam tudo.
+  const reasonsSoProativo = [
+    'go_live',
+    ...FREIO_PREVENTIVO_REASONS.filter((r) => r !== 'risco_combinado'),
+  ];
   const hold = await harness.query(
     `update job_queue j
      set payload = jsonb_set(j.payload, '{held_run_after}', to_jsonb(j.run_after))
@@ -182,7 +188,7 @@ export async function enforceHolds(harness: pg.Pool): Promise<{ held: number; re
              s.status <> $1
              or (
                coalesce(h.health_hold_active, false)
-               and (h.health_hold_reason is distinct from 'go_live' or j.kind = $3)
+               and (not (h.health_hold_reason = any($4::text[])) or j.kind = $3)
              )
            )
        and j.organization_id = s.organization_id
@@ -190,7 +196,7 @@ export async function enforceHolds(harness: pg.Pool): Promise<{ held: number; re
        and j.kind = any($2::text[])
        and ${CANAL_DO_JOB} = s.id::text
        and not (j.payload ? 'held_run_after')`,
-    [SESSION_HEALTHY_STATUS, [...SEND_JOB_KINDS], PROACTIVE_SEND_JOB_KIND],
+    [SESSION_HEALTHY_STATUS, [...SEND_JOB_KINDS], PROACTIVE_SEND_JOB_KIND, reasonsSoProativo],
   );
   // Liberar e espaçar na MESMA transação: entre os dois passos o job ficaria
   // `pending` com o horário original, já passado, e o worker o pegaria antes
@@ -212,14 +218,14 @@ export async function enforceHolds(harness: pg.Pool): Promise<{ held: number; re
        where s.status = $1
          and (
            not coalesce(h.health_hold_active, false)
-           or (h.health_hold_reason = 'go_live' and j.kind is distinct from $2)
+           or (h.health_hold_reason = any($3::text[]) and j.kind is distinct from $2)
          )
          and j.organization_id = s.organization_id
          and j.status = 'pending'
          and j.payload ? 'held_run_after'
          and ${CANAL_DO_JOB_RETIDO} = s.id::text
        returning j.id, j.organization_id, j.kind, s.id::text as canal, j.run_after, now() as agora`,
-      [SESSION_HEALTHY_STATUS, PROACTIVE_SEND_JOB_KIND],
+      [SESSION_HEALTHY_STATUS, PROACTIVE_SEND_JOB_KIND, reasonsSoProativo],
     );
     await espacarLiberados(client, release.rows);
     await client.query('commit');

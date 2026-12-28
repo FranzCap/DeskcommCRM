@@ -58,6 +58,7 @@ import {
   conversaEncerradaParaEnvioInstitucional,
 } from "@/lib/messaging/modo-de-envio";
 import { estadoDaJanela } from "@/lib/channels/janela";
+import { assertFreioPreventivo } from "@/lib/channels/freio-preventivo-envio";
 import {
   CHAVE_DO_NOME_NA_METADATA,
   nomeDeArquivoLimpo,
@@ -760,6 +761,21 @@ export async function sendMessageHandler(
       );
     }
   }
+
+  // ─── Freio preventivo do WhatsApp (28/dez/2026) ───────────────────────────
+  // Porta única de TODOS os envios: número em risco (ack0 repetido, erro,
+  // sessão instável, duplicidade, rajada) pausa o PROATIVO aqui — abordagem,
+  // follow-up, guia, oferta, campanha, automação e token. Conversa ativa e
+  // humano manual passam sem ler o hold. Erro é adiável (429 + libera_em).
+  await assertFreioPreventivo(supabase, {
+    organizationId: ctx.organization_id,
+    channelSessionId: c.channel_session_id,
+    conversationId: c.id,
+    provider: c.channel_sessions?.provider ?? null,
+    actorType: ctx.actor.type,
+    lastInboundAt: c.last_inbound_at,
+    requestId: ctx.requestId,
+  });
 
   // ─── De quem é o número desta conversa (#3642) ─────────────────────────────
   //
