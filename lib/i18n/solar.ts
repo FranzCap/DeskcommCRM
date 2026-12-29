@@ -261,4 +261,15 @@ export const TEXTOS_SOLAR = {
   "Não foi possível carregar agora. Recarregue a página; se continuar, fale com a operação.": {
     es: "No fue posible cargar ahora. Recarga la página; si continúa, habla con la operación.",
   },
+  // Onboarding solar: as três perguntas (empresa, cidade/área, robô).
+  "Como se chama a sua empresa?": { es: "¿Cómo se llama tu empresa?" },
+  "Qual cidade e área vocês atendem?": { es: "¿Qué ciudad y área atienden?" },
+  "Ex.: Curitiba e região metropolitana": { es: "Ej.: Curitiba y región metropolitana" },
+  "É o que o robô usa para não prometer atendimento onde vocês não vão.": {
+    es: "Es lo que usa el robot para no prometer atención donde no van.",
+  },
+  "Como o robô se chama?": { es: "¿Cómo se llama el robot?" },
+  "Vem com o seu primeiro nome. Pode trocar — é assim que ele se apresenta no WhatsApp.": {
+    es: "Viene con tu primer nombre. Puedes cambiarlo: así se presenta en WhatsApp.",
+  },
 } as const;
