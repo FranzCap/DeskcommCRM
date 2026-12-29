@@ -55,6 +55,7 @@ type SecaoDoConteudo = Exclude<NavGroupId, "modulos">;
 /** Uma classe por seção — o alvo de `.tela-secao-crm .rounded-lg { … }`. */
 export const CLASSES_DE_SECAO: Readonly<Record<SecaoDoConteudo, string>> = Object.freeze({
   atendimento: "tela-secao-atendimento",
+  solar: "tela-secao-solar",
   crm: "tela-secao-crm",
   ia: "tela-secao-ia",
   canais: "tela-secao-canais",

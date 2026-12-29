@@ -1,0 +1,196 @@
+{
+  "cards": [
+    {
+      "dot": "amber",
+      "items": [
+        "a obediência do agente às permissões é outra frente: aqui fica a régua pura (podeAgir) e a gravação",
+        "sem tabela de kits: a proposta nasce no i.Sales do cliente, a operação monta e o robô envia os prints",
+        "a senha de acesso externo nunca volta para o frontend: grant por coluna fora do authenticated"
+      ],
+      "title": "Não-ligações declaradas"
+    }
+  ],
+  "diagram_type": "architecture",
+  "edges": [
+    { "from": "painel", "id": "e1", "label": "GET painel", "to": "rota-painel" },
+    {
+      "from": "rota-painel",
+      "id": "e2",
+      "label": "contagens + valor dos leads abertos",
+      "to": "crm"
+    },
+    { "from": "rota-painel", "id": "e3", "label": "contagens → próximo passo", "to": "kpi" },
+    { "from": "decisoes-tela", "id": "e4", "label": "PATCH aprovar/recusar", "to": "rotas-solar" },
+    {
+      "from": "rotas-solar",
+      "id": "e5",
+      "label": "escrita filtrada por organization_id",
+      "to": "tabelas-solar"
+    },
+    { "from": "rotas-solar", "id": "e6", "label": "nota no lead + auditoria", "to": "timeline" },
+    { "from": "config-telas", "id": "e7", "label": "PUT permissões/agenda", "to": "rotas-solar" },
+    { "from": "rotas-solar", "id": "e8", "label": "mescla em settings.solar", "to": "settings" },
+    {
+      "from": "permissoes",
+      "id": "e9",
+      "label": "lerPermissoes (agente lê daqui)",
+      "to": "settings"
+    },
+    { "from": "agenda-regra", "id": "e10", "label": "lerRegrasDeVisita", "to": "settings" },
+    {
+      "from": "operacao-telas",
+      "id": "e11",
+      "label": "chat, acessos, financiamentos",
+      "to": "rotas-solar"
+    },
+    {
+      "from": "admin-tela",
+      "id": "e12",
+      "label": "visão cruzada + responder empresa",
+      "to": "rotas-admin"
+    },
+    { "from": "rotas-admin", "id": "e13", "label": "agrega por empresa", "to": "tabelas-solar" },
+    {
+      "from": "painel",
+      "id": "e14",
+      "label": "laço de retorno: próximo passo leva à decisão",
+      "to": "decisoes-tela"
+    }
+  ],
+  "lanes": [
+    { "id": "humano", "label": "O que a pessoa vê" },
+    { "id": "borda", "label": "Borda HTTP" },
+    { "id": "regra", "label": "Regras puras (lib/solar)" },
+    { "id": "dados", "label": "Banco" }
+  ],
+  "mainPath": ["painel", "rota-painel", "kpi", "crm"],
+  "meta": {
+    "output": "painel-solar.html",
+    "quality_profile": "standard",
+    "subtitle": "KPI, decisões por botão, permissões do robô, visitas, chat da operação, acessos e financiamento",
+    "title": "Painel solar (produto solar separado)"
+  },
+  "nodes": [
+    {
+      "col": 0,
+      "id": "painel",
+      "label": "/app/solar",
+      "lane": "humano",
+      "sublabel": "KPI + próximo passo; portas no catálogo de navegação",
+      "type": "frontend"
+    },
+    {
+      "col": 1,
+      "id": "decisoes-tela",
+      "label": "/app/solar/decisoes",
+      "lane": "humano",
+      "sublabel": "aprovar/recusar; realtime por organization_id",
+      "type": "frontend"
+    },
+    {
+      "col": 2,
+      "id": "config-telas",
+      "label": "/app/solar/permissoes + /agenda",
+      "lane": "humano",
+      "sublabel": "3 jeitos prontos; regras de visita",
+      "type": "frontend"
+    },
+    {
+      "col": 3,
+      "id": "operacao-telas",
+      "label": "/app/solar/operacao + /acessos + /financiamentos",
+      "lane": "humano",
+      "sublabel": "chat por empresa; senha cifrada; registro por lead",
+      "type": "frontend"
+    },
+    {
+      "col": 4,
+      "id": "admin-tela",
+      "label": "/admin/solar",
+      "lane": "humano",
+      "sublabel": "visão cruzada do operador + chat por empresa",
+      "type": "frontend"
+    },
+    {
+      "col": 0,
+      "id": "rota-painel",
+      "label": "GET /api/v1/solar/painel",
+      "lane": "borda",
+      "sublabel": "conta nas tabelas do kanban, no fuso da empresa",
+      "type": "api"
+    },
+    {
+      "col": 2,
+      "id": "rotas-solar",
+      "label": "/api/v1/solar/*",
+      "lane": "borda",
+      "sublabel": "requireRole + requireSupportWrite + audit; org da sessão",
+      "type": "api"
+    },
+    {
+      "col": 4,
+      "id": "rotas-admin",
+      "label": "/api/v1/admin/solar*",
+      "lane": "borda",
+      "sublabel": "platform admin; escrita exige scope full",
+      "type": "api"
+    },
+    {
+      "col": 0,
+      "id": "kpi",
+      "label": "lib/solar/kpi.ts",
+      "lane": "regra",
+      "sublabel": "montarPainel: zero é zero, próximo passo nomeado",
+      "type": "service"
+    },
+    {
+      "col": 2,
+      "id": "permissoes",
+      "label": "lib/solar/permissoes.ts",
+      "lane": "regra",
+      "sublabel": "podeAgir: a régua que o agente lê antes de agir",
+      "type": "service"
+    },
+    {
+      "col": 3,
+      "id": "agenda-regra",
+      "label": "lib/solar/agenda.ts",
+      "lane": "regra",
+      "sublabel": "escolherHorarioLivre sobre calendar_appointments",
+      "type": "service"
+    },
+    {
+      "col": 0,
+      "id": "crm",
+      "label": "crm_leads / crm_proposals / conversations",
+      "lane": "dados",
+      "sublabel": "os mesmos números do kanban e do inbox",
+      "type": "database"
+    },
+    {
+      "col": 2,
+      "id": "tabelas-solar",
+      "label": "solar_* (migration 9533)",
+      "lane": "dados",
+      "sublabel": "decisões, operação, acessos, financiamentos; RLS por org",
+      "type": "database"
+    },
+    {
+      "col": 3,
+      "id": "settings",
+      "label": "organizations.settings.solar",
+      "lane": "dados",
+      "sublabel": "permissões do robô e regras de visita em jsonb",
+      "type": "database"
+    },
+    {
+      "col": 4,
+      "id": "timeline",
+      "label": "crm_lead_activities + api_audit_log",
+      "lane": "dados",
+      "sublabel": "efeito registrado da decisão e do financiamento",
+      "type": "database"
+    }
+  ],
+  "schema_version": 1
+}

@@ -1808,6 +1808,21 @@ export const AUDIT_ACTIONS = [
   // a FraLib empurrou a config do tenant e o CRM guardou a cópia (sem
   // aplicar knobs — isso é parte B). Metadata leva só o tenant_id.
   "fralib.tenant_settings_webhook",
+  // Painel solar (migration 9533): decisão por botão criada/decidida,
+  // permissões do agente e regras de visita gravadas em settings.solar,
+  // mensagem no chat da operação, acesso a sistema externo
+  // cadastrado/conectado/revogado (metadata nunca leva a senha) e
+  // financiamento criado/com status mudado.
+  "solar.decisao_criada",
+  "solar.decisao_decidida",
+  "solar.permissoes_atualizadas",
+  "solar.agenda_visitas_atualizada",
+  "solar.operacao_mensagem_enviada",
+  "solar.acesso_externo_cadastrado",
+  "solar.acesso_externo_conectado",
+  "solar.acesso_externo_revogado",
+  "solar.financiamento_criado",
+  "solar.financiamento_status",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

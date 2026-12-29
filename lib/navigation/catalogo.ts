@@ -25,6 +25,7 @@ import type { CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
  */
 export type NavGroupId =
   | "atendimento"
+  | "solar"
   | "crm"
   | "ia"
   | "canais"
@@ -104,6 +105,9 @@ export interface NavMetadata {
  */
 export const NAV_GROUPS: NavGroup[] = [
   { id: "atendimento", label: "Atendimento" },
+  // Produto solar separado: a home da empresa solar e as telas dela. Hub
+  // porque são sete portas e o menu lateral já está no limite medido.
+  { id: "solar", label: "Solar", hub: { href: "/app/solar", label: "Ver tudo em Solar" } },
   { id: "crm", label: "CRM", hub: { href: "/app/crm", label: "Ver tudo em CRM" } },
   { id: "ia", label: "Agente de IA", hub: { href: "/app/ai", label: "Ver tudo em IA" } },
   { id: "canais", label: "Canais" },
@@ -1424,6 +1428,64 @@ export const NAV_CATALOG = [
     // Módulo opcional da instalação, desligado por padrão (doc 37): a porta só
     // existe onde quem administra o servidor o ligou, em `/admin/sistema`.
     modulo: "banco_externo",
+  },
+// ---- Solar — o produto solar separado (migration 9533) ----
+  {
+    href: "/app/solar",
+    label: "Painel solar",
+    description: "Leads hoje, conversas, propostas, financiamentos e o próximo passo.",
+    icon: "Sun",
+    group: "solar",
+    section: "O dia a dia",
+  },
+  {
+    href: "/app/solar/decisoes",
+    label: "Decisões",
+    description: "O que o robô pediu para você aprovar ou recusar.",
+    icon: "CheckCircle",
+    group: "solar",
+    section: "O dia a dia",
+  },
+  {
+    href: "/app/solar/operacao",
+    label: "Operação",
+    description: "Conversa direta com a operação que cuida da sua empresa.",
+    icon: "ChatCircle",
+    group: "solar",
+    section: "O dia a dia",
+  },
+  {
+    href: "/app/solar/financiamentos",
+    label: "Financiamentos",
+    description: "Portal, protocolo e andamento de cada financiamento.",
+    icon: "Receipt",
+    group: "solar",
+    section: "O dia a dia",
+  },
+  {
+    href: "/app/solar/permissoes",
+    label: "Permissões do robô",
+    description: "Até onde o robô vai sozinho, pergunta antes ou não pode.",
+    icon: "ShieldCheck",
+    group: "solar",
+    section: "Configuração",
+  },
+  {
+    href: "/app/solar/agenda",
+    label: "Visitas",
+    description: "As regras que o robô segue para marcar visita sozinho.",
+    icon: "CalendarCheck",
+    group: "solar",
+    section: "Configuração",
+  },
+  {
+    href: "/app/solar/acessos",
+    label: "Acessos",
+    description: "O usuário da operação nos seus sistemas, com a senha cifrada.",
+    icon: "Key",
+    group: "solar",
+    section: "Configuração",
+    minRole: "manager",
   },
   {
     // A porta da ajuda dentro do produto (issue #3567, fatia F1). Fica por

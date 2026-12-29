@@ -77,6 +77,7 @@ describe("o contrato de classes do menu é fechado e declarado", () => {
     // mudar qualquer um destes é quebra de compatibilidade, não refatoração.
     expect(CLASSES_DE_GRUPO).toEqual({
       atendimento: "nav-grupo-atendimento",
+      solar: "nav-grupo-solar",
       crm: "nav-grupo-crm",
       ia: "nav-grupo-ia",
       canais: "nav-grupo-canais",
