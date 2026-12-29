@@ -623,15 +623,21 @@ async function passoDaRecuperacao(
 async function avaliarCampanha(admin: Admin, entrada: EntradaDeMensagem): Promise<void> {
   if (!entrada.texto || entrada.texto.trim() === "") return;
   try {
-    const { data: sess } = await admin
-      .from("channel_sessions")
-      .select("metadata, organizations:organization_id(slug)")
-      .eq("organization_id", entrada.organizationId)
-      .eq("id", entrada.channelSessionId)
-      .maybeSingle();
+    const [{ data: sess }, { data: orgLeadSite }] = await Promise.all([
+      admin
+        .from("channel_sessions")
+        .select("metadata")
+        .eq("organization_id", entrada.organizationId)
+        .eq("id", entrada.channelSessionId)
+        .maybeSingle(),
+      admin
+        .from("organizations")
+        .select("slug")
+        .eq("id", entrada.organizationId)
+        .maybeSingle(),
+    ]);
     const metadata = sess?.metadata as Record<string, unknown> | null;
-    const slug = (sess as { organizations?: { slug?: string | null } } | null)?.organizations
-      ?.slug;
+    const slug = (orgLeadSite as { slug?: string | null } | null)?.slug;
     // Lead/site não aceita frase de campanha como prova: só fila/card com site.
     if (exigeLeadSite(slug, metadata)) return;
     const gate = metadata?.ai_gate;
