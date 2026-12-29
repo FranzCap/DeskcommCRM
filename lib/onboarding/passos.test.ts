@@ -116,3 +116,19 @@ describe("resumo final", () => {
     expect(rotulos).not.toContain("IA");
   });
 });
+
+describe("produto solar", () => {
+  it("wizard encolhe para as três perguntas e conectar o WhatsApp", () => {
+    const ctx = { lojaLigada: true, solar: true };
+    expect(passosVisiveis(ctx).map((p) => p.segmento)).toEqual(["welcome", "connect-whatsapp"]);
+    expect(resumoDoOnboarding(VAZIO, ctx).map((i) => i.segmento)).toEqual([
+      "welcome",
+      "connect-whatsapp",
+    ]);
+    const s: OnboardingState = {
+      welcome: { accepted_at: "x", timezone: "America/Sao_Paulo", display_name: "N" },
+      whatsapp: { status: "WORKING" },
+    };
+    expect(proximoPasso(s, ctx)).toBeNull();
+  });
+});

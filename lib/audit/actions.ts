@@ -1808,6 +1808,11 @@ export const AUDIT_ACTIONS = [
   // a FraLib empurrou a config do tenant e o CRM guardou a cópia (sem
   // aplicar knobs — isso é parte B). Metadata leva só o tenant_id.
   "fralib.tenant_settings_webhook",
+  // Produto solar separado: a empresa nasceu solar (funil, campos, robô,
+  // interface) e o robô acendeu ao conectar o WhatsApp. Metadata leva só
+  // versões e o fato da campanha em rascunho — nunca texto do dono.
+  "solar.empresa_provisionada",
+  "solar.robo_acendido",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

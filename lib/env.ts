@@ -644,6 +644,17 @@ const schema = z.object({
     .default("false")
     .transform((v) => v === "true"),
 
+  // Produto solar separado: esta instalação é a do painel solar, e cadastro
+  // novo nasce solar sozinho (funil, campos, robô, campanha em rascunho,
+  // interface enxuta — `lib/solar/`). Desligado, nada muda: é o mesmo motor
+  // atendendo qualquer ramo. Enum fechado igual ao da Nuvemshop: valor fora
+  // de true/false é erro de quem escreveu o .env, não um terceiro estado.
+  APPSOLAR_ENABLED: z
+    .enum(["true", "false"])
+    .optional()
+    .default("false")
+    .transform((v) => v === "true"),
+
   // App URLs
   NEXT_PUBLIC_APP_URL: z
     .string()
