@@ -139,6 +139,40 @@ describe("baixarImagemSegura — destino interno é recusado antes de conectar",
     expect(requisitar).not.toHaveBeenCalled();
   });
 
+  it("host da própria instalação resolve interno e baixa (print do site gerado)", async () => {
+    const antes = process.env.NEXT_PUBLIC_APP_URL;
+    process.env.NEXT_PUBLIC_APP_URL = "https://exemplo.test:8443";
+    try {
+      const { resp } = resposta([JPEG]);
+      const { deps: d, requisitar } = deps(resp, ["172.30.0.11"]);
+      const r = await baixarImagemSegura(URL_JPG, d);
+      expect(r).toEqual({ ok: true, bytes: JPEG, mime: "image/jpeg" });
+      expect(requisitar).toHaveBeenCalledWith(
+        expect.objectContaining({ ip: "172.30.0.11", family: 4 }),
+      );
+    } finally {
+      if (antes === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+      else process.env.NEXT_PUBLIC_APP_URL = antes;
+    }
+  });
+
+  it("outro host segue recusado mesmo com NEXT_PUBLIC_APP_URL definida", async () => {
+    const antes = process.env.NEXT_PUBLIC_APP_URL;
+    process.env.NEXT_PUBLIC_APP_URL = "https://painel.exemplo.test:8443";
+    try {
+      const { resp } = resposta([JPEG]);
+      const { deps: d, requisitar } = deps(resp, ["172.30.0.11"]);
+      expect(await baixarImagemSegura(URL_JPG, d)).toEqual({
+        ok: false,
+        motivo: "destino_interno",
+      });
+      expect(requisitar).not.toHaveBeenCalled();
+    } finally {
+      if (antes === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+      else process.env.NEXT_PUBLIC_APP_URL = antes;
+    }
+  });
+
   it("DNS que falha é recusa, não conexão às cegas", async () => {
     const { resp } = resposta([JPEG]);
     const requisitar = vi.fn(async () => resp);

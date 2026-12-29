@@ -121,6 +121,24 @@ const DEPS_REAIS: DepsDeDownload = { resolver: resolverDeVerdade, requisitar: re
  * Escolhe o IP de conexão. Literal de IPv4 é julgado direto; nome é resolvido UMA
  * vez, e se QUALQUER endereço cair em faixa especial a conexão nem é tentada.
  */
+/**
+ * O host da PRÓPRIA instalação (`NEXT_PUBLIC_APP_URL`): o print do site gerado
+ * mora nele e, de dentro da rede do compose, ele resolve para IP interno —
+ * sem esta exceção o download era recusado como `destino_interno` e só a
+ * legenda chegava (caso Amízia 29/dez). A exceção é só o IP especial: resolve
+ * uma vez, conecta ao IP resolvido, SNI/Host seguem o hostname, e redirect,
+ * tipo, bytes mágicos e teto continuam valendo. Host literal continua fora.
+ */
+function ehHostDaPropriaInstalacao(host: string): boolean {
+  const propria = process.env.NEXT_PUBLIC_APP_URL;
+  if (!propria) return false;
+  try {
+    return new URL(propria).hostname.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 export async function escolherIpSeguro(
   host: string,
   resolver: DepsDeDownload['resolver'],
@@ -137,7 +155,8 @@ export async function escolherIpSeguro(
     return { ok: false, motivo: 'dns_falhou' };
   }
   if (enderecos.length === 0) return { ok: false, motivo: 'dns_falhou' };
-  if (enderecos.some((e) => ipEhEspecial(e.address))) return { ok: false, motivo: 'destino_interno' };
+  if (!ehHostDaPropriaInstalacao(host) && enderecos.some((e) => ipEhEspecial(e.address)))
+    return { ok: false, motivo: 'destino_interno' };
   const escolhido = enderecos[0]!;
   return { ok: true, ip: escolhido.address, family: escolhido.family };
 }
