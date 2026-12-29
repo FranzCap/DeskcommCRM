@@ -154,11 +154,18 @@ export const campaignConfigSchema = z
     pipeline_id: uuidPostgresSchema,
     stage_id: z.string().uuid(),
     qualified_stage_id: z.string().uuid(),
+    // A INSTRUCAO QUE O SYNC GRAVA NAO E O BRIEFING DA TELA: o sync do
+    // FraLib grava o documento do vendedor inteiro (5.252 caracteres
+    // medidos em 29/dez/2026 nas 9 campanhas WORKING). Com o teto do
+    // briefing (2.000) o parse recusava o config inteiro a cada tick, a
+    // campanha pausava com Falha inesperada no envio e o vigia religava
+    // em loop: zero envio no dia. O teto aqui e o do documento; a
+    // edicao pela tela segue com o teto do briefing.
     instruction: z
       .string()
       .trim()
       .min(TAMANHO_MINIMO_DO_BRIEFING)
-      .max(TAMANHO_MAXIMO_DO_BRIEFING),
+      .max(8000),
     qualification: z
       .string()
       .trim()
