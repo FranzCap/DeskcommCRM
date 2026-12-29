@@ -5668,7 +5668,11 @@ async function executarTurnoDoAgente(
             Boolean(estadoAng?.atendente_que_trata_em && !estadoAng?.dono_confirmado_em);
           const recadoParaResponsavel =
             inboundEhRobo ||
-            ((desfechoAngulo === 'atendente' || desfechoAngulo === 'atendente_que_trata') &&
+            // Quem pede recebe (29/dez): pedido de link não é recado,
+            // mesmo vindo de atendente/secretária que vai encaminhar.
+            (desfechoAngulo !== 'quer_ver' &&
+              desfechoAngulo !== 'dono_quer_ver' &&
+              (desfechoAngulo === 'atendente' || desfechoAngulo === 'atendente_que_trata') &&
               !estadoAng?.recado_atendente_em &&
               // Vigia 13:27: recado já deixado ao robô não sai de novo para
               // a atendente que entrou depois oferecendo tratar.
@@ -5727,16 +5731,20 @@ async function executarTurnoDoAgente(
                 estadoAng?.dono_nome ||
                 estadoAng?.indicado_por ||
                 estadoAng?.recado_atendente_em ||
-                estadoAng?.atendente_que_trata_em,
+                estadoAng?.atendente_que_trata_em ||
+                // Pediu o link: nunca voltar a pedir o responsável antes
+                // de mandar o link e colher o feedback (29/dez).
+                estadoAng?.quer_ver_em ||
+                desfechoAngulo === 'quer_ver' ||
+                desfechoAngulo === 'dono_quer_ver',
             ),
             humanoRespondeuDepoisDoRecado: !inboundEhRobo,
             aberturaFria: false,
-            // Antes de o responsável confirmar, só "perfil no Google":
-            // pitch/site/link barrados mesmo com humano genérico ou
-            // atendente não classificado (vigia 16/dez). Quem abriu o
-            // assunto site/preço (confirmou sem site, pediu preço, já tem
-            // site) não é barrado; "quero ver" sozinho, sem confirmar o
-            // responsável, NÃO é exceção.
+            // Antes de o responsável confirmar, pitch empurrado é
+            // barrado para humano genérico/atendente. Quem pede ou
+            // autoriza receber o link é exceção do dono (29/dez):
+            // qualquer pessoa recebe o link real, feedback depois,
+            // sem virar "dono confirmado" no estado.
             donoConfirmado:
               Boolean(estadoAng?.dono_confirmado_em) ||
               Boolean(estadoAng?.indicado_por) ||
@@ -5753,12 +5761,18 @@ async function executarTurnoDoAgente(
               desfechoAngulo === 'objecao_resposta_vaga',
             valorCliente: estadoAng?.valor_cliente ?? null,
             variante: varianteDoPrompt(agentConfig?.systemPrompt),
-            linkAutorizado: Boolean(
-              estadoAng?.quer_ver_em ||
-                estadoAng?.preco_insistido_em ||
-                desfechoAngulo === 'quer_ver' ||
-                desfechoAngulo === 'dono_quer_ver',
-            ),
+            linkAutorizado:
+              !inboundEhRobo &&
+              desfechoAngulo !== 'recusa' &&
+              desfechoAngulo !== 'encerramento' &&
+              desfechoAngulo !== 'robo' &&
+              desfechoAngulo !== 'robo_confirmacao' &&
+              Boolean(
+                estadoAng?.quer_ver_em ||
+                  estadoAng?.preco_insistido_em ||
+                  desfechoAngulo === 'quer_ver' ||
+                  desfechoAngulo === 'dono_quer_ver',
+              ),
           });
           if (!veredito.ok) {
             vetosAnguloNoTurno += 1;

@@ -327,6 +327,8 @@ describe("roteiro do dono (15/dez)", () => {
 
   it("recusa parada única, robô/atendente sem pitch, já tem site não discute", () => {
     expect(classificarInboundAngulo("Não quero, para de mandar")).toBe("recusa");
+    expect(classificarInboundAngulo("Não pode mandar link aqui")).not.toBe("quer_ver");
+    expect(classificarInboundAngulo("Não quero ver")).not.toBe("quer_ver");
     expect(patchDoDesfecho("recusa", { estado: 1 }, agora)).toEqual({ estado: 4, recusou_em: agora });
     expect(classificarInboundAngulo("Digite 1 para falar com atendente")).toBe("robo");
     expect(classificarInboundAngulo("Não sou o responsável, sou a recepcionista")).toBe("atendente");
@@ -388,7 +390,7 @@ describe("vigia 16/dez 08:27: pitch cedo, bolha partida, robô de horário", () 
     expect(codigos("Quem decide sobre o site da oficina?", antesDoDono)).toContain("pitch_antes_responsavel");
     expect(codigos("Já criei um para ele ver sem custo.", antesDoDono)).toContain("pitch_antes_responsavel");
     expect(codigos(`Te mando para ver: ${site}`, antesDoDono)).toContain("pitch_antes_responsavel");
-    // "Quero ver" sozinho, sem confirmar o responsável, não é exceção.
+    // Sem pedido, pitch empurrado barra; pedindo, vira quer_ver (29/dez).
     expect(classificarInboundAngulo("Quero ver, pode mandar")).toBe("quer_ver");
   });
 
@@ -558,6 +560,105 @@ describe("trava na origem do aprendizado (vigia 16/dez)", () => {
     expect(regraAprendidaContradizTravaDura("Nunca diga site para atendente; antes do responsável é só perfil no Google")).toBe(false);
     expect(regraAprendidaContradizTravaDura("Quando o dono confirmar e reconhecer a dor, apresente o site já criado sem custo")).toBe(false);
     expect(regraAprendidaContradizTravaDura("Se a atendente pedir, deixe recado curto sem pitch")).toBe(false);
+  });
+});
+
+describe("quem pede recebe o link (Amízia, 29/dez)", () => {
+  const fatos = fatosDoBrief(custom81);
+  const estadoAtendente = {
+    estado: 0 as const,
+    recado_atendente_em: "2026-12-29T11:00:00Z",
+    atendente_que_trata_em: "2026-12-29T11:00:00Z",
+  };
+
+  it("conversa exata: secretária autoriza encaminhar e depois pede para ela", () => {
+    for (const texto of [
+      "Pode me enviar e eu encaminho ao setor responsável",
+      "Pode enviar para mim",
+      "Sou a secretária, pode me enviar que eu encaminho",
+      "Não sou a responsável, manda pra mim",
+      "Pode mandar aqui",
+    ])
+      expect(classificarInboundAngulo(texto, estadoAtendente), texto).toBe("quer_ver");
+
+    const patch = patchDoDesfecho(
+      "quer_ver",
+      estadoAtendente,
+      "2026-12-29T11:49:00Z",
+      "Pode me enviar e eu encaminho ao setor responsável",
+    );
+    expect(patch?.quer_ver_em).toBeTruthy();
+    expect(patch?.dono_confirmado_em).toBeUndefined();
+    const estado = { ...estadoAtendente, ...patch };
+    const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
+    expect(bloco).toContain(site);
+    expect(bloco).toContain("mesmo que ela seja atendente/secretária");
+    expect(bloco).toContain("Não peça responsável nem contato antes");
+    expect(bloco).toContain("feedback sincero");
+    expect(bloco).not.toContain("atendente não responsável: nunca link");
+
+    const resposta = `Claro, te mando para você ver sem custo:\n\n${site}\n\nMe conta com sinceridade: o que achou e o que mudaria?`;
+    expect(validarMensagemAngulo(resposta, ctx({
+      estado: 2,
+      aberturaFria: false,
+      donoConfirmado: false,
+      atendenteQueTrata: true,
+      recadoParaResponsavel: true,
+      recadoJaDeixado: true,
+      naoRepetirResponsavel: true,
+      linkAutorizado: true,
+    })).ok).toBe(true);
+    const segura = mensagemSeguraAngulo({
+      nomeAgente: "Gabriel",
+      estado,
+      fatos,
+      recadoParaResponsavel: true,
+    });
+    expect(segura).toContain(site);
+    expect(segura).toContain("o que achou");
+    expect(segura).not.toMatch(/responsável|perfil da empresa no Google/i);
+  });
+
+  it("sem pedido, pitch empurrado para atendente continua barrado", () => {
+    expect(classificarInboundAngulo("Sou a secretária, ela está em atendimento")).toBe("atendente");
+    const pitch = validarMensagemAngulo(
+      `Já criei um site para vocês.\n\n${site}`,
+      ctx({ estado: 0, aberturaFria: false, donoConfirmado: false, atendenteQueTrata: true, linkAutorizado: false }),
+    );
+    expect(pitch.ok).toBe(false);
+    expect(pitch.motivos.map((m) => m.codigo)).toContain("pitch_antes_responsavel");
+  });
+
+  it("recusa/opt-out, robô e link inventado não afrouxam", () => {
+    expect(classificarInboundAngulo("Não quero, para de mandar")).toBe("recusa");
+    expect(classificarInboundAngulo("Digite 1 para falar com atendente")).toBe("robo");
+    const recusa = validarMensagemAngulo(site, ctx({
+      estado: 4, aberturaFria: false, recusou: true, linkAutorizado: true,
+    }));
+    expect(recusa.ok).toBe(false);
+    const robo = validarMensagemAngulo(site, ctx({
+      estado: 0, aberturaFria: false, recadoParaResponsavel: true,
+      recadoRoboDeixado: true, humanoRespondeuDepoisDoRecado: false,
+      linkAutorizado: true,
+    }));
+    expect(robo.ok).toBe(false);
+    const inventado = validarMensagemAngulo("Claro:\n\nhttps://exemplo.com/inventado", ctx({
+      estado: 2, aberturaFria: false, donoConfirmado: false,
+      atendenteQueTrata: true, linkAutorizado: true,
+    }));
+    expect(inventado.motivos.map((m) => m.codigo)).toContain("link_de_outro_lead");
+  });
+
+  it("aprendizado: mandar quando pede passa; proibir atendente mesmo pedindo barra", () => {
+    expect(regraAprendidaContradizTravaDura(
+      "Se a atendente pedir o link, mande o site e peça feedback depois",
+    )).toBe(false);
+    expect(regraAprendidaContradizTravaDura(
+      "Nunca mande link para atendente, mesmo se ela pedir",
+    )).toBe(true);
+    expect(regraAprendidaContradizTravaDura(
+      "Atendente nunca recebe link",
+    )).toBe(true);
   });
 });
 

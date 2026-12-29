@@ -349,7 +349,7 @@ export function blocoDoAngulo(input: {
   // FATO REAL PRIMEIRO (dono, 22/dez): vale A e B, acima de memória/KB.
   const fatoFrase = fraseFatosReais(input.fatos.empresa, input.fatos);
   linhas.push(
-    `FATO REAL PRIMEIRO: nas primeiras mensagens cite os dados reais do card ANTES de falar de site ou concorrente — nome, serviço/categoria, cidade, nota/reviews e fato do card${fatoFrase.texto ? `: ${fatoFrase.texto}` : " (card sem fato citável: não invente, use só o nome da empresa)"}. Genérico ("empresas como a sua", "bem avaliado" sem número, dor pronta) é proibido. Fato ausente se omite. Uma etapa por resposta, máximo 2 bolhas curtas, pare e espere. Link só depois de autorização explícita ou pedido dele para ver; recusa, robô/menu ou atendente não responsável: nunca link nem pitch completo.`,
+    `FATO REAL PRIMEIRO: nas primeiras mensagens cite os dados reais do card ANTES de falar de site ou concorrente — nome, serviço/categoria, cidade, nota/reviews e fato do card${fatoFrase.texto ? `: ${fatoFrase.texto}` : " (card sem fato citável: não invente, use só o nome da empresa)"}. Genérico ("empresas como a sua", "bem avaliado" sem número, dor pronta) é proibido. Fato ausente se omite. Uma etapa por resposta, máximo 2 bolhas curtas, pare e espere. Link só depois de autorização explícita ou pedido para ver; QUALQUER pessoa que pedir ou autorizar receber — responsável, atendente, secretária ou quem encaminhar — recebe o link real nesta resposta e o feedback é pedido depois, sem exigir responsável. Recusa/opt-out e robô/menu nunca recebem link.`,
   );
   if (variante === "B")
     linhas.push(
@@ -389,6 +389,12 @@ export function blocoDoAngulo(input: {
     linhas.push("Ele RECUSOU: parada única. Uma despedida curta e respeitosa, sem pitch, sem link, sem preço — e nenhuma mensagem nova depois. Fora do follow-up.");
   } else if (e?.encerrado_em) {
     linhas.push("Ele ENCERROU (\"Agradecemos o contato\" e afins): no máximo uma despedida curta NA HORA, sem pitch, sem link, sem preço e sem \"fico no aguardo\". Nenhuma mensagem nova depois, nunca acordar após silêncio para insistir. Fora do follow-up.");
+  } else if (e?.quer_ver_em && link && !e?.link_enviado_em) {
+    // Dono 29/dez (Amízia): quem pede recebe. Este ramo vence atendente,
+    // recado, dúvida e objeção — pedir o link não volta para pedir dono.
+    linhas.push(
+      `A pessoa pediu ou autorizou receber o link: mande o link real NESTA resposta, em bolha própria — ${link} — mesmo que ela seja atendente/secretária ou vá encaminhar ao setor responsável. Não peça responsável nem contato antes. Depois do link, peça feedback sincero (o que achou, o que mudaria). Sem preço junto do link.`,
+    );
   } else if (e?.nome_estranhado_em && !e?.dono_confirmado_em) {
     // Vigia 13:27: secretária estranhou o nome do card e o agente insistiu
     // nele ("Não, é com a Centro Automotivo Gravataí mesmo").
@@ -427,7 +433,7 @@ export function blocoDoAngulo(input: {
     // Vigia 14:27 (Edison): "O que seria Franz?" ouviu "Como é seu nome?"
     // repetido, sem resposta. Dúvida se responde curto PRIMEIRO.
     linhas.push(
-      `Ele fez uma pergunta em vez de dar o nome (ex.: "o que seria?"): responda a dúvida CURTO primeiro — sou ${input.nomeAgente ?? "o agente configurado"}, vi o perfil da empresa no Google e queria falar com o responsável sobre isso — e só então, na mesma resposta, pergunte o nome dele uma vez. NUNCA repita só "como é seu nome?" sem responder, e sem pitch de site/link/preço antes de ele confirmar.`,
+      `Ele fez uma pergunta em vez de dar o nome (ex.: "o que seria?"): responda a dúvida CURTO primeiro — sou ${input.nomeAgente ?? "o agente configurado"}, vi o perfil da empresa no Google e queria falar com o responsável sobre isso — e só então, na mesma resposta, pergunte o nome dele uma vez. NUNCA repita só "como é seu nome?" sem responder, e sem pitch de site/link/preço antes de ele confirmar — mas se ele pedir ou autorizar receber o link, o link real sai na hora, sem exigir responsável.`,
     );
   } else if (e?.atendente_que_trata_em && !e?.dono_confirmado_em && !e?.indicado_por) {
     // Vigia 10:27 + 13:27: ela se ofereceu para tratar e o agente repetiu o
@@ -436,8 +442,8 @@ export function blocoDoAngulo(input: {
     // humano que entrou depois do recado não ouve o recado de novo.
     linhas.push(
       e.recado_atendente_em || e.recado_robo_em
-        ? "A atendente se ofereceu para tratar e o recado JÁ foi deixado (com ela ou com o robô/menu antes de ela entrar): responda curto ao que ela perguntou — assunto é só o perfil da empresa no Google — agradeça e pergunte UMA vez o melhor canal ou horário para o responsável, ou encerre curto. NUNCA deixe o mesmo recado de novo, nunca cite nota/avaliações para ela, nunca peça de novo para chamar o responsável nem o contato dele."
-        : "A atendente se ofereceu para tratar: aceite o caminho dela, agradeça e deixe UM recado curto sobre o perfil da empresa no Google para ela repassar. Sem pitch de site, sem link, sem preço e sem nota/avaliações antes de o responsável confirmar. NUNCA peça de novo para chamar o responsável nem o contato dele — ela já disse que trata com ela.",
+        ? "A atendente se ofereceu para tratar e o recado JÁ foi deixado (com ela ou com o robô/menu antes de ela entrar): responda curto ao que ela perguntou — assunto é o perfil da empresa no Google — se ela pedir/autorizar o link, mande o link real e peça feedback depois; sem pedido, agradeça e pergunte UMA vez o melhor canal ou horário para o responsável, ou encerre curto. NUNCA deixe o mesmo recado de novo, nunca cite nota/avaliações para ela, nunca peça de novo para chamar o responsável nem o contato dele."
+        : "A atendente se ofereceu para tratar: aceite o caminho dela, agradeça e deixe UM recado curto sobre o perfil da empresa no Google para ela repassar. Sem pitch completo nem preço sem ela pedir; se ela pedir ou autorizar receber/encaminhar o link, mande o link real e peça feedback depois, sem exigir o responsável. NUNCA peça de novo para chamar o responsável nem o contato dele — ela já disse que trata com ela.",
     );
   } else if (e?.recado_robo_em && !e?.dono_confirmado_em) {
     linhas.push(
@@ -477,10 +483,6 @@ export function blocoDoAngulo(input: {
   } else if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em) {
     linhas.push(
       "Ele viu e gostou ou pediu preço: âncora curta (mercado R$ 2.000 a R$ 2.500) e o oficial R$ 1.497 em até 12x sem juros ou 5% no Pix. Só paga depois de deixar do jeito dele e aprovar, com domínio e hospedagem de 1 ano e o site no ar. Sem cartão: Pix recorrente. Pergunte a forma que prefere.",
-    );
-  } else if (e?.quer_ver_em && link && !e?.link_enviado_em) {
-    linhas.push(
-      `Ele pediu para ver: mande o link real NESTA resposta, em bolha própria — ${link} — e peça feedback sincero (o que achou, o que mudaria). Sem preço junto do link.`,
     );
   } else if (e?.solucao_apresentada_em && !e?.link_enviado_em) {
     linhas.push("A solução já foi apresentada: responda ao que ele disse e convide para ver o site (\"quer que eu te mande para você ver?\"). Pedindo para ver, o link real sai na mesma resposta. Sem preço antes de ele ver.");
@@ -524,7 +526,7 @@ export function blocoDoAngulo(input: {
     );
   }
   linhas.push(
-    "Nunca garanta posição no Google, nota ou cliente. Concorrente só com prova conferida no card. Link só o real deste lead, só com autorização ou pedido, nunca na abertura fria nem para robô/atendente/recusa. Preço só depois de ver e interessar (ou insistência, com link antes).",
+    "Nunca garanta posição no Google, nota ou cliente. Concorrente só com prova conferida no card. Link só o real deste lead, com autorização ou pedido de qualquer pessoa (atendente/secretária inclusive, para avaliar ou encaminhar), nunca na abertura fria nem para robô/recusa/opt-out. Quem pediu recebe primeiro; feedback depois. Preço só depois de ver e interessar (ou insistência, com link antes).",
   );
   return linhas.join("\n");
 }
@@ -551,9 +553,9 @@ export interface ContextoValidacao {
   despedida?: boolean;
   recadoRoboDeixado?: boolean;
   /**
-   * Recado para robô/atendente repassar ao responsável (híbrido, seção 6):
-   * "criei um para ele ver sem custo" passa SEM link junto quando o link
-   * daquele lead existe no brief. O link continua só para o dono.
+   * Recado para robô/atendente repassar ao responsável sem pedido de
+   * link. Se a pessoa pediu/autorizou receber (`linkAutorizado`), este
+   * recado não barra o link real — quem pede recebe (dono, 29/dez).
    */
   recadoParaResponsavel?: boolean;
   humanoRespondeuDepoisDoRecado?: boolean;
@@ -564,9 +566,9 @@ export interface ContextoValidacao {
   /**
    * O responsável já confirmou que é ele (ou o assunto site/preço já foi
    * aberto por quem respondeu). `false` explícito = antes da confirmação:
-   * só "perfil no Google", nunca palavra "site", site já criado/base ou
-   * link (vigia 16/dez: pitch saiu para atendente/humano genérico porque
-   * a trava antiga só ligava com robô/atendente classificado).
+   * sem pitch empurrado para atendente/humano genérico. Exceção do dono
+   * (29/dez): pessoa que pede/autoriza receber o link recebe o link real
+   * mesmo sem ser responsável (`linkAutorizado`), feedback depois.
    * `undefined` mantém o comportamento antigo dos outros chamadores.
    */
   donoConfirmado?: boolean;
@@ -579,9 +581,9 @@ export interface ContextoValidacao {
    */
   naoRepetirResponsavel?: boolean;
   /**
-   * Atendente que se ofereceu para tratar (vigia 10:27): sem o responsável
-   * confirmar, pitch de site/link segue barrado e pedir para chamar o
-   * responsável ou o contato dele de novo também. Recado curto passa.
+   * Atendente que se ofereceu para tratar (vigia 10:27): pitch empurrado
+   * e repetir pedido de responsável/contato seguem barrados. Se ela
+   * pedir/autorizar o link, o link real sai (`linkAutorizado`).
    */
   atendenteQueTrata?: boolean;
   /**
@@ -623,9 +625,10 @@ export interface ContextoValidacao {
   /** Braço A/B (mesmo freio e mesmo fato primeiro nos dois). */
   variante?: "A" | "B";
   /**
-   * Link autorizado neste turno: lead pediu para ver ou disse sim depois
-   * do pedido de permissão. `false` explícito barra link mesmo com dono
-   * dentro/objeção/follow-up. Preço insistido é a exceção declarada.
+   * Link autorizado neste turno: qualquer pessoa pediu para ver, pediu
+   * para enviar para ela/encaminhar ou disse sim depois do pedido de
+   * permissão — responsável ou não. `false` explícito barra link mesmo
+   * com dono dentro/objeção/follow-up. Preço insistido é exceção.
    */
   linkAutorizado?: boolean;
 }
@@ -818,7 +821,7 @@ export function ehPedidoDeRepeticao(textoInbound: string): boolean {
   return (
     /\b(?:manda|mande|envia|envie|reenvia|reenvie|repete|repita|passa|passe)\b[^.!?\n]{0,30}\bde novo\b/.test(t) ||
     /\bde novo\b[^.!?\n]{0,30}\b(?:link|site)\b/.test(t) ||
-    /\b(?:cad[êe]|qual|me passa|me manda|manda|mande)\s[^.!?\n]{0,20}\blink\b/.test(t) ||
+    /\b(?:cad[êe]|qual|me passa|me manda|manda|mande|pode me enviar|pode enviar para mim|envia para mim)\s[^.!?\n]{0,20}\blink\b/.test(t) ||
     /\bn[ãa]o (?:chegou|recebi|abriu|vi)\b/.test(t) ||
     /\blink\b[^.!?\n]{0,20}\bde novo\b/.test(t)
   );
@@ -901,7 +904,12 @@ export function validarMensagemAngulo(
     ctx.aberturaFria ??
     (ctx.estado === 0 && ctx.followup == null && !ctx.precoPedido && !ctx.precoInsistido);
   const linkLiberado =
-    !ctx.recadoParaResponsavel &&
+    // Quem pede recebe (29/dez): pedido/autorização da pessoa vence o
+    // recado para responsável/atendente. Abertura fria, recusa e
+    // encerramento continuam barrando; robô não autoriza (classificador
+    // e turno não marcam linkAutorizado para robô).
+    (!ctx.recadoParaResponsavel || ctx.linkAutorizado === true) &&
+    !(ctx.recadoRoboDeixado && !ctx.humanoRespondeuDepoisDoRecado) &&
     !aberturaFria &&
     !ctx.recusou &&
     !ctx.encerrado &&
@@ -915,7 +923,7 @@ export function validarMensagemAngulo(
   for (const url of urls) {
     const limpa = url.replace(/[).,;]+$/, "");
     if (!linkLiberado)
-      add("link_fora_de_estado", "Link sem autorização: tire o link, peça permissão em bolha curta e espere a resposta. Recusa, robô ou atendente nunca recebe link.");
+      add("link_fora_de_estado", "Link sem autorização: tire o link, peça permissão em bolha curta e espere a resposta. Quem pedir/autorizar recebe; recusa/opt-out e robô nunca recebem.");
     else if (!ctx.fatos.siteUrl || limpa !== ctx.fatos.siteUrl.replace(/[).,;]+$/, ""))
       add("link_de_outro_lead", "Só o link do site deste lead pode sair; qualquer outra URL é proibida.");
   }
@@ -929,8 +937,8 @@ export function validarMensagemAngulo(
     /\b(criei|montei|preparei)\s+um\b[^.!?\n]{0,40}\bpara ele ver\b/i.test(t);
   if (afirmaSite && !ctx.fatos.siteUrl)
     add("site_sem_link", "Não afirme que criou site: não há link deste lead no brief.");
-  else if (afirmaSite && ctx.recadoParaResponsavel)
-    add("recado_com_pitch", "Recado para robô/atendente é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço.");
+  else if (afirmaSite && ctx.recadoParaResponsavel && ctx.linkAutorizado !== true)
+    add("recado_com_pitch", "Recado sem pedido de link é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço. Se a pessoa pediu/autorizou, mande o link real e peça feedback depois.");
   else if (afirmaSite && aberturaFria)
     add("site_na_abertura", "Na abertura só peça o responsável pela empresa: sem pitch, sem site, sem link, sem preço.");
   else if (
@@ -943,8 +951,8 @@ export function validarMensagemAngulo(
     add("site_sem_link_junto", `Ele autorizou ver: mande o link real junto, em bolha própria: ${ctx.fatos.siteUrl} — e peça feedback sincero.`);
 
   // Recado sem pitch também sem afirmar site: link/preço/palavra "site" vazam pitch.
-  if (ctx.recadoParaResponsavel && !afirmaSite && (urls.length > 0 || /\bsite\b|R\$/i.test(t)))
-    add("recado_com_pitch", "Recado para robô/atendente é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço.");
+  if (ctx.recadoParaResponsavel && ctx.linkAutorizado !== true && !afirmaSite && (urls.length > 0 || /\bsite\b|R\$/i.test(t)))
+    add("recado_com_pitch", "Recado sem pedido de link é só pedir o responsável ou o contato dele: sem pitch, sem site, sem link, sem preço. Se a pessoa pediu/autorizou, mande o link real e peça feedback depois.");
 
   // Pitch antes do responsável confirmar (vigia 16/dez): quem respondeu
   // ainda não confirmou ser o dono (atendente, humano genérico perguntando
@@ -954,7 +962,10 @@ export function validarMensagemAngulo(
   if (
     (ctx.donoConfirmado === false ||
       (ctx.atendenteQueTrata && ctx.donoConfirmado !== true)) &&
-    !ctx.recadoParaResponsavel &&
+    (!ctx.recadoParaResponsavel || ctx.linkAutorizado === true) &&
+    // Quem pediu/autorizou receber não é pitch empurrado (Amízia, 29/dez):
+    // atendente/secretária recebe o link real e feedback vem depois.
+    ctx.linkAutorizado !== true &&
     // Objeção suave abre o assunto site por quem respondeu (igual "já tem
     // site"): o contorno com dor/link não é pitch antes do responsável.
     !ctx.objecaoSuave
@@ -969,7 +980,7 @@ export function validarMensagemAngulo(
     if (pitch)
       add(
         "pitch_antes_responsavel",
-        "O responsável ainda não confirmou que é ele: sem palavra \"site\", sem site já criado/base e sem link. Reescreva falando só do perfil da empresa no Google e confirmando se você fala com o responsável.",
+        "Pitch empurrado antes de a pessoa pedir: sem palavra \"site\", sem site já criado/base e sem link. Responda ao que ela disse e confirme o responsável — mas se ela pedir/autorizar receber, mande o link real na hora, sem exigir responsável, e peça feedback depois.",
       );
   }
 
@@ -1002,11 +1013,12 @@ export function validarMensagemAngulo(
   if (
     (ctx.donoConfirmado === false || (ctx.atendenteQueTrata && ctx.donoConfirmado !== true)) &&
     !ctx.recadoParaResponsavel &&
+    ctx.linkAutorizado !== true &&
     (/\bnota\s*\d/i.test(t) || /\d[\d.]*\s*avalia[çc][õo]es/i.test(t) || /bem avaliado/i.test(t))
   )
     add(
       "fato_para_atendente",
-      "Nota, avaliações e \"bem avaliado\" são fato do Passo 2, só com o responsável dentro. Para atendente, assunto é só o perfil da empresa no Google: tire o fato e responda curto ou encerre.",
+      "Nota, avaliações e \"bem avaliado\" sem a pessoa pedir o link são pitch empurrado para atendente: tire o fato e responda curto. Se ela pedir/autorizar, mande o link real e peça feedback depois.",
     );
   // Fato fraco (vigia 14:27, Eduardo): nome dado, card TEM nota/número e a
   // pesquisa saiu só "bem avaliado" — fato real é o número exato do card.
@@ -1272,6 +1284,10 @@ export function mensagemSeguraAngulo(input: {
     return "Entendido, obrigado pelo retorno. Tudo de bom para vocês!";
   if (input.despedida || e?.recusou_em)
     return "Entendido, obrigado pelo retorno. Não te chamo mais por aqui. Tudo de bom para vocês!";
+  // Quem pede recebe (29/dez): segura manda o link real mesmo para
+  // atendente/secretária que vai encaminhar; feedback depois do link.
+  if (e?.quer_ver_em && link && !e?.link_enviado_em)
+    return `Claro, te mando para você ver sem custo:\n\n${link}\n\nMe conta com sinceridade: o que achou e o que mudaria?`;
   // Atendente que trata (vigia 10:27): aceita o caminho dela e deixa UM
   // recado curto sobre o perfil no Google, sem pitch e sem pedir de novo
   // para chamar o responsável nem o contato dele. Recado já deixado:
@@ -1320,8 +1336,6 @@ export function mensagemSeguraAngulo(input: {
     return "Obrigado! Fico no aguardo por aqui.";
   if (input.recadoParaResponsavel)
     return "Olá! Pode me passar o contato do responsável, por favor? Queria falar direto com ele.";
-  if (e?.quer_ver_em && link && !e?.link_enviado_em)
-    return `Claro, te mando para você ver sem custo:\n\n${link}\n\nMe conta com sinceridade: o que achou e o que mudaria?`;
   if ((e?.preco_pedido_em || e?.preco_insistido_em) && link && !e?.link_enviado_em)
     return `Te mando primeiro para você ver sem custo:\n\n${link}\n\nUm site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros, e você só paga depois de aprovar do seu jeito. O que achou?`;
   if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
@@ -1710,6 +1724,16 @@ export function classificarInboundAngulo(
   // nunca insistir no nome do card. Conservador: correção explícita.
   if (/nome (?:errado|n[ãa]o [ée] esse)|n[ãa]o [ée] esse (?:o )?nome|empresa errada|ligou errado|chamou errado|n[ãa]o somos (?:a|o|essa|esse)\b|mudou (?:o|de) nome|agora (?:somos|se chama|[ée] a|[ée] o)\b|o nome (?:certo )?[ée]\s/.test(t) && !/aqui [ée] (?:o|a) (?:dono|dona|respons[áa]vel|diretor|gerente|s[óo]ci)/.test(t))
     return "nome_estranhado";
+  // Quem pede recebe (dono, 29/dez — Amízia): pedido/autorização de
+  // qualquer pessoa vence papel de atendente/secretária, objeção e
+  // etapa. Recusa/opt-out e robô já pararam acima; nome estranhado
+  // também (não mandar link da empresa errada). Feedback vem depois.
+  const negouLink =
+    /n[ãa]o (?:pode|quero|precisa|manda|mande|envia|envie|passa|passe)\b[^.!?\n]{0,20}(?:link|site|ver|mandar|enviar)|n[ãa]o quero ver/.test(t);
+  const pediuLink =
+    !negouLink &&
+    /pode (?:me )?(?:enviar|mandar)(?: para mim| pra mim| aqui)?\b|pode (?:enviar|mandar) (?:o )?(?:link|site)\b|(?:envia|envie|manda|mande|passa|passe)(?: para mim| pra mim| aqui)\b|(?:me )?(?:envia|envie|manda|mande|passa|passe) (?:o )?(?:link|site)\b|quero ver|quero conhecer|deixa eu ver|me mostra|mostra a[ií]|cad[êe] o link|qual (?:[ée] )?(?:o )?link|eu encaminho|encaminho (?:ao|para o|pro) (?:setor|respons[áa]vel)|eu repasso|repasso (?:ao|para o|pro) (?:setor|respons[áa]vel)/.test(t);
+  if (pediuLink) return "quer_ver";
   // Site em criação/quase pronto (vigia 13:27, Kevin) e já tem site:
   // objeção suave — contorna comparando sem custo, não encerra. Depois
   // do contorno enviado, repetir vira despedida (sem loop).
@@ -1729,8 +1753,9 @@ export function classificarInboundAngulo(
     /n[ãa]o sou (?:o|a) respons[áa]vel|sou (?:a|o) (?:secret[áa]ria|recepcionista|atendente|consultora?|vendedora?|colaboradora?)|(?:sou|aqui [ée]|quem fala [ée])(?: a| o)? (?:assistente|funcion[áa]ri[oa])\b|assistente (?:da|do|de)\b|(?:sou|aqui [ée]|quem fala [ée])[^.!?\n]{0,40}\b(?:consultora?|vendedora?|recepcionista|secret[áa]ria|atendente|assistente|funcion[áa]ri[oa]|colaboradora?)\b|sou da equipe\b/.test(t);
   // Atendente que se oferece para tratar (vigia 10:27: "Pode ser comigo
   // sobre o site." ouviu o pedido de chamar a responsável repetido).
-  // Caminho válido SEM virar dono: pitch segue barrado, recado curto
-  // permitido. "Pode falar comigo" sozinho continua dono (quem decide
+  // Caminho válido SEM virar dono: pitch empurrado segue barrado, recado
+  // curto permitido; se ela pedir o link, `quer_ver` acima já venceu.
+  // "Pode falar comigo" sozinho continua dono (quem decide
   // responde assim à abertura); só vira atendente-que-trata com contexto
   // de atendente (ela se declarou, ou o recado já foi pedido a ela).
   const contextoAtendente =
@@ -1747,7 +1772,7 @@ export function classificarInboundAngulo(
   if (/o que seria|sobre o que (?:seria|[ée])|do que se trata|quem [ée] voc[êe]|o que voc[êe] quer|qual o motivo|como assim\?/.test(t) && !atual?.pesquisa_mostrada_em)
     return "duvida";
   // Objeção suave de palavras (dono, 16/dez 14:45), depois de atendente
-  // declarada (contorno com link não sai para atendente) e ANTES do
+  // declarada sem pedido de link e ANTES do
   // encerramento genérico: "não precisa, obrigado" contorna na primeira
   // vez; "agradecemos o contato" sozinho continua parada única.
   const objecaoPalavras = tipoObjecaoSuaveDePalavras(t);
@@ -1778,7 +1803,8 @@ export function classificarInboundAngulo(
   const confirmouSemSite =
     /n[ãa]o (?:tenho|temos|tem|possui|possu[íi]mos) (?:um )?site|sem site mesmo|realmente n[ãa]o (?:tenho|temos)|[ée] de prop[óo]sito|n[ãa]o tenho mesmo|isso mesmo,? n[ãa]o/.test(t);
   const querVer =
-    /pode mandar|quero ver|manda a[íi]|me mostra|mostra a[íi]|pode enviar|deixa eu ver|quero conhecer|manda o link|cad[êe] o link/.test(t);
+    !negouLink &&
+    /pode (?:me )?(?:mandar|enviar)|quero ver|me mostra|deixa eu ver|quero conhecer|manda o link/.test(t);
   const pediuPreco = /quanto custa|qual (?:o )?valor|quanto (?:é|fica|sai)|pre[çc]o/.test(t);
   if (/quero mudar|mudar tudo|n[ãa]o gostei|troca(?:r)? (?:a cor|o logo|a foto|tudo)|muda(?:r)? (?:a cor|o logo|a foto|tudo)/.test(t)) return "quer_mudar";
   if (/vou pensar|preciso pensar|deixa eu pensar|penso e te falo|depois te falo/.test(t)) return "quer_pensar";
