@@ -929,7 +929,7 @@ export const MAX_VETOS_DE_FALSO_VAZIO = 2;
  * loop de tools (AGENT_MAX_STEPS) — e esse teto conta QUALQUER tool, não só envio.
  * Medido em produção: um lead recebeu 8 mensagens seguidas do mesmo turno.
  */
-export const DEFAULT_MAX_SENDS_PER_TURN = 3;
+export const DEFAULT_MAX_SENDS_PER_TURN = 2; // máx. 2 bolhas (dono, 28/dez/2026)
 
 /**
  * Job já saiu de 'running' por decisão do próprio run (ex.: cancelJob no veto

@@ -270,7 +270,7 @@ beforeEach(() => {
 });
 
 describe("as bolhas depois da primeira, com a guarda real (revisão do PR #2680)", () => {
-  it("a 2ª e a 3ª bolha saem mesmo com o carimbo do próprio envio — e a campanha NÃO é pausada", async () => {
+  it("a 2ª bolha sai mesmo com o carimbo do próprio envio — e a campanha NÃO é pausada", async () => {
     const db = await rodarOTick();
 
     // A saída chegou no PRIMEIRO contato...
@@ -284,7 +284,7 @@ describe("as bolhas depois da primeira, com a guarda real (revisão do PR #2680)
     expect(pausou?.[1]?.[2] ?? null, "a campanha foi PAUSADA no primeiro contato").toBeNull();
     // A pessoa recebeu a abordagem INTEIRA: o carimbo de `last_outbound_at` que
     // ela mesma produziu não recusa a própria continuação.
-    expect(envios, "a abordagem parou na 1ª bolha").toHaveLength(3);
+    expect(envios, "a abordagem parou na 1ª bolha").toHaveLength(2);
     // ...e a saída não depende da última bolha.
     expect(envios.at(-1)).not.toContain("responda PARAR");
     // A guarda REAL foi exercida na 1ª bolha (é ela que carimba o cenário), e só
@@ -298,7 +298,7 @@ describe("as bolhas depois da primeira, com a guarda real (revisão do PR #2680)
     // A trilha registra o que saiu, com a contagem de bolhas.
     expect(mocks.audit.mock.calls[0]?.[0]).toMatchObject({
       action: "prospecting.approach_sent",
-      metadata: { sent: true, bubbles_sent: 3, bubbles_total: 3 },
+      metadata: { sent: true, bubbles_sent: 2, bubbles_total: 2 },
     });
   });
 

@@ -3,11 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { PACING_DEFAULTS } from "@/lib/agent-engine/pacing/defaults";
-import { warmupCapFor } from "@/lib/agent-engine/pacing/engine";
 import {
-  FATOR_DA_ESTEIRA_FRIA,
+  limiteDiarioEfetivoDaFila,
   proximoEnvioDaEsteiraFria,
-  tetoDiarioDaEsteiraFria,
 } from "@/lib/prospecting/ritmo-da-esteira-fria";
 
 /**
@@ -39,41 +37,36 @@ import {
 const RAIZ = path.resolve(__dirname, "../..");
 
 describe("o teto diário da esteira fria", () => {
-  it("é uma fração do teto da casa — e a fração é a da doutrina", () => {
-    for (const dias of [0, 4, 8, 15]) {
-      const daCasa = warmupCapFor(dias, PACING_DEFAULTS.warmupDailyCaps)!;
-      expect(tetoDiarioDaEsteiraFria(PACING_DEFAULTS, dias)).toBe(
-        Math.floor(daCasa / FATOR_DA_ESTEIRA_FRIA),
-      );
+  const base = { dailyLimitCampanha: 15, chaveNumero: "5511999991143", dataISO: "2026-12-28" };
+
+  it("pareamento novo sobe gradual: 0–24h 2–3, 24–48h 5–6, 48–72h 8–10", () => {
+    expect(limiteDiarioEfetivoDaFila({ ...base, idadePareamentoHoras: 1 })).toBeGreaterThanOrEqual(2);
+    expect(limiteDiarioEfetivoDaFila({ ...base, idadePareamentoHoras: 1 })).toBeLessThanOrEqual(3);
+    expect(limiteDiarioEfetivoDaFila({ ...base, idadePareamentoHoras: 30 })).toBeGreaterThanOrEqual(5);
+    expect(limiteDiarioEfetivoDaFila({ ...base, idadePareamentoHoras: 30 })).toBeLessThanOrEqual(6);
+    expect(limiteDiarioEfetivoDaFila({ ...base, idadePareamentoHoras: 60 })).toBeGreaterThanOrEqual(8);
+    expect(limiteDiarioEfetivoDaFila({ ...base, idadePareamentoHoras: 60 })).toBeLessThanOrEqual(10);
+  });
+
+  it("número estável varia 11–15, nunca igual dois dias seguidos", () => {
+    const dias = ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01"];
+    const limites = dias.map((dataISO) =>
+      limiteDiarioEfetivoDaFila({ ...base, dataISO, idadePareamentoHoras: 200 }),
+    );
+    for (const limite of limites) {
+      expect(limite).toBeGreaterThanOrEqual(11);
+      expect(limite).toBeLessThanOrEqual(15);
     }
+    for (let i = 1; i < limites.length; i++) expect(limites[i]).not.toBe(limites[i - 1]);
   });
 
-  it("no PRIMEIRO dia de um número, são 5 e não 20", () => {
-    // Este é o caso do defeito, com o número na frente para quem for ler depois.
-    expect(warmupCapFor(0, PACING_DEFAULTS.warmupDailyCaps)).toBe(20);
-    expect(tetoDiarioDaEsteiraFria(PACING_DEFAULTS, 0)).toBe(5);
-  });
-
-  it("acompanha os knobs da instalação em vez de ter tabela própria", () => {
-    // Quem apertar o warm-up do canal aperta os dois juntos. Uma segunda tabela
-    // aqui divergiria em silêncio.
-    const apertado = {
-      ...PACING_DEFAULTS,
-      warmupDailyCaps: [{ minAgeDays: 0, cap: 8 }],
-    };
-    expect(tetoDiarioDaEsteiraFria(apertado, 0)).toBe(2);
-  });
-
-  it("nunca arredonda para zero — isso PARARIA a esteira em vez de desacelerá-la", () => {
-    // Campanha que nunca envia é outro defeito, e pior: silencioso. O operador
-    // fica olhando uma tela que não muda.
-    const minusculo = { ...PACING_DEFAULTS, warmupDailyCaps: [{ minAgeDays: 0, cap: 2 }] };
-    expect(tetoDiarioDaEsteiraFria(minusculo, 0)).toBe(1);
-  });
-
-  it("depois do warm-up não impõe teto — quem limita é quem opera", () => {
-    expect(warmupCapFor(31, PACING_DEFAULTS.warmupDailyCaps)).toBeNull();
-    expect(tetoDiarioDaEsteiraFria(PACING_DEFAULTS, 31)).toBeNull();
+  it("teto do dono menor continua teto; maior é cortado em 15", () => {
+    expect(
+      limiteDiarioEfetivoDaFila({ ...base, dailyLimitCampanha: 4, idadePareamentoHoras: 200 }),
+    ).toBe(4);
+    expect(
+      limiteDiarioEfetivoDaFila({ ...base, dailyLimitCampanha: 50, idadePareamentoHoras: 200 }),
+    ).toBeLessThanOrEqual(15);
   });
 });
 
@@ -117,9 +110,9 @@ describe("o intervalo entre abordagens varia", () => {
 describe("o worker usa os dois — módulo perfeito e desligado não conserta nada", () => {
   const worker = fs.readFileSync(path.join(RAIZ, "lib/prospecting/worker.ts"), "utf8");
 
-  it("consulta o teto da esteira fria antes de enviar", () => {
-    expect(worker).toMatch(/tetoDiarioDaEsteiraFria\(/);
-    expect(worker).toMatch(/count\.total >= tetoFrio/);
+  it("consulta o teto único antes de enviar", () => {
+    expect(worker).toMatch(/limiteDiarioEfetivoDaFila\(/);
+    expect(worker).toMatch(/count\.total >= limiteDoDia/);
   });
 
   it("agenda o próximo envio COM jitter, e não mais com o intervalo cru", () => {
