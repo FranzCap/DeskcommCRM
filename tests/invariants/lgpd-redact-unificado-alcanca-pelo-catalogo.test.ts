@@ -341,6 +341,12 @@ const DECISOES: Record<string, Decisao> = {
     razao:
       "9527 (#32): telefone_passado e nome_passado SÃO o dado pessoal do indicado — o telefone e o nome que vieram no cartão compartilhado — e motivo_recusa é texto livre que pode nomeá-lo; `trg_contatos_indicados_do_contato_anonimizado`, em `contacts` AFTER UPDATE OF is_anonymized, redige os três na virada. A LINHA fica (é a trilha de auditoria da indicação); o vínculo com quem passou (indicado_por_contato_id) fica, porque é só identificador e o contato de quem passou já é anonimizado na própria `contacts`.",
   },
+  solar_financiamentos: {
+    decidida: "redigir",
+    caminho: "gatilho",
+    razao:
+      "9535 (painel solar): protocolo do portal e motivo_negativa (texto livre sobre a pessoa) saem na virada de is_anonymized pelo `trg_solar_financiamento_do_contato_anonimizado`, em `contacts` AFTER UPDATE OF is_anonymized. Valor, parcela, status e datas FICAM: são o registro financeiro da proposta, mesmo molde de orders/vendas_registradas.",
+  },
   // ── manter: a linha e o conteúdo ficam, por decisão ───────────────────────
   satisfacao_do_atendimento: {
     decidida: "manter",
