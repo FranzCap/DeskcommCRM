@@ -87615,6 +87615,39 @@ begin
 end;
 $$;
 
+-- 9535: LGPD do financiamento solar e hardening do experimento SDR --------
+-- Espelho idempotente da migration 9535.
+create or replace function public.fn_solar_financiamento_do_contato_anonimizado()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.is_anonymized and not coalesce(old.is_anonymized, false) then
+    update public.solar_financiamentos
+       set protocolo = null,
+           motivo_negativa = null,
+           updated_at = now()
+     where organization_id = new.organization_id
+       and contact_id = new.id;
+  end if;
+  return null;
+end;
+$$;
+
+revoke execute on function public.fn_solar_financiamento_do_contato_anonimizado() from public, anon, authenticated;
+
+drop trigger if exists trg_solar_financiamento_do_contato_anonimizado on public.contacts;
+create trigger trg_solar_financiamento_do_contato_anonimizado
+  after update of is_anonymized on public.contacts
+  for each row execute function public.fn_solar_financiamento_do_contato_anonimizado();
+
+revoke execute on function public.sdr_ab_lead_after_update() from public, anon, authenticated;
+revoke execute on function public.sdr_ab_message_after_insert() from public, anon, authenticated;
+revoke execute on function public.sdr_ab_queue_after_update() from public, anon, authenticated;
+revoke execute on function public.sdr_ab_queue_before_insert() from public, anon, authenticated;
+
 -- ---- VARREDURA anon: função nova nasce exposta em quem ATUALIZA (migration 0116) ----
 --
 -- ⚠️ DE PROPÓSITO, NENHUMA FUNÇÃO É CRIADA DEPOIS DESTE BLOCO. Apêndice que cria
@@ -94510,35 +94543,3 @@ grant select, insert, update on public.sdr_experiment_events to service_role;
 alter function public.sdr_ab_prompt_fato(text) set search_path = '';
 alter function public.sdr_ab_prompt_b(text) set search_path = '';
 
--- 9535: LGPD do financiamento solar e hardening do experimento SDR --------
--- Espelho idempotente da migration 9535.
-create or replace function public.fn_solar_financiamento_do_contato_anonimizado()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if new.is_anonymized and not coalesce(old.is_anonymized, false) then
-    update public.solar_financiamentos
-       set protocolo = null,
-           motivo_negativa = null,
-           updated_at = now()
-     where organization_id = new.organization_id
-       and contact_id = new.id;
-  end if;
-  return null;
-end;
-$$;
-
-revoke execute on function public.fn_solar_financiamento_do_contato_anonimizado() from public, anon, authenticated;
-
-drop trigger if exists trg_solar_financiamento_do_contato_anonimizado on public.contacts;
-create trigger trg_solar_financiamento_do_contato_anonimizado
-  after update of is_anonymized on public.contacts
-  for each row execute function public.fn_solar_financiamento_do_contato_anonimizado();
-
-revoke execute on function public.sdr_ab_lead_after_update() from public, anon, authenticated;
-revoke execute on function public.sdr_ab_message_after_insert() from public, anon, authenticated;
-revoke execute on function public.sdr_ab_queue_after_update() from public, anon, authenticated;
-revoke execute on function public.sdr_ab_queue_before_insert() from public, anon, authenticated;
