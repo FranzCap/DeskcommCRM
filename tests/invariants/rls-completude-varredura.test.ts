@@ -513,6 +513,23 @@ const PROVA_PROPRIA: readonly Excecao[] = [
       "SELECT para authenticated (a escrita é das funções security definer) e a policy é de " +
       "leitura por organização.",
   },
+  ...[
+    "solar_decisoes",
+    "solar_operacao_mensagens",
+    "solar_acessos_externos",
+    "solar_acessos_externos_registros",
+    "solar_financiamentos",
+    "solar_financiamentos_eventos",
+  ].map((tabela) => ({
+    tabela,
+    razao:
+      "tests/invariants/solar-isolamento.test.ts (migration 9533, painel solar) — gerente com JWT authenticated de duas organizações lê a própria e ZERO da vizinha nas seis tabelas, escrita cross-org recusada, e a senha cifrada de solar_acessos_externos não sai nem para o gerente da própria organização (grant por coluna).",
+  })),
+  ...["sdr_experiment_assignments", "sdr_experiment_events"].map((tabela) => ({
+    tabela,
+    razao:
+      "tests/invariants/sdr-experimento-isolamento.test.ts (migration 9532) — tabela exclusiva do servidor: RLS ligada e NENHUMA policy, anon/authenticated sem privilégio; o gerente da própria organização com JWT authenticated recebe permission denied, com controle positivo da linha existindo para o servidor.",
+  })),
 ];
 
 /**

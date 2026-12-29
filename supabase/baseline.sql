@@ -94502,3 +94502,10 @@ do $f$
 begin
   perform public.fn_aplicar_travas_de_suporte();
 end $f$;
+
+-- 9534: experimento SDR — grant do servidor e search_path fixo --------------
+-- Espelho idempotente da migration 9534.
+grant select, insert, update on public.sdr_experiment_assignments to service_role;
+grant select, insert, update on public.sdr_experiment_events to service_role;
+alter function public.sdr_ab_prompt_fato(text) set search_path = '';
+alter function public.sdr_ab_prompt_b(text) set search_path = '';
