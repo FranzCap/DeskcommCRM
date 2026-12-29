@@ -869,8 +869,8 @@ export interface ExportPayload {
   activities: ActivityRow[];
   /** O contato passado por outra pessoa (migration 9527): o dado do indicado, que a anonimização redige. */
   contatos_indicados: ContatoIndicadoRow[];
-  /** Financiamentos solares do titular (migration 9533): protocolo e motivo que a anonimização redige. */
-  solar_financiamentos: SolarFinanciamentoRow[];
+  /** Financiamentos solares do titular (migration 9533): protocolo e motivo que a anonimização redige. Opcional: payload gerado antes da 9535 não tem. */
+  solar_financiamentos?: SolarFinanciamentoRow[];
   checkpoints: CheckpointRow[];
   /** Opcionais: payload gerado antes da 9095 não os tem. */
   mcp_pedidos_de_acesso?: AcessoMcpRow[];
