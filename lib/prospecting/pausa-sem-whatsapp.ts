@@ -35,9 +35,8 @@
  */
 import type pg from "pg";
 
-import { assertCanalLivre, canalDaCampanha } from "./canal-da-campanha";
-import { janelaDa, janelaDaCampanhaAberta, MOTIVO_DA_ESPERA_PELO_NUMERO } from "./janela-da-campanha";
-import { ProspectingError } from "./provider";
+import { janelaDa, janelaDaCampanhaAberta } from "./janela-da-campanha";
+import { ligarCampanhaPelaPorta, MOTIVO_DA_ESPERA } from "./porta-da-campanha";
 
 /**
  * O motivo gravado quando a campanha pausa por falta de WhatsApp.
@@ -80,18 +79,42 @@ export async function pausarCampanhasSemWhatsapp(
   db: pg.PoolClient,
   org: string,
 ): Promise<Array<{ id: string; name: string }>> {
-  const { rows } = await db.query<LinhaComSessao>(
-    `select c.id, c.name, s.status from prospecting_campaigns c
-     left join channel_sessions s on s.id = c.channel_session_id and s.organization_id = c.organization_id and s.archived_at is null
-     where c.organization_id = $1 and c.status = 'running'`,
+  // Canal arquivado e número compartilhado com outra organização
+  // também pausam (porta única, 28/dez): arquivado nunca envia e
+  // número de outra conta nunca roda SDR — a marca fica, então ao
+  // conectar número próprio a porta religa sozinha.
+  const { rows } = await db.query<LinhaComSessao & { motivo: string | null }>(
+    `select c.id, c.name, s.status,
+            case
+              when s.archived_at is not null then 'canal_arquivado'
+              when exists (
+                select 1 from channel_sessions outra
+                 where outra.phone_number is not null
+                   and outra.phone_number = s.phone_number
+                   and outra.organization_id <> c.organization_id
+                   and outra.archived_at is null
+              ) then 'numero_compartilhado'
+              else null
+            end as motivo
+       from prospecting_campaigns c
+       left join channel_sessions s on s.id = c.channel_session_id and s.organization_id = c.organization_id
+      where c.organization_id = $1 and c.status = 'running'`,
     [org],
   );
   const pausadas: Array<{ id: string; name: string }> = [];
   for (const linha of rows) {
-    if (!sessaoPrecisaDeHumano(linha.status)) continue;
+    const motivo =
+      linha.motivo === "canal_arquivado"
+        ? MOTIVO_DA_ESPERA.canal_arquivado
+        : linha.motivo === "numero_compartilhado"
+          ? MOTIVO_DA_ESPERA.numero_compartilhado
+          : sessaoPrecisaDeHumano(linha.status)
+            ? MOTIVO_DA_PAUSA_SEM_WHATSAPP
+            : null;
+    if (!motivo) continue;
     const mudou = await db.query<{ id: string }>(
       "update prospecting_campaigns set status='paused',pausada_por_falta_de_whatsapp=true,error=$3,updated_at=now() where organization_id=$1 and id=$2 and status='running' returning id",
-      [org, linha.id, MOTIVO_DA_PAUSA_SEM_WHATSAPP],
+      [org, linha.id, motivo],
     );
     if (mudou.rows.length) pausadas.push({ id: linha.id, name: linha.name });
   }
@@ -99,18 +122,11 @@ export async function pausarCampanhasSemWhatsapp(
 }
 
 /**
- * RETOMA as campanhas que a falta de WhatsApp pausou e cuja sessão voltou a
- * `WORKING` — pelo MESMO caminho da rota `resume`: `assertCanalLivre` antes
- * do `status='running'`.
- *
- * A marca entra no WHERE de novo, e não só no SELECT acima: a rota `pause`
- * não espera o bloqueio do tick, então uma pausa da pessoa pode chegar
- * entre a leitura e esta escrita. Ela zera a marca e o status continua
- * 'paused'; sem a marca aqui, o tick desfaria a pausa de quem apertou.
- *
- * A janela própria da campanha (se tem) também precisa estar aberta: retomar
- * para uma janela fechada seria desfeito no tick seguinte pela pausa da
- * janela — e a fila não verifica a janela da campanha no envio.
+ * RETOMA as campanhas aguardando a porta (marca de espera) — quem
+ * escreve `running` é só a porta única (`porta-da-campanha.ts`), que
+ * confere canal arquivado, WORKING, telefone próprio e canal livre.
+ * Pausa do dono (sem marca) nunca entra aqui. A janela própria da
+ * campanha (se tem) também precisa estar aberta.
  */
 export async function retomarCampanhasComWhatsapp(
   db: pg.PoolClient,
@@ -119,7 +135,7 @@ export async function retomarCampanhasComWhatsapp(
   timezone: string,
 ): Promise<{ retomadas: string[]; esperando: string[] }> {
   const { rows } = await db.query<LinhaComSessao>(
-    "select id,name,config,channel_session_id from prospecting_campaigns where organization_id=$1 and pausada_por_falta_de_whatsapp and coalesce(config->>'arquivada_em','') = '' order by next_send_at asc, id asc",
+    "select id,name,config,channel_session_id from prospecting_campaigns where organization_id=$1 and pausada_por_falta_de_whatsapp and status in ('paused','draft') and coalesce(config->>'arquivada_em','') = '' order by next_send_at asc, id asc",
     [org],
   );
   const retomadas: string[] = [];
@@ -127,36 +143,14 @@ export async function retomarCampanhasComWhatsapp(
   for (const linha of rows) {
     const janela = janelaDa(linha.config);
     if (janela && !janelaDaCampanhaAberta(now, janela, timezone)) continue;
-    const sessao = (
-      await db.query<{ status: string }>(
-        "select status from channel_sessions where organization_id=$1 and id=$2 and archived_at is null",
-        [org, linha.channel_session_id],
-      )
-    ).rows[0];
-    if (sessao?.status !== "WORKING") continue;
-    try {
-      await assertCanalLivre(db, org, linha.id, canalDaCampanha(linha));
-      // A marca entra no WHERE de novo, e não só no SELECT acima: a rota
-      // `pause` não espera o bloqueio do tick, então uma pausa da pessoa pode
-      // chegar entre a leitura e esta escrita. Ela zera a marca e o status
-      // continua 'paused'; sem a marca aqui, o tick desfaria a pausa de quem
-      // apertou.
-      const { rows: acordou } = await db.query<{ id: string }>(
-        "update prospecting_campaigns set status='running',pausada_por_falta_de_whatsapp=false,error=null,channel_down_since=null,next_send_at=greatest(next_send_at,now()+interval '1 minute'),updated_at=now() where organization_id=$1 and id=$2 and status='paused' and pausada_por_falta_de_whatsapp returning id",
-        [org, linha.id],
-      );
-      if (acordou.length > 0) retomadas.push(linha.id);
-    } catch (error) {
-      const ocupada =
-        error instanceof ProspectingError && error.codigo === "prospecting_channel_busy";
-      const corrida = (error as { code?: string }).code === "23505";
-      if (!ocupada && !corrida) throw error;
-      // A espera é NOMEADA: o motivo vai para a coluna `error` da campanha, que é
-      // o que o cartão mostra — nunca um silêncio, nunca um 500. Sem nome do
-      // ocupante aqui: a frase precisa ser a MESMA chave de tradução do dicionário.
+    const resultado = await ligarCampanhaPelaPorta(db, org, linha.id, { exigirMarca: true });
+    if (resultado.ligou) {
+      retomadas.push(linha.id);
+    } else if (resultado.motivo && resultado.motivo !== "pausa_do_dono") {
+      // Espera NOMEADA no cartão, nunca silêncio nem loop de erro.
       await db.query(
         "update prospecting_campaigns set error=$3,updated_at=now() where organization_id=$1 and id=$2 and pausada_por_falta_de_whatsapp",
-        [org, linha.id, MOTIVO_DA_ESPERA_PELO_NUMERO],
+        [org, linha.id, MOTIVO_DA_ESPERA[resultado.motivo]],
       );
       esperando.push(linha.id);
     }

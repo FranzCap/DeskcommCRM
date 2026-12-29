@@ -1,4 +1,4 @@
-import { splitIntoBubbles } from '@/lib/agent-engine/agent/split-message';
+import { splitForSend } from "@/lib/agent-engine/agent/split-message";
 import type pg from "pg";
 import { randomUUID } from "node:crypto";
 import { logger } from "@/lib/logger";
@@ -33,13 +33,8 @@ import {
 } from "./fila-b2b-regras";
 import { comporIndicacaoParaBrief, gerarAbordagemDaFila } from "./fila-b2b-abordagem";
 import { gravarEstadoAngulo, gravarEstadoAnguloContato } from "./angulo-sdr";
-import { loadChannelKnobs, recordSend } from "@/lib/agent-engine/pacing/store";
-import {
-  idadeOperacionalDoNumeroDias,
-  limiteDiarioEfetivoDaFila,
-  limiteVariadoDoDia,
-  TETO_ABORDAGENS_NOVAS_DIA,
-} from "./ritmo-da-esteira-fria";
+import { recordSend } from "@/lib/agent-engine/pacing/store";
+import { limiteDiarioEfetivoDaFila } from "./ritmo-da-esteira-fria";
 import {
   completeTurnForEnrollment,
   createPgAdminClient,
@@ -419,8 +414,7 @@ export async function enfileirarItemFilaB2B(
   // Texto fixo do fluxo não precisa de agente para ESCREVER (só como ator do
   // envio): se a origem não resolve agente, o agentId do chamador (fonte de
   // fila/campanha) vale em vez de recusar o item.
-  const agentId =
-    alocacao.agentId ?? (input.textoFixo ? (input.agentId ?? null) : null);
+  const agentId = alocacao.agentId ?? (input.textoFixo ? (input.agentId ?? null) : null);
   const varianteSdr = alocacao.variante;
   if (agentId === null) {
     logger.warn("[fila-b2b] origem sem agente; item recusado", {
@@ -499,8 +493,7 @@ export async function enfileirarItemFilaB2B(
         const doExternal = extrairLeadIdDoExternalId(existente.external_id);
         if (
           (doExternal && doExternal !== identidadeFralib.fralibLeadId) ||
-          (existente.fralib_lead_id &&
-            existente.fralib_lead_id !== identidadeFralib.fralibLeadId)
+          (existente.fralib_lead_id && existente.fralib_lead_id !== identidadeFralib.fralibLeadId)
         ) {
           await client.query("ROLLBACK");
           return {
@@ -658,7 +651,9 @@ export async function enfileirarItemFilaB2B(
           origin: input.origin,
           finalidade,
           agent_id: agentId,
-          ...(varianteSdr ? { experimento_sdr: "sdr_ab_saturacao_20261222", variante: varianteSdr } : {}),
+          ...(varianteSdr
+            ? { experimento_sdr: "sdr_ab_saturacao_20261222", variante: varianteSdr }
+            : {}),
         }),
       ],
     );
@@ -895,99 +890,61 @@ export async function avancarCadenciaAposEnvio(
 }
 
 /**
- * TETO DIÁRIO REAL DA FILA (rewire).
+ * TETO ÚNICO DE ABORDAGENS NOVAS POR TELEFONE/DIA (dono, 28/dez/2026).
  *
- * O caminho da fila nunca consultava o `daily_limit` da campanha — o teto
- * existia no config e só o caminho clássico o respeitava. Agora o tick lê o
- * limite da campanha (`config->>'daily_limit'`, padrão 10 do schema) e conta
- * os envios de HOJE (dia America/Sao_Paulo) com status `sent` na mesma
- * campanha. Atingido o teto, o item volta para pending e tenta amanhã — o
- * teto NÃO falha o item: faltar envio por teto não é defeito do lead.
+ * A conta é uma só (`limiteDiarioEfetivoDaFila`): teto do dono no
+ * `daily_limit` (1–15, padrão 15) × faixa de pareamento do número
+ * (0–24h 2–3, 24–48h 5–6, 48–72h 8–10, 72h+ 11–15 variando por
+ * telefone+dia). Sem escala de aquecimento por cima, sem reescrita
+ * diária do vigia, sem teto do canal nesta conta. A contagem é POR
+ * TELEFONE (sessões do mesmo número somam), só `abordagem_inicial`
+ * de hoje (America/Sao_Paulo) — follow-up não consome nem espera
+ * este teto (quem chama só consulta para abordagem nova).
  *
- * O limite EFETIVO acompanha a escala de aquecimento do número
- * (`limiteDiarioEfetivoDaFila`): a escala fria é piso que sobe com a idade,
- * o teto do canal continua teto e valor maior posto na mão continua valendo.
+ * Idade do pareamento: `channel_knobs.number_activated_at` (o vigia
+ * grava ao observar reconexão/troca de número); sem ela, a criação
+ * da sessão; sem sessão, faixa estável cortada no teto do dono.
  */
 export async function tetoDiarioAtingido(
   pool: pg.Pool,
   organizationId: string,
   campaignId: string,
 ): Promise<{ atingido: boolean; limite: number; enviados: number }> {
-  // O teto conta abordagens NOVAS (dono, 23/dez/2026): follow-up não
-  // consome vaga do teto, mas quando o teto de novas bate ele também
-  // espera o dia seguinte — o volume frio total do número é o risco.
   const limiteRes = await pool.query<{
     daily_limit: string | null;
     channel_session_id: string | null;
-    daily_message_limit: number | null;
     phone_number: string | null;
-    primeiro_envio_da_fila: string | null;
+    pareado_em: string | null;
   }>(
     `SELECT pc.config->>'daily_limit' AS daily_limit,
             pc.channel_session_id,
-            cs.daily_message_limit,
             cs.phone_number,
-            (SELECT min(q.sent_at)::text
-               FROM public.prospecting_queue_items q
-              WHERE q.organization_id = pc.organization_id
-                AND q.channel_session_id = pc.channel_session_id
-                AND q.sent_at IS NOT NULL) AS primeiro_envio_da_fila
+            coalesce(k.number_activated_at, cs.created_at)::text AS pareado_em
        FROM public.prospecting_campaigns pc
        LEFT JOIN public.channel_sessions cs
          ON cs.id = pc.channel_session_id AND cs.organization_id = pc.organization_id
         AND cs.archived_at IS NULL
+       LEFT JOIN public.channel_knobs k
+         ON k.channel_session_id = pc.channel_session_id
+        AND k.organization_id = pc.organization_id
       WHERE pc.organization_id = $1 AND pc.id = $2`,
     [organizationId, campaignId],
   );
-  const bruto = Number(limiteRes.rows[0]?.daily_limit ?? 10);
-  const dailyLimitCampanha = Number.isFinite(bruto) && bruto > 0 ? Math.floor(bruto) : 10;
-  // O LIMITE ACOMPANHA A ESCALA DE AQUECIMENTO (dono, 14/dez/2026): o
-  // daily_limit nasce 10 e nunca sobe sozinho; a escala fria (5/13/25/50)
-  // vira piso que sobe com a idade do número, sem passar do teto do canal
-  // e sem rebaixar valor maior que o operador pôs na mão. A idade é a da
-  // OPERAÇÃO, não a do provisionamento (`idadeOperacionalDoNumeroDias`):
-  // number_activated_at nasce no cadastro e o QR pode ser escaneado dias
-  // depois — contar dali daria piso de número velho a número recém-ligado.
-  // Sem sessão na campanha, vale o daily_limit cortado no teto duro de
-  // 15 e variado por dia (dono, 23/dez/2026) — nenhum caminho passa de 15.
-  let limite = limiteVariadoDoDia({
-    tetoBase: Math.min(TETO_ABORDAGENS_NOVAS_DIA, dailyLimitCampanha),
-    chaveNumero: campaignId,
-    dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(
-      new Date(),
-    ),
-  });
+  const bruto = Number(limiteRes.rows[0]?.daily_limit ?? 15);
+  const dailyLimitCampanha = Number.isFinite(bruto) && bruto > 0 ? Math.floor(bruto) : 15;
   const sessaoId = limiteRes.rows[0]?.channel_session_id ?? null;
-  if (sessaoId) {
-    const { knobs, numberActivatedAt } = await loadChannelKnobs(pool, organizationId, sessaoId);
-    // `::text` na consulta: o valor é string por construção, sem ramificar
-    // por transporte (régua de data da lista única, #3849).
-    const brutoPrimeiroEnvio = limiteRes.rows[0]?.primeiro_envio_da_fila ?? null;
-    const primeiroEnvio = brutoPrimeiroEnvio ? new Date(brutoPrimeiroEnvio) : null;
-    const idadeDias = idadeOperacionalDoNumeroDias({
-      numberActivatedAt,
-      primeiroEnvioDaFila:
-        primeiroEnvio && Number.isFinite(primeiroEnvio.getTime()) ? primeiroEnvio : null,
-      agora: new Date(),
-    });
-    limite = limiteDiarioEfetivoDaFila({
-      dailyLimitCampanha,
-      tetoDoCanal: limiteRes.rows[0]?.daily_message_limit ?? null,
-      knobs,
-      idadeDoNumeroDias: idadeDias,
-      // Variação por número e dia (dono, 23/dez/2026): nunca o mesmo
-      // limite dois dias seguidos. Sem telefone na sessão, a chave é a
-      // própria sessão — ainda varia, só não agrupa sessões do número.
-      chaveNumero: limiteRes.rows[0]?.phone_number ?? sessaoId,
-      dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(
-        new Date(),
-      ),
-    });
-  }
-  // A contagem é POR NÚMERO, não por campanha: sessões diferentes do
-  // mesmo telefone (ex.: SDR e central no mesmo número) somam no mesmo
-  // teto de abordagens novas. Sem telefone, conta a campanha.
   const telefone = limiteRes.rows[0]?.phone_number ?? null;
+  const pareadoEm = limiteRes.rows[0]?.pareado_em ? new Date(limiteRes.rows[0].pareado_em) : null;
+  const idadePareamentoHoras =
+    pareadoEm && Number.isFinite(pareadoEm.getTime())
+      ? Math.max(0, (Date.now() - pareadoEm.getTime()) / 3_600_000)
+      : null;
+  const limite = limiteDiarioEfetivoDaFila({
+    dailyLimitCampanha,
+    idadePareamentoHoras,
+    chaveNumero: telefone ?? sessaoId ?? campaignId,
+    dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
+  });
   const enviadosRes = telefone
     ? await pool.query<{ total: string }>(
         `SELECT count(*)::text AS total
@@ -1238,14 +1195,27 @@ export async function reservarProximoItemFilaB2B(
            ON c.id = q.campaign_id AND c.organization_id = q.organization_id
          LEFT JOIN public.channel_sessions s
            ON s.id = q.channel_session_id AND s.organization_id = q.organization_id
-           AND s.archived_at IS NULL
          WHERE q.organization_id = $1
            AND q.status = 'pending'
            AND q.external_id IS NULL
            AND b.revoked_at IS NULL
            AND (q.next_send_at IS NULL OR q.next_send_at <= now())
-           AND (c.id IS NULL OR c.status = 'running')
-           AND (s.id IS NULL OR s.status = 'WORKING')
+           AND (c.id IS NULL OR (c.status = 'running'
+                AND coalesce(c.config->>'arquivada_em', '') = ''))
+           -- CANAL ARQUIVADO NUNCA PASSA (28/dez): o JOIN antigo filtrava
+           -- archived_at e a sessão arquivada caía no "s.id IS NULL" —
+           -- passava como se não existisse. Agora arquivada barra, e
+           -- número compartilhado com outra organização também.
+           AND (q.channel_session_id IS NULL
+                OR (s.id IS NOT NULL AND s.archived_at IS NULL
+                    AND s.status = 'WORKING'
+                    AND NOT EXISTS (
+                      SELECT 1 FROM public.channel_sessions outra
+                       WHERE outra.phone_number IS NOT NULL
+                         AND outra.phone_number = s.phone_number
+                         AND outra.organization_id <> q.organization_id
+                         AND outra.archived_at IS NULL
+                    )))
            -- NUNCA OS DOIS NO MESMO DIA (fila única, item 3): se o contato
            -- já recebeu o OUTRO tipo hoje (abordagem ou follow-up), o item
            -- fica para amanhã — sem reservar à toa (não queima attempts).
@@ -1462,40 +1432,40 @@ export async function validarEnvioItemFilaB2B(
 
   const [campaign, contact, conversation, organizacao, fonteFila, estadoDoLead, canal] =
     await Promise.all([
-    db
-      .from("prospecting_campaigns")
-      .select("status")
-      .eq("organization_id", item.organization_id)
-      .eq("id", item.campaign_id)
-      .maybeSingle(),
-    db
-      .from("contacts")
-      .select(COLUNAS_DO_CONTATO)
-      .eq("organization_id", item.organization_id)
-      .eq("id", item.contact_id)
-      .maybeSingle(),
-    db
-      .from("conversations")
-      .select("status,last_inbound_at,last_outbound_at,assigned_to_user_id,bot_silenced_until")
-      .eq("organization_id", item.organization_id)
-      .eq("id", item.conversation_id)
-      .eq("contact_id", item.contact_id)
-      .maybeSingle(),
-    db
-      .from("organizations")
-      .select("id,slug,status,suspended_at,redacted_at")
-      .eq("id", item.organization_id)
-      .maybeSingle(),
-    // A fonte de fila que aponta para esta campanha — é ela que diz de quem
-    // a campanha é (`fila_b2b_campaign_id` → `fila_b2b_tenant_id`).
-    db
-      .from("webhook_sources")
-      .select("fila_b2b_tenant_id")
-      .eq("fila_b2b_campaign_id", item.campaign_id)
-      .maybeSingle(),
-    // A marca de PERDIDO do agente (`lead_state.stage='lost'`): a segunda rede
-    // do cancelamento na marcação — cobre o item que nasceu depois dela ou
-    // que já estava `reserved` quando ela aconteceu.
+      db
+        .from("prospecting_campaigns")
+        .select("status")
+        .eq("organization_id", item.organization_id)
+        .eq("id", item.campaign_id)
+        .maybeSingle(),
+      db
+        .from("contacts")
+        .select(COLUNAS_DO_CONTATO)
+        .eq("organization_id", item.organization_id)
+        .eq("id", item.contact_id)
+        .maybeSingle(),
+      db
+        .from("conversations")
+        .select("status,last_inbound_at,last_outbound_at,assigned_to_user_id,bot_silenced_until")
+        .eq("organization_id", item.organization_id)
+        .eq("id", item.conversation_id)
+        .eq("contact_id", item.contact_id)
+        .maybeSingle(),
+      db
+        .from("organizations")
+        .select("id,slug,status,suspended_at,redacted_at")
+        .eq("id", item.organization_id)
+        .maybeSingle(),
+      // A fonte de fila que aponta para esta campanha — é ela que diz de quem
+      // a campanha é (`fila_b2b_campaign_id` → `fila_b2b_tenant_id`).
+      db
+        .from("webhook_sources")
+        .select("fila_b2b_tenant_id")
+        .eq("fila_b2b_campaign_id", item.campaign_id)
+        .maybeSingle(),
+      // A marca de PERDIDO do agente (`lead_state.stage='lost'`): a segunda rede
+      // do cancelamento na marcação — cobre o item que nasceu depois dela ou
+      // que já estava `reserved` quando ela aconteceu.
       db
         .from("lead_state")
         .select("stage")
@@ -1640,6 +1610,32 @@ export async function validarEnvioItemFilaB2B(
   }
 }
 
+/**
+ * Devolve o item reservado a `pending` SEM queimar tentativa: a
+ * reserva incrementa `attempts`, mas adiamento (freio, teto, lote,
+ * intervalo, modelo indisponível, campanha pausada, mensagem em fila
+ * no canal) não é tentativa de envio. Sem isto o freio preventivo
+ * devolvia sem `next_send_at` e o tick de 1min re-reservava o mesmo
+ * item queimando attempts em loop (medido 28/dez). `ate` agenda a
+ * próxima tentativa — nunca antes da liberação do freio.
+ */
+async function devolverItemSemQueimarTentativa(
+  pool: pg.Pool,
+  organizationId: string,
+  itemId: string,
+  ate: Date | null,
+): Promise<void> {
+  await pool.query(
+    `UPDATE public.prospecting_queue_items
+        SET status = 'pending',
+            attempts = greatest(attempts - 1, 0),
+            next_send_at = coalesce($3::timestamptz, next_send_at),
+            updated_at = now()
+      WHERE id = $1 AND organization_id = $2`,
+    [itemId, organizationId, ate ? ate.toISOString() : null],
+  );
+}
+
 export async function processarItemFilaB2BNoTick(
   pool: pg.Pool,
   organizationId: string,
@@ -1693,12 +1689,7 @@ export async function processarItemFilaB2BNoTick(
 
     if (batchState.pauseUntil && batchState.pauseUntil > agora) {
       // Em pausa de lote: devolve o item para pending com next_send_at
-      await pool.query(
-        `UPDATE public.prospecting_queue_items
-         SET status = 'pending', next_send_at = $3, updated_at = now()
-         WHERE id = $1 AND organization_id = $2`,
-        [item.id, organizationId, batchState.pauseUntil.toISOString()],
-      );
+      await devolverItemSemQueimarTentativa(pool, organizationId, item.id, batchState.pauseUntil);
       await retornarAoFluxo(
         pool,
         item,
@@ -1710,12 +1701,7 @@ export async function processarItemFilaB2BNoTick(
 
     if (batchState.nextSendAt && batchState.nextSendAt > agora) {
       // Em intervalo entre mensagens: devolve para pending com next_send_at
-      await pool.query(
-        `UPDATE public.prospecting_queue_items
-         SET status = 'pending', next_send_at = $3, updated_at = now()
-         WHERE id = $1 AND organization_id = $2`,
-        [item.id, organizationId, batchState.nextSendAt.toISOString()],
-      );
+      await devolverItemSemQueimarTentativa(pool, organizationId, item.id, batchState.nextSendAt);
       await retornarAoFluxo(
         pool,
         item,
@@ -1788,15 +1774,15 @@ export async function processarItemFilaB2BNoTick(
       // TETO DIÁRIO (rewire): a campanha já tem daily_limit; a fila passa a
       // respeitá-lo. Atingido, o item volta para pending e tenta amanhã — o
       // teto não falha o item.
-      const teto = await tetoDiarioAtingido(pool, organizationId, item.campaign_id);
+      // Follow-up fora do teto de novas (dono, 28/dez): não consome
+      // vaga e não espera o teto bater para sair.
+      const teto =
+        item.finalidade === "followup"
+          ? { atingido: false, limite: 0, enviados: 0 }
+          : await tetoDiarioAtingido(pool, organizationId, item.campaign_id);
       if (teto.atingido) {
         const proximaJanela = calcularProximoEnvioNaJanela(agora, 12 * 3600, janela);
-        await pool.query(
-          `UPDATE public.prospecting_queue_items
-           SET status = 'pending', next_send_at = $3, updated_at = now()
-           WHERE id = $1 AND organization_id = $2`,
-          [item.id, organizationId, proximaJanela.toISOString()],
-        );
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, proximaJanela);
         logger.info("[fila-b2b] teto diário da campanha atingido; item adiado", {
           organization_id: organizationId,
           queue_item_id: item.id,
@@ -1835,15 +1821,15 @@ export async function processarItemFilaB2BNoTick(
       const abordagem = textoFixo
         ? { ok: true as const, texto: textoFixo }
         : await gerarAbordagemDaFila(pool, {
-        organizationId,
-        agentId,
-        contactId: item.contact_id,
-        leadId: item.lead_id,
-        finalidade: item.finalidade,
-        siteUrl: item.site_url,
-        primeiraMensagem,
-        ...(indicacao ? { indicacao } : {}),
-        ...(item.finalidade === "followup"
+            organizationId,
+            agentId,
+            contactId: item.contact_id,
+            leadId: item.lead_id,
+            finalidade: item.finalidade,
+            siteUrl: item.site_url,
+            primeiraMensagem,
+            ...(indicacao ? { indicacao } : {}),
+            ...(item.finalidade === "followup"
               ? {
                   diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(
                     pool,
@@ -1851,9 +1837,9 @@ export async function processarItemFilaB2BNoTick(
                     item.campaign_id,
                   ),
                 }
-          : {}),
-        requestId,
-      });
+              : {}),
+            requestId,
+          });
       if (!abordagem.ok) {
         // SEM AGENTE PUBLICADO NA ORG: defeito de configuração, não
         // transitório — voltar para pending a cada 15 min nunca conserta
@@ -1869,12 +1855,15 @@ export async function processarItemFilaB2BNoTick(
               ? `validacao_angulo:${(abordagem.motivos ?? []).map((m) => m.codigo).join(",")}`
               : "sem_nome_agente";
           await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, { erro });
-          logger.error("[fila-b2b] abordagem barrada pelo validador do ângulo; item marcado failed", {
-            organization_id: organizationId,
-            queue_item_id: item.id,
-            campanha_id: item.campaign_id,
-            erro,
-          });
+          logger.error(
+            "[fila-b2b] abordagem barrada pelo validador do ângulo; item marcado failed",
+            {
+              organization_id: organizationId,
+              queue_item_id: item.id,
+              campanha_id: item.campaign_id,
+              erro,
+            },
+          );
           await retornarAoFluxo(pool, item, { kind: "skipped", reason: erro }, requestId);
           return { processed: true, queueItemId: item.id, status: "failed", reason: erro };
         }
@@ -1902,12 +1891,7 @@ export async function processarItemFilaB2BNoTick(
           };
         }
         const adiado = calcularProximoEnvioNaJanela(agora, 900, janela);
-        await pool.query(
-          `UPDATE public.prospecting_queue_items
-           SET status = 'pending', next_send_at = $3, updated_at = now()
-           WHERE id = $1 AND organization_id = $2`,
-          [item.id, organizationId, adiado.toISOString()],
-        );
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, adiado);
         logger.info("[fila-b2b] abordagem não gerada; item adiado 15 min", {
           organization_id: organizationId,
           queue_item_id: item.id,
@@ -1942,15 +1926,14 @@ export async function processarItemFilaB2BNoTick(
         throw new ProspectingError("A IA não pode atender este contato.", 409, "candidato");
       }
 
-      // BOLHAS FÍSICAS (conserto 15/dez): a abertura do híbrido são 3 bolhas
-      // curtas no mesmo minuto, mas a fila mandava o corpo inteiro num envio
-      // só e o handler não fatia — saiu 1 bolha para Gabriel e Rudinei. No
-      // caminho SDR gerado (anguloPatch presente), cada parágrafo já
-      // dividido/validado sai como mensagem própria, em ordem. A 1ª leva a
+      // BOLHAS FÍSICAS, MÁXIMO 2 NO CÓDIGO (dono, 28/dez): a regra de
+      // 2 bolhas era só prompt e o código permitia 3+. No caminho SDR
+      // gerado, parágrafos além do segundo seguem juntos na última
+      // bolha (`splitForSend`) — nada do texto se perde. A 1ª leva a
       // idempotência do item; as demais não repetem o id.
       const bolhasDaAbordagem =
         !textoFixo && abordagem.ok && abordagem.anguloPatch
-          ? splitIntoBubbles(abordagem.texto, Number.POSITIVE_INFINITY)
+          ? splitForSend(abordagem.texto, true, Number.POSITIVE_INFINITY, 2)
           : [abordagem.texto];
       const itemIdEnvio = item.id;
       const conversaEnvio = item.conversation_id;
@@ -2023,11 +2006,11 @@ export async function processarItemFilaB2BNoTick(
       // tentativa, sem avançar a cadência, sem agendar follow-up. Só `sent`,
       // `delivered` e `read` contam como envio aceito.
       if (msg.status !== "sent" && msg.status !== "delivered" && msg.status !== "read") {
-        await pool.query(
-          `UPDATE public.prospecting_queue_items
-           SET status = 'pending', updated_at = now()
-           WHERE id = $1 AND organization_id = $2`,
-          [item.id, organizationId],
+        await devolverItemSemQueimarTentativa(
+          pool,
+          organizationId,
+          item.id,
+          new Date(agora.getTime() + 5 * 60_000),
         );
         logger.warn("[fila-b2b] mensagem ficou em fila no canal; item devolvido a pending", {
           organization_id: organizationId,
@@ -2053,12 +2036,19 @@ export async function processarItemFilaB2BNoTick(
         await new Promise((resolve) => setTimeout(resolve, 1200));
         try {
           const seguinte = await enviarBolha(bolha, false);
-          if (seguinte.status !== "sent" && seguinte.status !== "delivered" && seguinte.status !== "read") {
-            logger.warn("[fila-b2b] bolha seguinte da abordagem não confirmada; abordagem parcial", {
-              organization_id: organizationId,
-              queue_item_id: item.id,
-              status_no_canal: seguinte.status,
-            });
+          if (
+            seguinte.status !== "sent" &&
+            seguinte.status !== "delivered" &&
+            seguinte.status !== "read"
+          ) {
+            logger.warn(
+              "[fila-b2b] bolha seguinte da abordagem não confirmada; abordagem parcial",
+              {
+                organization_id: organizationId,
+                queue_item_id: item.id,
+                status_no_canal: seguinte.status,
+              },
+            );
             break;
           }
         } catch (err) {
@@ -2078,7 +2068,12 @@ export async function processarItemFilaB2BNoTick(
       if (!textoFixo && abordagem.ok && abordagem.anguloPatch) {
         // Indicado: estado no contato dele, não no card da empresa.
         if (item.origin === "contato_indicado" && item.contact_id) {
-          await gravarEstadoAnguloContato(pool, organizationId, item.contact_id, abordagem.anguloPatch);
+          await gravarEstadoAnguloContato(
+            pool,
+            organizationId,
+            item.contact_id,
+            abordagem.anguloPatch,
+          );
         } else {
           await gravarEstadoAngulo(pool, organizationId, item.lead_id, abordagem.anguloPatch);
         }
@@ -2117,9 +2112,12 @@ export async function processarItemFilaB2BNoTick(
       await pool
         .query(
           `UPDATE public.conversations
-           SET active_ai_agent_id = $3, active_agent_set_at = now(), updated_at = now()
+           SET active_ai_agent_id = $3, active_agent_set_at = now(),
+               metadata = coalesce(metadata, '{}'::jsonb)
+                 || jsonb_build_object('prospecting_campaign_id', $4::text),
+               updated_at = now()
            WHERE id = $1 AND organization_id = $2`,
-          [item.conversation_id, organizationId, agentId],
+          [item.conversation_id, organizationId, agentId, item.campaign_id],
         )
         .catch(() => {});
 
@@ -2255,14 +2253,9 @@ export async function processarItemFilaB2BNoTick(
         // Freio preventivo: o número está em risco e o proativo pausou na
         // porta de envio. Item volta a pending e adia até a retomada — sem
         // marcar failed nem queimar a abordagem.
-        await pool
-          .query(
-            `UPDATE public.prospecting_queue_items
-             SET status = 'pending', updated_at = now()
-             WHERE id = $1 AND organization_id = $2`,
-            [item.id, organizationId],
-          )
-          .catch(() => {});
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, err.liberaEm).catch(
+          () => {},
+        );
         await retornarAoFluxo(
           pool,
           item,
@@ -2275,14 +2268,12 @@ export async function processarItemFilaB2BNoTick(
         // Organização parada: a porta de saída lança ANTES de qualquer envio.
         // O item volta a 'pending' sem contar tentativa nem registrar 'failed',
         // para que possa ser enviado normalmente quando a organização for reativada.
-        await pool
-          .query(
-          `UPDATE public.prospecting_queue_items
-           SET status = 'pending', updated_at = now()
-           WHERE id = $1 AND organization_id = $2`,
-          [item.id, organizationId],
-          )
-          .catch(() => {});
+        await devolverItemSemQueimarTentativa(
+          pool,
+          organizationId,
+          item.id,
+          new Date(agora.getTime() + 24 * 3600_000),
+        ).catch(() => {});
         await retornarAoFluxo(
           pool,
           item,
@@ -2330,14 +2321,12 @@ export async function processarItemFilaB2BNoTick(
           )
           .catch(() => ({ rows: [] as Array<{ status: string }> }));
         if (campanha.rows[0]?.status === "paused") {
-          await pool
-            .query(
-              `UPDATE public.prospecting_queue_items
-               SET status = 'pending', updated_at = now()
-               WHERE id = $1 AND organization_id = $2`,
-              [item.id, organizationId],
-            )
-            .catch(() => {});
+          await devolverItemSemQueimarTentativa(
+            pool,
+            organizationId,
+            item.id,
+            new Date(agora.getTime() + 24 * 3600_000),
+          ).catch(() => {});
           logger.info("[fila-b2b] campanha pausou no meio do envio; item devolvido a pending", {
             organization_id: organizationId,
             queue_item_id: item.id,

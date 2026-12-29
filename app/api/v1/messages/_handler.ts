@@ -2107,7 +2107,15 @@ export async function sendMessageHandler(
     // Exceção: o modo "IA com o dono" (#3967). Ali a pessoa LIGOU de propósito a
     // IA para responder junto dela, e calar para sempre na primeira fala dela
     // desligaria em silêncio o que ela acabou de pedir.
-    const ehDonoSemIaJunto = ehResponsavel && !lerModoIaComDono(c.metadata);
+    // SDR (dono, 28/dez): humano respondendo conversa de prospecção
+    // em que o lead já respondeu também é atendimento — silêncio
+    // durável, sem relógio de 5/60min religando o agente por cima.
+    const ehSdrComResposta =
+      Boolean(c.last_inbound_at) &&
+      typeof (c.metadata as { prospecting_campaign_id?: unknown } | null)
+        ?.prospecting_campaign_id === "string";
+    const ehDonoSemIaJunto =
+      (ehResponsavel || ehSdrComResposta) && !lerModoIaComDono(c.metadata);
     if (ehDonoSemIaJunto) {
       if (c.bot_silenced_until !== "infinity") {
         conversationUpdate.bot_silenced_until = "infinity";

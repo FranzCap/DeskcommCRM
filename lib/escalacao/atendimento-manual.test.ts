@@ -56,6 +56,7 @@ function adminStub(
   silencedUntil: string | null,
   falhas: { leitura?: string; escrita?: string } = {},
   linhasAfetadas = 1,
+  conversa: Record<string, unknown> = {},
 ) {
   const updates: Array<Record<string, unknown>> = [];
   const chain = {
@@ -69,7 +70,7 @@ function adminStub(
       Promise.resolve(
         falhas.leitura
           ? { data: null, error: { message: falhas.leitura } }
-          : { data: { bot_silenced_until: silencedUntil }, error: null },
+          : { data: { bot_silenced_until: silencedUntil, ...conversa }, error: null },
       ),
     // O UPDATE termina com `select("id")`: a resposta traz as LINHAS afetadas.
     // `linhasAfetadas: 0` simula o `error: null` que não tocou em nada — o caso
@@ -189,7 +190,9 @@ describe("pausarIaPorAtendimentoManual — cada fala humana RENOVA o prazo", () 
 
   it("o rastro de handoff acompanha a renovação (last_handoff_at = a ÚLTIMA fala)", async () => {
     const trintaMinDepois = new Date(T0.getTime() + 30 * 60 * 1000);
-    const { admin, updates } = adminStub(new Date(T0.getTime() + PRAZO_DO_SILENCIO_MS).toISOString());
+    const { admin, updates } = adminStub(
+      new Date(T0.getTime() + PRAZO_DO_SILENCIO_MS).toISOString(),
+    );
     await pausarIaPorAtendimentoManual(admin, {
       organizationId: ORG,
       conversationId: CONV,
@@ -381,7 +384,11 @@ describe("pausarIaPorAtendimentoManual — o prazo é o da EMPRESA (#2005)", () 
     const { admin, updates } = adminComAjuste({
       settings: { routing: { manual_reply_silence_minutes: 15 } },
     });
-    await pausarIaPorAtendimentoManual(admin, { organizationId: ORG, conversationId: CONV, agora: T0 });
+    await pausarIaPorAtendimentoManual(admin, {
+      organizationId: ORG,
+      conversationId: CONV,
+      agora: T0,
+    });
     const ate = silenciadaAte(updates[0]!);
     expect(ate.getTime()).toBe(T0.getTime() + 15 * 60 * 1000);
     expect(iaCaladaEm(ate, new Date(T0.getTime() + 14 * 60 * 1000))).toBe(true);
@@ -390,7 +397,11 @@ describe("pausarIaPorAtendimentoManual — o prazo é o da EMPRESA (#2005)", () 
 
   it("empresa sem ajuste fica com o padrão de 60 min", async () => {
     const { admin, updates } = adminComAjuste({ settings: { routing: { mode: "manual" } } });
-    await pausarIaPorAtendimentoManual(admin, { organizationId: ORG, conversationId: CONV, agora: T0 });
+    await pausarIaPorAtendimentoManual(admin, {
+      organizationId: ORG,
+      conversationId: CONV,
+      agora: T0,
+    });
     expect(silenciadaAte(updates[0]!).getTime()).toBe(T0.getTime() + PRAZO_DO_SILENCIO_MS);
   });
 
@@ -618,7 +629,10 @@ describe("pausarIaPorAtendimentoManualDetalhado — 0 linhas: corrida × convers
     const comPausa = arquivosDeIngestao().filter((rel) =>
       /pausarIa(PorAtendimentoManual|Duravelmente)\(/.test(ler(rel)),
     );
-    expect(comPausa.length, "nenhum ponto de chamada encontrado na ingestão").toBeGreaterThanOrEqual(3);
+    expect(
+      comPausa.length,
+      "nenhum ponto de chamada encontrado na ingestão",
+    ).toBeGreaterThanOrEqual(3);
     for (const rel of comPausa) {
       const texto = ler(rel);
       const chamadas = texto.match(/pausarIa(PorAtendimentoManual|Duravelmente)\(/g) ?? [];
@@ -632,3 +646,34 @@ describe("pausarIaPorAtendimentoManualDetalhado — 0 linhas: corrida × convers
   });
 });
 
+describe("silêncio humano SDR não expira (28/dez/2026)", () => {
+  it("conversa de prospecção com lead que já respondeu: infinity", async () => {
+    const { admin, updates } = adminStub(null, {}, 1, {
+      metadata: { prospecting_campaign_id: "camp-1" },
+      last_inbound_at: "2026-09-03T13:00:00.000Z",
+      assigned_to_user_id: null,
+      status: "open",
+    });
+    await pausarIaPorAtendimentoManual(admin, {
+      organizationId: ORG,
+      conversationId: CONV,
+      agora: T0,
+    });
+    expect(updates[0]?.bot_silenced_until).toBe("infinity");
+  });
+
+  it("complemento antes da primeira resposta segue no prazo", async () => {
+    const { admin, updates } = adminStub(null, {}, 1, {
+      metadata: { prospecting_campaign_id: "camp-1" },
+      last_inbound_at: null,
+      assigned_to_user_id: null,
+      status: "open",
+    });
+    await pausarIaPorAtendimentoManual(admin, {
+      organizationId: ORG,
+      conversationId: CONV,
+      agora: T0,
+    });
+    expect(updates[0]?.bot_silenced_until).not.toBe("infinity");
+  });
+});

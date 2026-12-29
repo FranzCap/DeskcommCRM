@@ -20,7 +20,8 @@ import { janelaDaCampanhaSchema } from "./janela-da-campanha";
  * contrário. Sem `.default()`: no ajuste, valor omitido é erro, não "volta para
  * 10 sem avisar".
  */
-const LIMITE_DIARIO = z.number().int().min(1).max(50);
+// Teto-intenção do dono: no máximo 15 abordagens novas/dia por número.
+const LIMITE_DIARIO = z.number().int().min(1).max(15);
 const INTERVALO_MINUTOS = z.number().int().min(5).max(1440);
 
 /**
@@ -178,7 +179,7 @@ export const campaignConfigSchema = z
     // vende algo que não é uma das três ofertas digitais escreve a oferta na
     // `instruction`, e ela não vira ângulo de venda de site.
     usar_ficha_digital: z.boolean().optional(),
-    daily_limit: LIMITE_DIARIO.default(10),
+    daily_limit: LIMITE_DIARIO.default(15),
     // FOLLOW-UP EM DIAS — quantos dias depois do envio a fila agenda o
     // follow-up da abordagem (knob da campanha; o leitor em
     // `tenant-config-fralib.ts` usa 2 quando ausente). Opcional de propósito,

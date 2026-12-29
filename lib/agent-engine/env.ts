@@ -351,7 +351,8 @@ const envSchema = z.object({
   AGENT_STOP_AFTER_FINAL_SEND: z.enum(['off', 'observe', 'on']).default('on'),
   // Teto de mensagens FÍSICAS enviadas ao lead por turno (send_message + send_template
   // somados, bolhas incluídas) — nenhum gate de before-send limita CONTAGEM, só ritmo.
-  MAX_SENDS_PER_TURN: z.coerce.number().int().positive().default(3),
+  // Máx. 2 bolhas por turno no código (dono, 28/dez/2026).
+  MAX_SENDS_PER_TURN: z.coerce.number().int().min(1).max(2).default(2),
   // #4590 — teto de RESPOSTAS automáticas por CONVERSA numa janela. É a trava que faltava
   // quando dois robôs se responderam 216 vezes numa hora: cada resposta era legítima, e nem o
   // pacing (que mede o número) nem o spinning (que mede cópia para muita gente) olham para a

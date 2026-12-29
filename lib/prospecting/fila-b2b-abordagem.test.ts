@@ -368,7 +368,7 @@ describe("gerarAbordagemDaFila", () => {
     expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
   });
 
-  it("bloco do tenant: flag desligada = sem bloco, apresentação limpa (regra 14/dez)", async () => {
+  it("bloco do tenant: flag desligada = só o nome público entra, sem config customizada (27/dez)", async () => {
     mocks.agentConfig = { ...mocks.agentConfig, systemPrompt: "Você é o Franz, da FraLib." };
     mocks.tenantCopy = {
       tenantId: 89,
@@ -378,10 +378,13 @@ describe("gerarAbordagemDaFila", () => {
     const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
     expect(res.ok).toBe(true);
     const chamada = vi.mocked(runModelCall).mock.calls[0]?.[2] as unknown as Record<string, unknown>;
-    expect(String(chamada.system)).toContain("Você é o Franz.");
+    // Nome público é identidade: vale mesmo com a flag desligada, senão
+    // quem trocou o nome na tela continua "Franz" para o lead. O resto
+    // da config customizada (personalidade) NÃO entra.
+    expect(String(chamada.system)).toContain("Você é o Robb.");
     expect(String(chamada.system)).not.toContain("da FraLib");
-    expect(String(chamada.system)).not.toContain("CONFIGURACAO DO TENANT");
-    expect(String(chamada.system)).not.toContain("Robb");
+    expect(String(chamada.system)).not.toContain("Franz");
+    expect(String(chamada.system)).not.toContain("Direto, sem rodeio");
   });
 
   it("bloco do tenant: não duplica quando o prompt já o traz", async () => {

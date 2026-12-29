@@ -467,15 +467,12 @@ export function blocoDoAngulo(input: {
     linhas.push(
       "Objeção de preço depois de ver: pergunte quanto ele considera justo, ligando ao ganho e ao momento. Não baixe sozinho nem ofereça a escada. Valor dele a partir de R$ 497 fecha; abaixo disso é o piso. Sem cartão: Pix recorrente. Entrada + mensalidade só como última cartada no follow-up, com objeção de preço e falta de cartão/dinheiro.",
     );
-  } else if (e?.preco_insistido_em && link && !e?.link_enviado_em) {
+  } else if ((e?.preco_pedido_em || e?.preco_insistido_em) && link && !e?.link_enviado_em) {
+    // Perguntou preço = responde direto na primeira (dono, 28/dez):
+    // sem desviar para dor/permissão. Sem perguntar, preço só depois
+    // de ver e mostrar interesse (etapa do gostou, abaixo).
     linhas.push(
-      `Ele insistiu no preço antes de ver: responda direto, link ANTES do preço, em bolhas separadas — primeiro o link real ${link} para ele ver sem custo, depois âncora curta (mercado R$ 2.000 a R$ 2.500) e o oficial R$ 1.497 em até 12x sem juros ou 5% no Pix, só paga depois de aprovado do jeito dele, com domínio e hospedagem de 1 ano.`,
-    );
-  } else if (e?.preco_pedido_em && !e?.link_enviado_em) {
-    linhas.push(
-      variante === "B"
-        ? "Ele pediu preço antes de ver: transparência curta — ver a versão pronta não custa; colocar no ar tem custo, mas só faz sentido falar de valor depois que ele ver e disser se serve. Posso te mandar? Pare e espere. Se insistir no preço, responda direto com link antes do preço."
-        : "Ele pediu preço antes de ver: dor antes do preço — responda curto que ver não custa e o valor só faz sentido depois de ver se serve; peça permissão para mandar o link e pare. Se insistir no preço, responda direto com link antes do preço.",
+      `Ele perguntou o preço antes de ver: responda direto, link ANTES do preço, em bolhas separadas — primeiro o link real ${link} para ele ver sem custo, depois âncora curta (mercado R$ 2.000 a R$ 2.500) e o oficial R$ 1.497 em até 12x sem juros ou 5% no Pix, só paga depois de aprovado do jeito dele, com domínio e hospedagem de 1 ano.`,
     );
   } else if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em) {
     linhas.push(
@@ -1190,12 +1187,16 @@ export function validarMensagemAngulo(
     add("degrau4_fora_de_hora", "R$ 250 + R$ 49,90/mês é só última cartada no follow-up com objeção de preço e falta de cartão/dinheiro.");
   if (valores.length > 0 && ctx.estado === 0 && !ctx.precoPedido && !ctx.precoInsistido && ctx.followup == null)
     add("preco_na_abertura", "Preço não entra na primeira mensagem: peça o responsável com curiosidade.");
-  if (daEscala.length > 0 && ctx.estado < 2 && !ctx.precoInsistido && ctx.followup == null)
+  if (
+    daEscala.length > 0 &&
+    ctx.estado < 2 &&
+    !ctx.precoPedido &&
+    !ctx.precoInsistido &&
+    ctx.followup == null
+  )
     add(
       "preco_antes_do_link",
-      ctx.fatos.siteUrl
-        ? "Preço da escala só depois de ver e interessar, ou se ele insistir: antes, transparência curta e peça permissão para mostrar."
-        : "Preço da escala só depois de ver e interessar, ou se ele insistir no preço.",
+      "Preço da escala só depois de ver e interessar, ou se ele perguntar o preço.",
     );
   // Link antes do preço também quando o preço pode sair: sem link já
   // enviado, a bolha do link vem ANTES da bolha do preço na mesma resposta.
@@ -1203,7 +1204,7 @@ export function validarMensagemAngulo(
     daEscala.length > 0 &&
     !ctx.linkJaEnviado &&
     ctx.followup == null &&
-    (ctx.linkAutorizado === true || ctx.precoInsistido === true)
+    (ctx.linkAutorizado === true || ctx.precoPedido === true || ctx.precoInsistido === true)
   ) {
     const posPreco = t.search(/R\$\s*[\d.]+/);
     const posLink = t.search(/https?:\/\//i);
@@ -1222,7 +1223,7 @@ export function validarMensagemAngulo(
     !ctx.linkJaEnviado &&
     ctx.fatos.siteUrl &&
     linkLiberado &&
-    (ctx.linkAutorizado === true || ctx.precoInsistido === true)
+    (ctx.linkAutorizado === true || ctx.precoPedido === true || ctx.precoInsistido === true)
   )
     add(
       "preco_antes_do_link",
@@ -1321,7 +1322,7 @@ export function mensagemSeguraAngulo(input: {
     return "Olá! Pode me passar o contato do responsável, por favor? Queria falar direto com ele.";
   if (e?.quer_ver_em && link && !e?.link_enviado_em)
     return `Claro, te mando para você ver sem custo:\n\n${link}\n\nMe conta com sinceridade: o que achou e o que mudaria?`;
-  if (e?.preco_insistido_em && link && !e?.link_enviado_em)
+  if ((e?.preco_pedido_em || e?.preco_insistido_em) && link && !e?.link_enviado_em)
     return `Te mando primeiro para você ver sem custo:\n\n${link}\n\nUm site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros, e você só paga depois de aprovar do seu jeito. O que achou?`;
   if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
     const fato = fatoFrase.texto ? `vi ${fatoFrase.texto}` : "vi o perfil de vocês no Google";
