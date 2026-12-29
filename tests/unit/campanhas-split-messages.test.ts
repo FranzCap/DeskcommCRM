@@ -33,10 +33,12 @@ describe("baloesDaCampanha", () => {
   });
 
   it(`passa de ${MAX_BALOES_POR_DESTINATARIO} parágrafos: o resto vai junto no último, sem perder texto`, () => {
-    const cinco = "A\n\nB\n\nC\n\nD\n\nE";
+    // Palavras, não letras: "A" é artigo e a coalescência de bolhas
+    // (nome nunca sai partido) junta "A" com o parágrafo seguinte.
+    const cinco = "Um\n\nDois\n\nTrês\n\nQuatro\n\nCinco";
     const baloes = baloesDaCampanha(cinco, true);
     expect(baloes).toHaveLength(MAX_BALOES_POR_DESTINATARIO);
-    expect(baloes).toEqual(["A", "B", "C\n\nD\n\nE"]);
+    expect(baloes).toEqual(["Um", "Dois", "Três\n\nQuatro\n\nCinco"]);
   });
 
   it("parágrafo longo não é picotado: a campanha divide só por parágrafo", () => {
