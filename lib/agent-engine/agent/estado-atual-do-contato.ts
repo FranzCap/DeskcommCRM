@@ -24,6 +24,8 @@
  * Genérico: nenhum tenant, número ou produto é conhecido deste arquivo.
  */
 
+import { instanteDoBanco } from "@/lib/tempo/agora";
+
 /** Teto do texto do estado que entra no prompt — estado é resumo, não dossiê. */
 const MAX_CHARS_DO_ESTADO = 4_000;
 
@@ -53,10 +55,7 @@ export function blocoDoEstadoAtualDoContato(customFields: unknown): string {
   const campos = customFields as Record<string, unknown>;
   const estado = textoDoEstado(campos.estado_atual);
   if (estado === null) return '';
-  const em =
-    typeof campos.estado_atual_em === 'string' && campos.estado_atual_em.trim() !== ''
-      ? campos.estado_atual_em.trim()
-      : null;
+  const em = instanteDoBanco(campos.estado_atual_em);
   return [
     '## Estado atual desta conta (relido do sistema)',
     em !== null ? `Relido em ${em}.` : 'Sem data de releitura registrada.',

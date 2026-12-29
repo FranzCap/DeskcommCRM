@@ -26,10 +26,18 @@ describe('blocoDoEstadoAtualDoContato', () => {
       estado_atual_em: '2026-12-28T22:45:00-03:00',
     });
     expect(bloco).toContain('Estado atual desta conta');
-    expect(bloco).toContain('2026-12-28T22:45:00-03:00');
+    expect(bloco).toContain('2026-12-29T01:45:00.000Z');
     expect(bloco).toContain('"sites_prontos":5');
     expect(bloco).toContain('VENCE o histórico');
     expect(bloco).toContain('nunca peça de novo um passo já feito');
+  });
+
+  it('data de releitura como Date do driver também entra normalizada', () => {
+    const bloco = blocoDoEstadoAtualDoContato({
+      estado_atual: 'conectado, 5 sites',
+      estado_atual_em: new Date('2026-12-29T01:45:00.000Z'),
+    });
+    expect(bloco).toContain('Relido em 2026-12-29T01:45:00.000Z.');
   });
 
   it('estado como objeto vira JSON', () => {
