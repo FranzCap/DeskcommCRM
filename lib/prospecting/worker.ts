@@ -16,12 +16,7 @@ import { assertServiceBoundarySupabase } from "@/lib/atendimento/origem";
 import { comSaida } from "./rodape-de-saida";
 import { splitForSend } from "@/lib/agent-engine/agent/split-message";
 import type { Message } from "@/lib/types/messaging";
-import {
-  limiteVariadoDoDia,
-  proximoEnvioDaEsteiraFria,
-  TETO_ABORDAGENS_NOVAS_DIA,
-  tetoDiarioDaEsteiraFria,
-} from "./ritmo-da-esteira-fria";
+import { limiteDiarioEfetivoDaFila, proximoEnvioDaEsteiraFria } from "./ritmo-da-esteira-fria";
 import { parseServiceBoundary } from "@/lib/atendimento/fronteira";
 import { autorizarContatoParaIA } from "@/lib/ai/elegibilidade/autorizacao";
 import { decidirPreGoLiveDoCanalViaSupabase } from "@/lib/ai/elegibilidade/consulta-pre-go-live";
@@ -80,14 +75,11 @@ import {
 } from "./store";
 
 /**
- * Teto de mensagens FÍSICAS da abordagem fria — o mesmo do turno de conversa
- * (`MAX_SENDS_PER_TURN`, padrão 3, em `lib/agent-engine/env.ts`), que desde o
- * #1724 vale também para as bolhas. O que passar dele segue junto na última
- * bolha (`splitForSend`). Constante local, e não import de `inbound-turn.ts`:
- * aquilo puxaria o motor de turno inteiro para a rota de cron da prospecção.
- * ponytail: não lê o env; se o operador mexer em MAX_SENDS_PER_TURN, a fria segue em 3.
+ * MÁXIMO 2 BOLHAS no código (dono, 28/dez/2026) — a regra era só
+ * prompt e o código permitia 3. O que passar segue junto na última
+ * bolha (`splitForSend`), nada do texto se perde.
  */
-const TETO_DE_BOLHAS_DA_ABORDAGEM = 3;
+const TETO_DE_BOLHAS_DA_ABORDAGEM = 2;
 
 /**
  * TETO DO ADIAMENTO DA RECONEXÃO (issue #3073) — quanto tempo a campanha pode
@@ -285,31 +277,15 @@ export async function sendNextCandidate(
     [c.organization_id, c.id, canal],
   );
   const count = counts[0]!;
-  // O TETO DO WARM-UP DESTA ESTEIRA. Os degraus da casa (20 no primeiro dia)
-  // foram calibrados para a esteira de RESPOSTA, onde cada saída tem uma entrada
-  // correspondente. Vinte PRIMEIRAS abordagens saindo de um número novo, todas
-  // para quem nunca falou com a empresa, é o retrato do que a plataforma pune —
-  // e quem perde o número é o cliente que instalou.
-  const idadeEmDias = numberActivatedAt
-    ? Math.floor((now.getTime() - new Date(numberActivatedAt).getTime()) / 86_400_000)
-    : 0; // sem data registrada = degrau mais conservador, como o motor da casa faz
-  const tetoFrio = tetoDiarioDaEsteiraFria(knobs, idadeEmDias);
-  if (tetoFrio !== null && count.total >= tetoFrio) {
-    await db.query(
-      "update prospecting_campaigns set next_send_at=$3 where organization_id=$1 and id=$2",
-      [c.organization_id, c.id, count.retry_at],
-    );
-    return;
-  }
-  // Teto duro de abordagens novas (dono, 23/dez/2026): no máximo 15/dia
-  // por número, variando por dia — o caminho clássico respeita a mesma
-  // régua da fila, senão ele furaria o teto por fora.
-  const limiteDoDia = limiteVariadoDoDia({
-    tetoBase: Math.min(
-      TETO_ABORDAGENS_NOVAS_DIA,
-      cfg.daily_limit,
-      tetoFrio ?? TETO_ABORDAGENS_NOVAS_DIA,
-    ),
+  // TETO ÚNICO POR TELEFONE (dono, 28/dez): a mesma conta da fila
+  // B2B — teto do dono × faixa de pareamento, variando 11–15 no
+  // número estável. Sem escala de aquecimento por cima.
+  const idadePareamentoHoras = numberActivatedAt
+    ? Math.max(0, (now.getTime() - new Date(numberActivatedAt).getTime()) / 3_600_000)
+    : null;
+  const limiteDoDia = limiteDiarioEfetivoDaFila({
+    dailyLimitCampanha: cfg.daily_limit,
+    idadePareamentoHoras,
     chaveNumero: String(canal),
     dataISO: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(now),
   });

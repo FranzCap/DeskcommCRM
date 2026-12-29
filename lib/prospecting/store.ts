@@ -1318,6 +1318,7 @@ export async function enfileirarCandidatos(
  * importa a loja.
  */
 import { assertCanalLivre, canalDaCampanha } from "./canal-da-campanha";
+import { ligarCampanhaPelaPorta, MOTIVO_DA_ESPERA, motivoParaNaoLigar } from "./porta-da-campanha";
 export { assertCanalLivre, canalDaCampanha };
 
 export async function activateCampaign(
@@ -1350,10 +1351,11 @@ export async function activateCampaign(
         "Aguarde a busca terminar; uma campanha já iniciada deve ser retomada.",
         409,
       );
-    // A TRAVA É DO NÚMERO, não da organização (#3896). Duas campanhas em
-    // números diferentes convivem; a segunda no MESMO número é recusada com o
-    // código `prospecting_channel_busy` e o nome de quem ocupa a conexão.
-    await assertCanalLivre(db, org, id, config.channel_session_id);
+    // PORTA ÚNICA (28/dez): canal arquivado, fora do ar, sem telefone,
+    // número compartilhado com outra organização ou ocupado não liga —
+    // nem pela tela. O dono presente recebe o motivo nomeado.
+    const motivo = await motivoParaNaoLigar(db, org, id, config.channel_session_id);
+    if (motivo !== null) throw new ProspectingError(MOTIVO_DA_ESPERA[motivo], 409);
     if (c.config) {
       // Config PARCIAL salva pelo meio (sem `agent_id`) não pode ser comparada:
       // o `parse` cru estourava ZodError antes de qualquer comparação e a
@@ -1380,22 +1382,22 @@ export async function activateCampaign(
     ).rows;
     exigirAprovacaoAntesDoPrimeiroContato(candidates, config);
     await enfileirarCandidatos(db, admin, org, c, config, candidates);
-    try {
-      await db.query(
-        "update prospecting_campaigns set config=$3,channel_session_id=$4,status='running',pausada_pela_janela=false,pausada_por_falta_de_whatsapp=false,next_send_at=now()+interval '1 minute',error=null,channel_down_since=null,updated_at=now() where organization_id=$1 and id=$2",
-        [org, id, config, config.channel_session_id],
+    await db.query(
+      "update prospecting_campaigns set config=$3,channel_session_id=$4 where organization_id=$1 and id=$2",
+      [org, id, config, config.channel_session_id],
+    );
+    // Quem escreve `running` é a porta única — inclusive no start.
+    const porta = await ligarCampanhaPelaPorta(db, org, id, {
+      exigirMarca: false,
+      channelSessionId: config.channel_session_id,
+    });
+    if (!porta.ligou) {
+      throw new ProspectingError(
+        porta.motivo && porta.motivo !== "pausa_do_dono"
+          ? MOTIVO_DA_ESPERA[porta.motivo]
+          : "A campanha não pôde ser iniciada agora.",
+        409,
       );
-    } catch (error) {
-      // O ÍNDICE ÚNICO PARCIAL é a última linha de defesa: quem chegar aqui sem
-      // o bloqueio da organização (processo antigo, escrita fora da rota) bate
-      // em `prospecting_one_running_canal` com 23505. Sem esta tradução, o
-      // conflito saía como 500 genérico (`failure()` só conhece
-      // `ProspectingError`), e a tela não tinha o que oferecer. A releitura
-      // abaixo dá o NOME de quem ocupa o número.
-      if ((error as { code?: string }).code === "23505") {
-        await assertCanalLivre(db, org, id, config.channel_session_id);
-      }
-      throw error;
     }
     return { started: true };
   });

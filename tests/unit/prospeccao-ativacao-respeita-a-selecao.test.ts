@@ -65,6 +65,21 @@ function fakePool(candidatos: Linha[], configDaCampanha: unknown = null) {
   const campanhaAtualizada: { sql: string; params: unknown[] }[] = [];
   const responder = (sql: string): Linha[] => {
     if (sql.includes("pg_try_advisory_lock")) return [{ locked: true }];
+    // Porta única de ligar (28/dez/2026): canal WORKING, com telefone
+    // próprio e livre — quem escreve `running` é ela, via UPDATE com
+    // `returning id` (abaixo).
+    if (sql.includes("numero_compartilhado"))
+      return [
+        {
+          config: configDaCampanha,
+          channel_session_id: CHANNEL,
+          canal_status: "WORKING",
+          canal_arquivado: false,
+          canal_telefone: "+5511999990000",
+          numero_compartilhado: false,
+          outro_running: false,
+        },
+      ];
     if (sql.includes("from ai_agents a join ai_agent_versions"))
       return [{ tool_ids: ["crm_move_lead_stage"], pipeline_ids: [PIPE] }];
     if (sql.includes("from channel_sessions")) return [{ provider: "waha", status: "WORKING" }];
@@ -79,7 +94,8 @@ function fakePool(candidatos: Linha[], configDaCampanha: unknown = null) {
           config: configDaCampanha,
         },
       ];
-    if (sql.includes("status='running'")) return [];
+    if (sql.startsWith("update prospecting_campaigns") && sql.includes("status='running'"))
+      return [{ id: CAMP }];
     if (sql.startsWith("select * from prospecting_candidates")) return candidatos;
     // telefone já é contato do CRM: o marcado para no motivo pré-existente,
     // sem precisar dos handlers de criação.
