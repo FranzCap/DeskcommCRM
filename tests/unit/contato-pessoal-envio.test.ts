@@ -141,6 +141,8 @@ describe("cartão e encontro também vetam", () => {
       fonte("lib", "agent-engine", "guardrails", "before-send.ts"),
     );
     expect(src).toMatch(/is_blocked or is_personal/);
-    expect(src).toMatch(/is_blocked or force_human or is_personal/);
+    expect(src).toMatch(
+      /contacts\.is_blocked or contacts\.force_human or contacts\.is_personal/,
+    );
   });
 });
