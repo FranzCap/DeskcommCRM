@@ -10,6 +10,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { logger } from "@/lib/logger";
+import type { createAdminClient } from "@/lib/supabase/admin";
 
 function objeto(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v)
@@ -37,18 +38,18 @@ export async function lerSettingsDaOrg(
  * mescla é feita aqui, inteira.
  */
 export async function gravarChaveSolar(
-  db: SupabaseClient,
+  admin: ReturnType<typeof createAdminClient>,
   organizationId: string,
   chave: string,
   valor: unknown,
 ): Promise<boolean> {
-  const linha = await lerSettingsDaOrg(db, organizationId);
+  const linha = await lerSettingsDaOrg(admin, organizationId);
   if (!linha) return false;
   const settings = objeto(linha.settings);
   const solar = objeto(settings.solar);
   solar[chave] = valor;
   settings.solar = solar;
-  const { error } = await db.from("organizations").update({ settings }).eq("id", organizationId);
+  const { error } = await admin.from("organizations").update({ settings }).eq("id", organizationId);
   if (error) {
     logger.warn("solar: não foi possível gravar settings.solar", {
       organization_id: organizationId,
@@ -84,7 +85,6 @@ export async function registrarNotaNoLead(
     source_module: "solar",
     actor_kind: args.atorUserId ? "user" : "system",
     performed_by_user_id: args.atorUserId,
-    performed_at: new Date().toISOString(),
     payload: { texto: args.texto, ...(args.payload ?? {}) },
     metadata: {},
   });
