@@ -6,7 +6,13 @@ const rede = vi.hoisted(() => ({ opcoes: [] as Array<{ agent?: unknown }> }));
 
 vi.mock("node:dns/promises", () => {
   const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
-  return { lookup, default: { lookup } };
+  class Resolver {
+    setServers() {}
+    async resolve4() {
+      return ["93.184.216.34"];
+    }
+  }
+  return { lookup, Resolver, default: { lookup, Resolver } };
 });
 // A requisição real (só neste mock): guarda as opções e falha, sem abrir conexão.
 vi.mock("node:https", () => {
@@ -139,16 +145,18 @@ describe("baixarImagemSegura — destino interno é recusado antes de conectar",
     expect(requisitar).not.toHaveBeenCalled();
   });
 
-  it("host da própria instalação resolve interno e baixa (print do site gerado)", async () => {
+  it("host da própria instalação resolve pelo DNS público e baixa (print do site gerado)", async () => {
     const antes = process.env.NEXT_PUBLIC_APP_URL;
     process.env.NEXT_PUBLIC_APP_URL = "https://exemplo.test:8443";
     try {
       const { resp } = resposta([JPEG]);
       const { deps: d, requisitar } = deps(resp, ["172.30.0.11"]);
-      const r = await baixarImagemSegura(URL_JPG, d);
+      const resolverPublico = vi.fn(async () => [{ address: IP_PUBLICO, family: 4 }]);
+      const r = await baixarImagemSegura(URL_JPG, { ...d, resolverPublico });
       expect(r).toEqual({ ok: true, bytes: JPEG, mime: "image/jpeg" });
+      expect(resolverPublico).toHaveBeenCalledWith("exemplo.test");
       expect(requisitar).toHaveBeenCalledWith(
-        expect.objectContaining({ ip: "172.30.0.11", family: 4 }),
+        expect.objectContaining({ ip: IP_PUBLICO, family: 4 }),
       );
     } finally {
       if (antes === undefined) delete process.env.NEXT_PUBLIC_APP_URL;

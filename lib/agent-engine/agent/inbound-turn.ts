@@ -6096,11 +6096,25 @@ async function executarTurnoDoAgente(
             }
             if (motivo !== null) {
               motivoFotoRecusada = motivo;
-              runLog.warn('imagem_url recusada — a mensagem sai só com texto', {
+              runLog.warn('imagem_url recusada — nada sai desta chamada', {
                 job_id: job?.id ?? null,
                 imagem: descreverSemQuery(url),
                 motivo,
               });
+              // Legenda sem imagem é promessa falsa ("aqui vai o print 👆" sem
+              // print, caso Amízia 29/dez, repetido 5x). Nada sai; o erro volta
+              // ao modelo para ele não anunciar o que não foi.
+              dupTrava.liberar(body);
+              return {
+                ok: false,
+                error: {
+                  code: 'imagem_recusada',
+                  message:
+                    `A imagem NÃO foi enviada (${motivo}) e o texto desta chamada também não saiu. ` +
+                    'Não diga ao cliente que mandou a imagem nem prometa de novo neste turno; ' +
+                    'se precisar falar, mande texto sem anunciar imagem.',
+                },
+              };
             }
           }
           // A foto do produto (ideia de @vgamkt, #1130): preparada ANTES da cadeia e

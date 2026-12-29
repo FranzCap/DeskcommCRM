@@ -18,7 +18,7 @@
  * injetam versões falsas e não abrem conexão nenhuma.
  */
 import { createHash } from 'node:crypto';
-import { lookup as dnsLookup } from 'node:dns/promises';
+import { lookup as dnsLookup, Resolver as DnsResolver } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { isIPv4, isIPv6 } from 'node:net';
 
@@ -47,6 +47,8 @@ export interface RespostaDeRede {
 
 export interface DepsDeDownload {
   resolver: (host: string) => Promise<Array<{ address: string; family: number }>>;
+  /** DNS público, só para o host da própria instalação (ver `ehHostDaPropriaInstalacao`). */
+  resolverPublico?: (host: string) => Promise<Array<{ address: string; family: number }>>;
   requisitar: (args: {
     url: URL;
     ip: string;
@@ -115,7 +117,21 @@ function requisitarDeVerdade(args: {
   });
 }
 
-const DEPS_REAIS: DepsDeDownload = { resolver: resolverDeVerdade, requisitar: requisitarDeVerdade };
+/** Resolver público: ignora o alias interno do compose para o domínio próprio. */
+async function resolverPublicoDeVerdade(
+  host: string,
+): Promise<Array<{ address: string; family: number }>> {
+  const resolver = new DnsResolver();
+  resolver.setServers(['1.1.1.1', '8.8.8.8']);
+  const enderecos = await resolver.resolve4(host);
+  return enderecos.map((address) => ({ address, family: 4 }));
+}
+
+const DEPS_REAIS: DepsDeDownload = {
+  resolver: resolverDeVerdade,
+  resolverPublico: resolverPublicoDeVerdade,
+  requisitar: requisitarDeVerdade,
+};
 
 /**
  * Escolhe o IP de conexão. Literal de IPv4 é julgado direto; nome é resolvido UMA
@@ -123,11 +139,12 @@ const DEPS_REAIS: DepsDeDownload = { resolver: resolverDeVerdade, requisitar: re
  */
 /**
  * O host da PRÓPRIA instalação (`NEXT_PUBLIC_APP_URL`): o print do site gerado
- * mora nele e, de dentro da rede do compose, ele resolve para IP interno —
- * sem esta exceção o download era recusado como `destino_interno` e só a
- * legenda chegava (caso Amízia 29/dez). A exceção é só o IP especial: resolve
- * uma vez, conecta ao IP resolvido, SNI/Host seguem o hostname, e redirect,
- * tipo, bytes mágicos e teto continuam valendo. Host literal continua fora.
+ * mora nele e, de dentro da rede do compose, um alias faz ele resolver para o
+ * Caddy interno — que só escuta HTTP :80 (o TLS é do nginx do host), então o
+ * download HTTPS era recusado como `destino_interno` e só a legenda chegava
+ * (caso Amízia 29/dez). Para esse host, resolve pelo DNS PÚBLICO e valida o IP
+ * público como qualquer outro: conecta ao IP validado, SNI/Host seguem o
+ * hostname, e redirect, tipo, bytes mágicos e teto continuam valendo.
  */
 function ehHostDaPropriaInstalacao(host: string): boolean {
   const propria = process.env.NEXT_PUBLIC_APP_URL;
@@ -142,21 +159,23 @@ function ehHostDaPropriaInstalacao(host: string): boolean {
 export async function escolherIpSeguro(
   host: string,
   resolver: DepsDeDownload['resolver'],
+  resolverPublico?: DepsDeDownload['resolverPublico'],
 ): Promise<{ ok: true; ip: string; family: number } | { ok: false; motivo: string }> {
   if (isIPv4(host)) {
     if (ipEhEspecial(host)) return { ok: false, motivo: 'destino_interno' };
     return { ok: true, ip: host, family: 4 };
   }
   if (isIPv6(host)) return { ok: false, motivo: 'destino_interno' };
+  const resolverEfetivo =
+    ehHostDaPropriaInstalacao(host) && resolverPublico ? resolverPublico : resolver;
   let enderecos: Array<{ address: string; family: number }>;
   try {
-    enderecos = await resolver(host);
+    enderecos = await resolverEfetivo(host);
   } catch {
     return { ok: false, motivo: 'dns_falhou' };
   }
   if (enderecos.length === 0) return { ok: false, motivo: 'dns_falhou' };
-  if (!ehHostDaPropriaInstalacao(host) && enderecos.some((e) => ipEhEspecial(e.address)))
-    return { ok: false, motivo: 'destino_interno' };
+  if (enderecos.some((e) => ipEhEspecial(e.address))) return { ok: false, motivo: 'destino_interno' };
   const escolhido = enderecos[0]!;
   return { ok: true, ip: escolhido.address, family: escolhido.family };
 }
@@ -216,7 +235,7 @@ export async function baixarImagemSegura(
     return { ok: false, motivo: erro instanceof Error ? erro.message : 'unsafe_url' };
   }
 
-  const destino = await escolherIpSeguro(url.hostname, deps.resolver);
+  const destino = await escolherIpSeguro(url.hostname, deps.resolver, deps.resolverPublico);
   if (!destino.ok) return destino;
 
   let resposta: RespostaDeRede;
