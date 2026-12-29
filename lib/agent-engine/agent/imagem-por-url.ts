@@ -62,12 +62,17 @@ export function descreverSemQuery(bruta: string): string {
 
 /**
  * Ferramentas cujo resultado pode trazer o endereço de uma foto: as duas que leem o
- * banco externo. O catálogo fica de fora: `crm_search_products` devolve só a contagem
- * de `fotos`, e a foto dele sai por `produto_codigo`.
+ * banco externo e as duas que leem o card do lead desta conversa (o `print_url`
+ * do site gerado vive nos campos do card — sem elas, o agente anunciava o print
+ * e a imagem era descartada em silêncio, caso Amízia 29/dez). O catálogo fica de
+ * fora: `crm_search_products` devolve só a contagem de `fotos`, e a foto dele sai
+ * por `produto_codigo`.
  */
 export const FERRAMENTAS_QUE_TRAZEM_IMAGEM: ReadonlySet<string> = new Set([
   'crm_consultar_receita',
   'crm_query_external_data',
+  'crm_get_lead',
+  'get_lead_context',
 ]);
 
 const ENDERECO_INTEIRO = /^https?:\/\/\S+$/i;
