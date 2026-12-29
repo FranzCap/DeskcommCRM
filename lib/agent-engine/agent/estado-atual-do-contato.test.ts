@@ -65,13 +65,16 @@ describe('blocoDoEstadoAtualDoContato', () => {
 
 describe('lerBlocoDoEstadoAtualDoContato', () => {
   it('lê do contato da organização neste turno', async () => {
-    const query = vi.fn(
-      async <T>(_sql: string, _params: unknown[]): Promise<{ rows: T[] }> => ({
-        rows: [{ custom_fields: { estado_atual: 'conectado, 5 sites' } }] as T[],
-      }),
-    );
+    const query = vi.fn(async (_sql: string, _params: unknown[]) => ({
+      rows: [{ custom_fields: { estado_atual: 'conectado, 5 sites' } }],
+    }));
     const bloco = await lerBlocoDoEstadoAtualDoContato(
-      { query },
+      {
+        query: query as unknown as <T>(
+          sql: string,
+          params: unknown[],
+        ) => Promise<{ rows: T[] }>,
+      },
       'org-1',
       'contato-1',
     );
