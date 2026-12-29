@@ -84,7 +84,9 @@ function main(container: HTMLElement): HTMLElement {
 
 function comoAdmin() {
   authRef.user = { is_platform_admin: false };
-  authRef.activeOrg = { orgId: "org-1", name: "Org", role: "admin" };
+  // Com a capacidade solar ligada: sem ela o grupo Solar nem nasce no menu
+  // (empresa comum não vê tela solar) e o caso (d) não teria classe para medir.
+  authRef.activeOrg = { orgId: "org-1", name: "Org", role: "admin", capacidades_ligadas: ["solar"] };
 }
 
 afterEach(() => {

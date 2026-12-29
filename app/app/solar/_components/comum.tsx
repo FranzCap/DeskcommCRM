@@ -9,6 +9,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { useTagDeIdioma } from "@/hooks/i18n/useLocaleDeData";
 import { useT } from "@/hooks/i18n/useT";
 import { cn } from "@/lib/utils";
 
@@ -60,14 +61,18 @@ export function dinheiro(cents: number | null | undefined): string {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
 }
 
-export function dataHora(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  return new Intl.DateTimeFormat("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(iso));
+/** Data e hora no idioma da empresa — nunca "pt-BR" fixo. */
+export function useDataHora(): (iso: string | null | undefined) => string {
+  const tag = useTagDeIdioma();
+  return (iso) => {
+    if (!iso) return "—";
+    return new Intl.DateTimeFormat(tag, {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(iso));
+  };
 }
 
 export function Carregando() {

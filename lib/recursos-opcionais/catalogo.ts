@@ -315,6 +315,22 @@ const DA_INSTALACAO: RecursoOpcional[] = [
     quemDecide: "dono_do_servidor",
     href: "/admin/destinos-internos",
   },
+  {
+    // Produto solar separado: nasce na instância própria (`APPSOLAR_ENABLED`)
+    // e a marca `settings.solar` decide o menu de cada empresa. Nível
+    // instalação de propósito: empresa comum não vê esta linha em Recursos
+    // opcionais — nada do solar aparece misturado na FraLib.
+    id: "produto_solar",
+    nome: "Produto solar",
+    oQueFaz:
+      "Painel, decisões, visitas, operação, acessos e financiamentos da empresa de energia solar. Só aparece para empresa criada na instância solar separada.",
+    nivel: "instalacao",
+    padrao: "desligado",
+    quemDecide: "dono_do_servidor",
+    href: "/app/solar",
+    capacidade: "solar",
+    ler: peloSettings((s) => capacidadesLigadas(s, []).includes("solar")),
+  },
 ];
 
 const DO_SERVIDOR: RecursoOpcional[] = [

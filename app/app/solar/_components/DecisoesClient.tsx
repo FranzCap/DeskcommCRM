@@ -11,7 +11,7 @@ import { useRealtimeChannel } from "@/hooks/realtime/useRealtimeChannel";
 import { apiClient } from "@/lib/api/client";
 import { ROTULO_DO_TIPO_DE_DECISAO, type TipoDeDecisao } from "@/lib/solar/vocabulario";
 
-import { CabecalhoSolar, Carregando, ErroAoCarregar, dataHora, dinheiro } from "./comum";
+import { CabecalhoSolar, Carregando, ErroAoCarregar, dinheiro, useDataHora } from "./comum";
 
 interface Decisao {
   id: string;
@@ -33,6 +33,7 @@ const CHAVE = ["solar", "decisoes"] as const;
 
 export function DecisoesClient() {
   const t = useT();
+  const dataHora = useDataHora();
   const qc = useQueryClient();
   const org = useActiveOrg();
   const [mostrarRespondidas, setMostrarRespondidas] = useState(false);

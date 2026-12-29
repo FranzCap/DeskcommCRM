@@ -13,7 +13,7 @@ import { apiClient } from "@/lib/api/client";
 import type { RegrasDeVisita } from "@/lib/solar/agenda";
 import { cn } from "@/lib/utils";
 
-import { CabecalhoSolar, Carregando, ErroAoCarregar, dataHora } from "./comum";
+import { CabecalhoSolar, Carregando, ErroAoCarregar, useDataHora } from "./comum";
 
 const CHAVE = ["solar", "agenda"] as const;
 
@@ -25,6 +25,7 @@ interface EstadoDaAgenda {
 
 export function AgendaVisitasClient() {
   const t = useT();
+  const dataHora = useDataHora();
   const qc = useQueryClient();
   const query = useQuery({
     queryKey: CHAVE,

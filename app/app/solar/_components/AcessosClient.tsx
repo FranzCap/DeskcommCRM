@@ -11,7 +11,7 @@ import { useT } from "@/hooks/i18n/useT";
 import { apiClient } from "@/lib/api/client";
 import { ROTULO_DO_STATUS_DO_ACESSO, type StatusDoAcesso } from "@/lib/solar/vocabulario";
 
-import { CabecalhoSolar, Carregando, ErroAoCarregar, dataHora } from "./comum";
+import { CabecalhoSolar, Carregando, ErroAoCarregar, useDataHora } from "./comum";
 
 interface Acesso {
   id: string;
@@ -45,6 +45,7 @@ const ROTULO_DO_REGISTRO: Record<string, string> = {
 
 export function AcessosClient() {
   const t = useT();
+  const dataHora = useDataHora();
   const qc = useQueryClient();
   const [sistema, setSistema] = useState("i.Sales");
   const [usuario, setUsuario] = useState("");

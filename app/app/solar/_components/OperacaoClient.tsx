@@ -12,7 +12,7 @@ import { useRealtimeChannel } from "@/hooks/realtime/useRealtimeChannel";
 import { apiClient } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 
-import { CabecalhoSolar, Carregando, ErroAoCarregar, dataHora } from "./comum";
+import { CabecalhoSolar, Carregando, ErroAoCarregar, useDataHora } from "./comum";
 
 interface Mensagem {
   id: string;
@@ -25,6 +25,7 @@ const CHAVE = ["solar", "operacao"] as const;
 
 export function OperacaoClient() {
   const t = useT();
+  const dataHora = useDataHora();
   const qc = useQueryClient();
   const org = useActiveOrg();
   const [texto, setTexto] = useState("");

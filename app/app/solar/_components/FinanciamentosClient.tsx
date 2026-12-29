@@ -15,7 +15,7 @@ import {
   type StatusDoFinanciamento,
 } from "@/lib/solar/vocabulario";
 
-import { CabecalhoSolar, Carregando, ErroAoCarregar, dataHora, dinheiro } from "./comum";
+import { CabecalhoSolar, Carregando, ErroAoCarregar, dinheiro, useDataHora } from "./comum";
 
 interface Financiamento {
   id: string;
@@ -40,6 +40,7 @@ const CHAVE = ["solar", "financiamentos"] as const;
 
 export function FinanciamentosClient() {
   const t = useT();
+  const dataHora = useDataHora();
   const qc = useQueryClient();
   const [leadId, setLeadId] = useState("");
   const [portal, setPortal] = useState("");
