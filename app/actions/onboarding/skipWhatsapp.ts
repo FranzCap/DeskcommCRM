@@ -2,6 +2,10 @@
 
 import { redirect } from "next/navigation";
 import { audit } from "@/lib/audit";
+import { env } from "@/lib/env";
+import { logger } from "@/lib/logger";
+import { acenderRoboSolar } from "@/lib/solar/provisionar";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { requireOnboardingCtx, patchOnboardingState } from "./_shared";
 
 export async function skipWhatsapp(): Promise<void> {
@@ -36,6 +40,21 @@ export async function markWhatsappConfigured(
     resourceType: "channel_session",
     metadata: { session_name: sessionName, status },
   });
+  // Produto solar: conectou, o robô acende — publica a primeira versão e a
+  // campanha nasce em rascunho agora que existe número. Se a publicação não
+  // sair (sem chave/modelo), o wizard segue e o fim do onboarding tenta de
+  // novo; travar a pessoa aqui não conserta chave nenhuma.
+  if (env.APPSOLAR_ENABLED) {
+    await acenderRoboSolar(createAdminClient(), {
+      organizationId: ctx.orgId,
+      userId: ctx.userId,
+    }).catch((e: unknown) => {
+      logger.warn("solar.robo_nao_acendeu_no_conectar", {
+        organizationId: ctx.orgId,
+        erro: e instanceof Error ? e.message : "desconhecido",
+      });
+    });
+  }
   redirect("/onboarding");
 }
 

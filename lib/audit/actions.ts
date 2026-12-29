@@ -1823,6 +1823,11 @@ export const AUDIT_ACTIONS = [
   "solar.acesso_externo_revogado",
   "solar.financiamento_criado",
   "solar.financiamento_status",
+  // Produto solar separado: a empresa nasceu solar (funil, campos, robô,
+  // interface) e o robô acendeu ao conectar o WhatsApp. Metadata leva só
+  // versões e o fato da campanha em rascunho — nunca texto do dono.
+  "solar.empresa_provisionada",
+  "solar.robo_acendido",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

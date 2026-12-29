@@ -8,6 +8,10 @@
 import { redirect } from "next/navigation";
 
 import { audit } from "@/lib/audit";
+import { env } from "@/lib/env";
+import { logger } from "@/lib/logger";
+import { interfaceDaEmpresaSolar } from "@/lib/solar/modelo";
+import { acenderRoboSolar } from "@/lib/solar/provisionar";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireOnboardingCtx, OnboardingError } from "./_shared";
 
@@ -60,6 +64,20 @@ export async function finishOnboarding(): Promise<FinishOnboardingResult> {
       actorUserId: ctx.userId,
       organizationId: ctx.orgId,
     });
+  }
+
+  if (env.APPSOLAR_ENABLED) {
+    // Segunda chance de acender: quem conectou e a publicação falhou na hora
+    // (chave/modelo) não fica com robô mudo sem nova tentativa.
+    await acenderRoboSolar(admin, { organizationId: ctx.orgId, userId: ctx.userId }).catch(
+      (e: unknown) => {
+        logger.warn("solar.robo_nao_acendeu_no_fim_do_onboarding", {
+          organizationId: ctx.orgId,
+          erro: e instanceof Error ? e.message : "desconhecido",
+        });
+      },
+    );
+    redirect(interfaceDaEmpresaSolar().inicio ?? "/app/kanban");
   }
 
   redirect("/app/inbox");

@@ -11,6 +11,9 @@ import {
   perfilDaEmpresaNova,
   type PistasDoCadastro,
 } from "@/lib/auth/perfil-da-empresa-nova";
+import { env } from "@/lib/env";
+import { marcadorSolarDe } from "@/lib/solar/modelo";
+import { provisionarEmpresaSolar } from "@/lib/solar/provisionar";
 
 /** Normaliza o nome da empresa para um slug candidato (citext unique no DB). */
 export function slugify(name: string): string {
@@ -107,7 +110,29 @@ export async function ensureTenantForUser(
   const admin = createAdminClient();
 
   const organizationId = await vinculoAtivo(user.id);
-  if (organizationId) return { provisioned: false, organizationId };
+  if (organizationId) {
+    // Retomada do nascimento solar: se a empresa nasceu solar e o
+    // provisionamento parou no meio (marcador incompleto), esta entrada
+    // termina o serviço em vez de entregar uma empresa pela metade.
+    // Empresa comum — convite aceito, instalação sem o produto solar — não
+    // tem marcador e não é tocada.
+    if (env.APPSOLAR_ENABLED) {
+      const { data: existente } = await admin
+        .from("organizations")
+        .select("settings")
+        .eq("id", organizationId)
+        .maybeSingle();
+      const marcador = marcadorSolarDe(existente?.settings);
+      if (marcador && !marcador.completo) {
+        await provisionarEmpresaSolar(admin, {
+          organizationId,
+          userId: user.id,
+          nomeCompleto: (user.user_metadata?.full_name as string | undefined) ?? null,
+        });
+      }
+    }
+    return { provisioned: false, organizationId };
+  }
 
   const orgName =
     (user.user_metadata?.org_name as string | undefined)?.trim() ||
@@ -193,6 +218,20 @@ export async function ensureTenantForUser(
   // #3696: vínculo novo não pode conviver com um snapshot em cache que diz
   // "sem organização" (a tela de cadastro já chamou `loadAuthUser` antes).
   invalidarUsuario(user.id);
+
+  // Instância solar: a empresa nasce solar sozinha — funil, campos, robô,
+  // campanha em rascunho, interface enxuta e cara grafite+laranja
+  // (`lib/solar/`). Falha aqui sobe alto e o marcador incompleto faz a
+  // próxima entrada retomar (galho do vínculo ativo, acima); entregar a
+  // empresa genérica em silêncio seria o defeito que o produto promete não
+  // ter. Fora da instância solar, este bloco não existe.
+  if (env.APPSOLAR_ENABLED) {
+    await provisionarEmpresaSolar(admin, {
+      organizationId: org.id,
+      userId: user.id,
+      nomeCompleto: (user.user_metadata?.full_name as string | undefined) ?? null,
+    });
+  }
 
   void audit({
     action:
