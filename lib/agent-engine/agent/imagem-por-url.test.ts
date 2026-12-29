@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { criarProcedenciaDeImagens, descreverSemQuery, formatoDeImagemPorUrl } from "./imagem-por-url";
+import {
+  criarProcedenciaDeImagens,
+  descreverSemQuery,
+  FERRAMENTAS_QUE_TRAZEM_IMAGEM,
+  formatoDeImagemPorUrl,
+} from "./imagem-por-url";
 
 describe("formatoDeImagemPorUrl — só o formato, sem rede", () => {
   it.each([
@@ -83,6 +88,16 @@ describe("criarProcedenciaDeImagens — só vale endereço que a ferramenta trou
     const procedencia = criarProcedenciaDeImagens();
     procedencia.registrar({ filtros: [{ valor: URL_DA_FOTO }], linhas: [] }, { filtros: [{ valor: URL_DA_FOTO }] });
     expect(procedencia.viu(URL_DA_FOTO)).toBe(false);
+  });
+
+  it("o print do card autoriza: crm_get_lead e get_lead_context trazem imagem", () => {
+    // Caso Amízia 29/dez: print_url vive nos campos do card; sem estas duas
+    // ferramentas na procedência, a legenda saía e a imagem era descartada.
+    expect(FERRAMENTAS_QUE_TRAZEM_IMAGEM.has("crm_get_lead")).toBe(true);
+    expect(FERRAMENTAS_QUE_TRAZEM_IMAGEM.has("get_lead_context")).toBe(true);
+    const procedencia = criarProcedenciaDeImagens();
+    procedencia.registrar({ custom_fields: { print_url: URL_DA_FOTO } }, { lead_id: "x" });
+    expect(procedencia.viu(URL_DA_FOTO)).toBe(true);
   });
 
   it("cada turno começa vazio", () => {
