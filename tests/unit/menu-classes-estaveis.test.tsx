@@ -54,7 +54,14 @@ vi.mock("@/components/shell/VersionFooter", () => ({ VersionFooter: () => null }
 
 function comoAdmin() {
   authRef.user = { is_platform_admin: false };
-  authRef.activeOrg = { orgId: "org-1", name: "Org", role: "admin" };
+  // Empresa solar: sem a capacidade, o grupo Solar nem nasce no menu
+  // (empresa comum não vê tela solar) e a classe dele não teria onde morar.
+  authRef.activeOrg = {
+    orgId: "org-1",
+    name: "Org",
+    role: "admin",
+    capacidades_ligadas: ["solar"],
+  };
 }
 
 afterEach(() => {

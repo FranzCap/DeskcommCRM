@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  MOTIVO_DA_ESPERA_PELO_NUMERO,
-} from "./janela-da-campanha";
+import { MOTIVO_DA_ESPERA } from "./porta-da-campanha";
 import {
   MOTIVO_DA_PAUSA_SEM_WHATSAPP,
   pausarCampanhasSemWhatsapp,
@@ -45,7 +43,7 @@ type CampanhaEstado = {
   error: string | null;
   next_send_at: string | null;
 };
-type SessaoEstado = { id: string; status: string; archived: boolean };
+type SessaoEstado = { id: string; status: string; archived: boolean; phone?: string };
 
 const estado = {
   campanhas: [] as CampanhaEstado[],
@@ -79,10 +77,13 @@ function banco() {
           rows: estado.campanhas
             .filter((c) => c.status === "running")
             .map((c) => {
-              const sessao = estado.sessoes.find(
-                (x) => x.id === c.channel_session_id && !x.archived,
-              );
-              return { id: c.id, name: c.name, status: sessao?.status ?? null };
+              const sessao = estado.sessoes.find((x) => x.id === c.channel_session_id);
+              return {
+                id: c.id,
+                name: c.name,
+                status: sessao?.status ?? null,
+                motivo: sessao?.archived ? "canal_arquivado" : null,
+              };
             }),
         };
       }
@@ -97,7 +98,7 @@ function banco() {
         return { rows: [{ id }] };
       }
       // A varredura da retomada: só quem tem a marca.
-      if (s.includes("pausada_por_falta_de_whatsapp and coalesce")) {
+      if (s.includes("pausada_por_falta_de_whatsapp and status in")) {
         return {
           rows: estado.campanhas
             .filter((c) => c.status === "paused" && c.pausada_por_falta_de_whatsapp)
@@ -109,19 +110,27 @@ function banco() {
             })),
         };
       }
-      // O status da sessão na retomada.
-      if (s.includes("from channel_sessions where organization_id=$1 and id=$2")) {
-        const sessao = estado.sessoes.find(
-          (x) => x.id === (params?.[1] as string) && !x.archived,
-        );
-        return { rows: sessao ? [{ status: sessao.status }] : [] };
+      // A porta única lê campanha+canal numa consulta só.
+      if (s.includes("numero_compartilhado")) {
+        const linha = estado.campanhas.find((c) => c.id === (params?.[1] as string));
+        if (!linha) return { rows: [] };
+        const sessao = estado.sessoes.find((x) => x.id === linha.channel_session_id);
+        return {
+          rows: [
+            {
+              config: linha.config,
+              channel_session_id: linha.channel_session_id,
+              canal_status: sessao?.status ?? null,
+              canal_arquivado: sessao?.archived ?? null,
+              canal_telefone: sessao ? (sessao.phone ?? "5511999990000") : null,
+              numero_compartilhado: false,
+              outro_running: estado.canalOcupadoPor !== null,
+            },
+          ],
+        };
       }
-      // O número livre (`assertCanalLivre`): ocupado só quando o teste diz.
-      if (s.includes("channel_session_id=$2 and status='running'")) {
-        return { rows: estado.canalOcupadoPor ? [estado.canalOcupadoPor] : [] };
-      }
-      // A retomada: só a pausada COM a marca volta a running.
-      if (s.includes("set status='running',pausada_por_falta_de_whatsapp=false")) {
+      // A porta escreve running só com a marca (exigirMarca do tick).
+      if (s.includes("set status='running',")) {
         const id = params?.[1] as string;
         const linha = estado.campanhas.find((c) => c.id === id);
         if (!linha || linha.status !== "paused" || !linha.pausada_por_falta_de_whatsapp)
@@ -191,7 +200,9 @@ describe("pausarCampanhasSemWhatsapp", () => {
       const linha = estado.campanhas.find((c) => c.id === id)!;
       expect(linha.status).toBe("paused");
       expect(linha.pausada_por_falta_de_whatsapp).toBe(true);
-      expect(linha.error).toBe(MOTIVO_DA_PAUSA_SEM_WHATSAPP);
+      expect(linha.error).toBe(
+        id === "c-arq" ? MOTIVO_DA_ESPERA.canal_arquivado : MOTIVO_DA_PAUSA_SEM_WHATSAPP,
+      );
     }
     for (const id of ["c-ok", "c-start", "c-stop"]) {
       const linha = estado.campanhas.find((c) => c.id === id)!;
@@ -204,9 +215,7 @@ describe("pausarCampanhasSemWhatsapp", () => {
     expect(ja.pausada_por_falta_de_whatsapp).toBe(false);
     expect(ja.error).toBeNull();
     // A marca vai no UPDATE da pausa (é ela que autoriza a volta automática).
-    expect(
-      estado.sqls.some((s) => s.includes("pausada_por_falta_de_whatsapp=true")),
-    ).toBe(true);
+    expect(estado.sqls.some((s) => s.includes("pausada_por_falta_de_whatsapp=true"))).toBe(true);
   });
 
   it("sem campanha running com sessão caída, não pausa nada", async () => {
@@ -273,7 +282,7 @@ describe("retomarCampanhasComWhatsapp", () => {
 
     const res = await retomarCampanhasComWhatsapp(banco(), ORG, AGORA, "America/Sao_Paulo");
 
-    expect(res).toEqual({ retomadas: ["r-volta", "r-janela"], esperando: [] });
+    expect(res).toEqual({ retomadas: ["r-volta", "r-janela"], esperando: ["r-sem-wpp"] });
     for (const id of ["r-volta", "r-janela"]) {
       const linha = estado.campanhas.find((c) => c.id === id)!;
       expect(linha.status).toBe("running");
@@ -291,7 +300,8 @@ describe("retomarCampanhasComWhatsapp", () => {
     expect(
       estado.sqls.some(
         (s) =>
-          s.includes("set status='running'") && s.includes("and pausada_por_falta_de_whatsapp"),
+          s.includes("set status='running',") &&
+          s.includes("pausada_pela_janela or pausada_por_falta_de_whatsapp"),
       ),
     ).toBe(true);
   });
@@ -315,6 +325,6 @@ describe("retomarCampanhasComWhatsapp", () => {
     const linha = estado.campanhas.find((c) => c.id === "r-ocupada")!;
     expect(linha.status).toBe("paused");
     expect(linha.pausada_por_falta_de_whatsapp).toBe(true);
-    expect(linha.error).toBe(MOTIVO_DA_ESPERA_PELO_NUMERO);
+    expect(linha.error).toBe(MOTIVO_DA_ESPERA.canal_ocupado);
   });
 });

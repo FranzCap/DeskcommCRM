@@ -1436,6 +1436,7 @@ export const NAV_CATALOG = [
     description: "Leads hoje, conversas, propostas, financiamentos e o próximo passo.",
     icon: "Sun",
     group: "solar",
+    capacidade: "solar",
     section: "O dia a dia",
   },
   {
@@ -1444,6 +1445,7 @@ export const NAV_CATALOG = [
     description: "O que o robô pediu para você aprovar ou recusar.",
     icon: "CheckCircle",
     group: "solar",
+    capacidade: "solar",
     section: "O dia a dia",
   },
   {
@@ -1452,6 +1454,7 @@ export const NAV_CATALOG = [
     description: "Conversa direta com a operação que cuida da sua empresa.",
     icon: "ChatCircle",
     group: "solar",
+    capacidade: "solar",
     section: "O dia a dia",
   },
   {
@@ -1460,6 +1463,7 @@ export const NAV_CATALOG = [
     description: "Portal, protocolo e andamento de cada financiamento.",
     icon: "Receipt",
     group: "solar",
+    capacidade: "solar",
     section: "O dia a dia",
   },
   {
@@ -1468,6 +1472,7 @@ export const NAV_CATALOG = [
     description: "Até onde o robô vai sozinho, pergunta antes ou não pode.",
     icon: "ShieldCheck",
     group: "solar",
+    capacidade: "solar",
     section: "Configuração",
   },
   {
@@ -1476,6 +1481,7 @@ export const NAV_CATALOG = [
     description: "As regras que o robô segue para marcar visita sozinho.",
     icon: "CalendarCheck",
     group: "solar",
+    capacidade: "solar",
     section: "Configuração",
   },
   {
@@ -1484,6 +1490,7 @@ export const NAV_CATALOG = [
     description: "O usuário da operação nos seus sistemas, com a senha cifrada.",
     icon: "Key",
     group: "solar",
+    capacidade: "solar",
     section: "Configuração",
     minRole: "manager",
   },

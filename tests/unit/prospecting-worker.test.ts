@@ -537,10 +537,13 @@ describe("gradual outreach", () => {
  * para o canal.
  */
 describe("abordagem fria obedece o Estilo de resposta do agente (issue #2665)", () => {
+  // Dois parágrafos que cabem em 2 bolhas no teto de estilo: o máximo
+  // de bolhas no código é 2 (dono, 28/dez/2026) — o que passar segue
+  // junto na última, e a última passaria do teto de estilo.
   const textoDoModelo =
-    "Olá! Somos a Acme e ajudamos lojas como a de vocês a vender mais.\n\n" +
+    "Olá! Somos a Acme e ajudamos lojas a vender mais.\n\n" +
     "Queria entender como vocês atendem hoje.";
-  /** Teto escolhido para forçar o corte: o 1º parágrafo sozinho passa dele. */
+  /** Teto de estilo: cada parágrafo cabe numa bolha, os dois juntos não. */
   const MAX = 60;
   const versaoComEstilo = {
     published_version_id: id,
@@ -806,7 +809,7 @@ describe("abordagem fria obedece o Estilo de resposta do agente (issue #2665)", 
     expect(mocks.send).toHaveBeenCalledTimes(1);
   });
 
-  it("a abordagem sai em no MÁXIMO 3 mensagens: o que passa segue junto na última (#1724)", async () => {
+  it("a abordagem sai em no MÁXIMO 2 mensagens: o que passa segue junto na última (dono, 28/dez/2026)", async () => {
     // Cinco parágrafos curtos, cada um cabe sozinho numa bolha: sem o teto, são
     // cinco mensagens seguidas para quem nunca falou com a empresa.
     const paragrafos = ["Um.", "Dois.", "Três.", "Quatro.", "Cinco."];
@@ -815,9 +818,9 @@ describe("abordagem fria obedece o Estilo de resposta do agente (issue #2665)", 
     const db = database(undefined, candidate, { ...versaoComEstilo, split_max_chars: 600 });
     await sendNextCandidate({} as never, db as never, {} as never, campaign, dormir);
 
-    expect(mocks.send, "passou do teto de mensagens do turno").toHaveBeenCalledTimes(3);
-    const ultima = String(mocks.send.mock.calls[2]?.[2]?.body);
-    for (const resto of ["Três.", "Quatro.", "Cinco."])
+    expect(mocks.send, "passou do teto de mensagens do turno").toHaveBeenCalledTimes(2);
+    const ultima = String(mocks.send.mock.calls[1]?.[2]?.body);
+    for (const resto of ["Dois.", "Três.", "Quatro.", "Cinco."])
       expect(ultima, "o que passou do teto se perdeu").toContain(resto);
   });
 
@@ -851,11 +854,11 @@ describe("abordagem fria obedece o Estilo de resposta do agente (issue #2665)", 
     ]);
     // A falha não escapou como erro: o candidato é marcado e o tick SEGUE com a
     // campanha (nada foi lançado). E a trilha registra O QUE SAIU — uma bolha de
-    // três —, porque uma mensagem foi de fato entregue.
+    // duas —, porque uma mensagem foi de fato entregue.
     expect(mocks.audit).toHaveBeenCalledTimes(1);
     expect(mocks.audit.mock.calls[0]?.[0]).toMatchObject({
       action: "prospecting.approach_sent",
-      metadata: { sent: false, bubbles_sent: 1, bubbles_total: 3 },
+      metadata: { sent: false, bubbles_sent: 1, bubbles_total: 2 },
     });
   });
 
@@ -907,7 +910,7 @@ describe("abordagem fria obedece o Estilo de resposta do agente (issue #2665)", 
     expect(candidatura?.[1]).toEqual([id, "candidate", "sent", null]);
     expect(mocks.audit.mock.calls[0]?.[0]).toMatchObject({
       action: "prospecting.approach_sent",
-      metadata: { sent: false, bubbles_sent: 1, bubbles_total: 3 },
+      metadata: { sent: false, bubbles_sent: 1, bubbles_total: 2 },
     });
   });
 
@@ -937,7 +940,7 @@ describe("abordagem fria obedece o Estilo de resposta do agente (issue #2665)", 
       metadata: {
         sent: false,
         bubbles_sent: 1,
-        bubbles_total: 3,
+        bubbles_total: 2,
         stopped_reason: "A pessoa respondeu ou o atendimento foi assumido; a abordagem parou aqui.",
       },
     });

@@ -7,8 +7,11 @@
  * 2. guarda a cópia por tenant em `fralib_tenant_settings` (upsert por
  *    `tenant_id`, com `updated_at` e a origem do payload);
  * 3. aplica os knobs: janela/ritmo/domingo/resposta em `channel_knobs`,
- *    teto + follow-up em `prospecting_campaigns.config`, liga/desliga em
- *    `prospecting_campaigns.status`.
+ *    teto + follow-up em `prospecting_campaigns.config` e a INTENÇÃO
+ *    liga/desliga — sync nunca escreve `running` (porta única,
+ *    `porta-da-campanha.ts`): `enabled=true` vira espera com marca e o
+ *    tick liga quando o canal estiver de pé com número próprio;
+ *    `enabled=false` é pausa do dono, sem marca, que nada desfaz.
  *
  * Cada seção é independente e reporta o que aconteceu em `aplicado`: uma
  * seção sem destino (ex.: schedule sem canal) não derruba as outras, mas
@@ -188,12 +191,15 @@ export async function aplicarSyncFralib(
     aplicado.resposta = "ok";
   }
 
-  // 3. Campanha: teto + follow-up no `config`, liga/desliga no `status`.
+  // 3. Campanha: teto + follow-up no `config`, INTENÇÃO liga/desliga.
   // Fail-closed: payload sem `enabled` NÃO muda o status.
   const queue = payload.queue;
   if (queue !== undefined && campaignId) {
     const patch: Record<string, unknown> = {};
-    if (queue.daily_limit !== undefined) patch.daily_limit = queue.daily_limit;
+    // Teto único por telefone: o sync grava intenção cortada em 15 —
+    // valor velho (20/30) não vira teto maior que o da régua.
+    if (queue.daily_limit !== undefined)
+      patch.daily_limit = Math.max(1, Math.min(15, queue.daily_limit));
     if (queue.followup_days !== undefined) patch.followup_days = queue.followup_days;
     try {
       if (Object.keys(patch).length > 0) {
@@ -211,12 +217,30 @@ export async function aplicarSyncFralib(
     }
     if (queue.enabled !== undefined) {
       try {
-        await pool.query(
-          `UPDATE public.prospecting_campaigns
-              SET status = $3, updated_at = now()
-            WHERE organization_id = $1 AND id = $2`,
-          [organizationId, campaignId, queue.enabled ? "running" : "paused"],
-        );
+        if (queue.enabled) {
+          // INTENÇÃO de ligar: espera com marca (a porta do tick liga
+          // quando o WhatsApp estiver WORKING com número próprio).
+          // Campanha já `running` não é tocada; arquivada também não.
+          await pool.query(
+            `UPDATE public.prospecting_campaigns
+                SET status = 'paused', pausada_por_falta_de_whatsapp = true,
+                    updated_at = now()
+              WHERE organization_id = $1 AND id = $2
+                AND status IN ('paused', 'draft')
+                AND coalesce(config->>'arquivada_em', '') = ''`,
+            [organizationId, campaignId],
+          );
+        } else {
+          // Pausa do dono: sem marca nenhuma — nenhuma automação desfaz.
+          await pool.query(
+            `UPDATE public.prospecting_campaigns
+                SET status = 'paused', pausada_pela_janela = false,
+                    pausada_por_falta_de_whatsapp = false, updated_at = now()
+              WHERE organization_id = $1 AND id = $2
+                AND status IN ('running', 'paused', 'draft')`,
+            [organizationId, campaignId],
+          );
+        }
         aplicado.ligaDesliga = "ok";
       } catch (err) {
         falhou("status da campanha", err, ctx);

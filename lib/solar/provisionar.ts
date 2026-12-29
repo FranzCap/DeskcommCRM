@@ -57,6 +57,14 @@ function objeto(valor: unknown): Record<string, unknown> {
     : {};
 }
 
+/** Nome da organização solar, com o reserva de quem chama. Um lugar só. */
+function nomeDaOrganizacao(
+  organizacao: { display_name?: unknown },
+  reserva = "sua empresa",
+): string {
+  return String(organizacao.display_name ?? reserva);
+}
+
 async function lerEmpresa(admin: Admin, orgId: string) {
   const { data, error } = await admin
     .from("organizations")
@@ -247,7 +255,7 @@ async function garantirCampanhaSolar(
     description: CAMPANHA_SOLAR.descricao,
     status: CAMPANHA_SOLAR.status,
     channel_session_id: canal.id,
-    message_body: corpoDaCampanhaSolar(String(empresa.display_name ?? "")),
+    message_body: corpoDaCampanhaSolar(nomeDaOrganizacao(empresa, "")),
     base_legal: CAMPANHA_SOLAR.base_legal,
     lia_ref: CAMPANHA_SOLAR.lia_ref,
     teto_diario: CAMPANHA_SOLAR.teto_diario,
@@ -309,7 +317,7 @@ export async function provisionarEmpresaSolar(
     input.organizationId,
     input.userId,
     marcador,
-    String(empresa.display_name ?? "sua empresa"),
+    nomeDaOrganizacao(empresa),
   );
   await garantirCampanhaSolar(admin, input.organizationId, input.userId);
 
@@ -403,7 +411,7 @@ export async function acenderRoboSolar(
     input.organizationId,
     input.userId,
     marcador,
-    String(empresa.display_name ?? "sua empresa"),
+    nomeDaOrganizacao(empresa),
   );
   const { data: linha } = await admin
     .from("ai_agents")
@@ -415,7 +423,7 @@ export async function acenderRoboSolar(
     (linha?.system_prompt as string | null) ||
     textoDoRoboSolar({
       nomeDoRobo: marcador.nome_do_robo,
-      empresa: String(empresa.display_name ?? "sua empresa"),
+      empresa: nomeDaOrganizacao(empresa),
       cidadeArea: marcador.cidade_area,
     });
 

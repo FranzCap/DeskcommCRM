@@ -35,8 +35,7 @@ import type pg from "pg";
 import { z } from "zod";
 
 import { instantFromWall, wallClock } from "@/lib/agent-engine/pacing/relogio-de-parede";
-import { assertCanalLivre, canalDaCampanha } from "./canal-da-campanha";
-import { ProspectingError } from "./provider";
+import { ligarCampanhaPelaPorta, MOTIVO_DA_ESPERA } from "./porta-da-campanha";
 
 /** Dia da semana na convenção JS (`getDay`): 0=domingo … 6=sábado. */
 const DIA_POR_NOME: Record<string, number> = {
@@ -178,13 +177,10 @@ export async function pausarCampanhasForaDaJanela(
 }
 
 /**
- * RETOMA as campanhas que a janela pausou e cuja janela está aberta — pelo
- * MESMO caminho da rota `resume`: `assertCanalLivre` antes do `status='running'`.
- *
- * Se o número ainda estiver com outra campanha, NÃO retoma e grava o motivo da
- * espera na campanha: a trava decide e a espera é nomeada. O `23505`
- * (`prospecting_one_running_canal`, alguém ocupou o número entre a checagem e o
- * UPDATE) cai no mesmo aviso — nunca num 500 nem num silêncio.
+ * RETOMA as campanhas que a janela pausou e cuja janela está aberta —
+ * pela porta única (`porta-da-campanha.ts`): canal arquivado, fora do
+ * ar, número compartilhado ou ocupado não liga, e a espera é NOMEADA
+ * na coluna `error`. Pausa do dono (sem marca) nunca entra aqui.
  */
 export async function retomarCampanhasNaJanela(
   db: pg.PoolClient,
@@ -193,7 +189,7 @@ export async function retomarCampanhasNaJanela(
   timezone: string,
 ): Promise<{ retomadas: string[]; esperando: string[] }> {
   const { rows } = await db.query<LinhaComJanela>(
-    "select id,name,config,channel_session_id from prospecting_campaigns where organization_id=$1 and pausada_pela_janela and coalesce(config->>'arquivada_em','') = '' order by next_send_at asc, id asc",
+    "select id,name,config,channel_session_id from prospecting_campaigns where organization_id=$1 and pausada_pela_janela and status in ('paused','draft') and coalesce(config->>'arquivada_em','') = '' order by next_send_at asc, id asc",
     [org],
   );
   const retomadas: string[] = [];
@@ -201,28 +197,13 @@ export async function retomarCampanhasNaJanela(
   for (const linha of rows) {
     const janela = janelaDa(linha.config);
     if (janela && !janelaDaCampanhaAberta(now, janela, timezone)) continue;
-    try {
-      await assertCanalLivre(db, org, linha.id, canalDaCampanha(linha));
-      // A marca entra no WHERE de novo, e não só no SELECT acima: a rota `pause`
-      // não espera o bloqueio do tick, então uma pausa da pessoa pode chegar
-      // entre a leitura e esta escrita. Ela zera a marca e o status continua
-      // 'paused'; sem a marca aqui, o tick desfaria a pausa de quem apertou.
-      const { rows: acordou } = await db.query<{ id: string }>(
-        "update prospecting_campaigns set status='running',pausada_pela_janela=false,error=null,channel_down_since=null,next_send_at=greatest(next_send_at,now()+interval '1 minute'),updated_at=now() where organization_id=$1 and id=$2 and status='paused' and pausada_pela_janela returning id",
-        [org, linha.id],
-      );
-      if (acordou.length > 0) retomadas.push(linha.id);
-    } catch (error) {
-      const ocupada =
-        error instanceof ProspectingError && error.codigo === "prospecting_channel_busy";
-      const corrida = (error as { code?: string }).code === "23505";
-      if (!ocupada && !corrida) throw error;
-      // A espera é NOMEADA: o motivo vai para a coluna `error` da campanha, que é
-      // o que o cartão mostra — nunca um silêncio, nunca um 500. Sem nome do
-      // ocupante aqui: a frase precisa ser a MESMA chave de tradução do dicionário.
+    const resultado = await ligarCampanhaPelaPorta(db, org, linha.id, { exigirMarca: true });
+    if (resultado.ligou) {
+      retomadas.push(linha.id);
+    } else if (resultado.motivo && resultado.motivo !== "pausa_do_dono") {
       await db.query(
         "update prospecting_campaigns set error=$3,updated_at=now() where organization_id=$1 and id=$2 and pausada_pela_janela",
-        [org, linha.id, MOTIVO_DA_ESPERA_PELO_NUMERO],
+        [org, linha.id, MOTIVO_DA_ESPERA[resultado.motivo]],
       );
       esperando.push(linha.id);
     }

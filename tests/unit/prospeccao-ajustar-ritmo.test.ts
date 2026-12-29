@@ -75,9 +75,10 @@ describe("a ação adjust_pace aceita só o ritmo", () => {
     const tenta = (daily_limit: number, interval_minutes: number) =>
       prospectingInputSchema.safeParse({ ...valido, daily_limit, interval_minutes }).success;
     expect(tenta(1, 5)).toBe(true);
-    expect(tenta(50, 1440)).toBe(true);
+    // Teto-intenção do dono (28/dez/2026): no máximo 15 abordagens novas/dia.
+    expect(tenta(15, 1440)).toBe(true);
     expect(tenta(0, 20)).toBe(false);
-    expect(tenta(51, 20)).toBe(false);
+    expect(tenta(16, 20)).toBe(false);
     expect(tenta(10, 4)).toBe(false);
     expect(tenta(10, 1441)).toBe(false);
     expect(tenta(5.5, 20)).toBe(false);
@@ -98,7 +99,7 @@ describe("a ação adjust_pace aceita só o ritmo", () => {
     ).toBe(false);
   });
 
-  it("não mudou o padrão da criação: sem limite nem intervalo, 10 por dia e 15 minutos", () => {
+  it("padrão da criação (28/dez/2026): sem limite nem intervalo, 15 por dia e 15 minutos", () => {
     const parsed = campaignConfigSchema.parse({
       agent_id: CAMPANHA,
       channel_session_id: CAMPANHA,
@@ -109,7 +110,7 @@ describe("a ação adjust_pace aceita só o ritmo", () => {
       qualification: "Confirmou a necessidade e a decisão.",
       legal_basis_ref: "LIA-teste",
     });
-    expect(parsed.daily_limit).toBe(10);
+    expect(parsed.daily_limit).toBe(15);
     expect(parsed.interval_minutes).toBe(15);
   });
 });

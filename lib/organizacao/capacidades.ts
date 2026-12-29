@@ -40,6 +40,10 @@ export const CAPACIDADES_DA_ORGANIZACAO = [
   "cadencias",
   "apresentacao_do_catalogo",
   "capacidade_do_produto",
+  // Produto solar separado: a marca `settings.solar` que o provisionamento
+  // grava no nascimento. Sem a marca, o grupo Solar não aparece no menu —
+  // empresa comum da FraLib nunca vê tela solar.
+  "solar",
 ] as const;
 export type CapacidadeDaOrganizacao = (typeof CAPACIDADES_DA_ORGANIZACAO)[number];
 
@@ -60,6 +64,7 @@ const MODULO_DA_CAPACIDADE: Record<CapacidadeDaOrganizacao, ModuloOpcional | nul
   cadencias: "cadencias",
   apresentacao_do_catalogo: null,
   capacidade_do_produto: null,
+  solar: null,
 };
 
 function objeto(v: unknown): Record<string, unknown> | null {
@@ -100,6 +105,7 @@ export function capacidadesLigadas(
   }
   if (objeto(objeto(settings)?.catalogo)?.apresentacao === true) daEmpresa.push("apresentacao_do_catalogo");
   if (objeto(objeto(settings)?.catalogo)?.capacidade === true) daEmpresa.push("capacidade_do_produto");
+  if (objeto(objeto(settings)?.solar)) daEmpresa.push("solar");
   return daEmpresa;
 }
 

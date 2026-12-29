@@ -124,6 +124,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { logger } from "@/lib/logger";
 import { normalizarInstante } from "@/lib/ai/elegibilidade/gate";
 import { PRAZO_MAX_MINUTOS, PRAZO_MIN_MINUTOS } from "@/lib/escalacao/devolucao-automatica";
+import { campanhaDeProspeccaoDaConversa } from "@/lib/lgpd/sem-interesse";
 
 /** O prazo documentado acima, e o que vale quando a empresa não ajustou nada. */
 export const PRAZO_PADRAO_DO_SILENCIO_MINUTOS = 60;
@@ -254,7 +255,14 @@ export type ResultadoDaPausa =
   | { pausada: false; motivo: MotivoDaPausaNaoGravada; detalhe?: string };
 
 type LeituraDaConversa =
-  | { estado: "ok"; botSilencedUntil: string | null }
+  | {
+      estado: "ok";
+      botSilencedUntil: string | null;
+      metadata: unknown;
+      lastInboundAt: string | null;
+      assignedToUserId: string | null;
+      status: string | null;
+    }
   | { estado: "ausente" }
   | { estado: "erro"; detalhe: string };
 
@@ -267,15 +275,26 @@ async function lerConversa(
   try {
     const { data, error } = await admin
       .from("conversations")
-      .select("bot_silenced_until")
+      .select("bot_silenced_until, metadata, last_inbound_at, assigned_to_user_id, status")
       .eq("organization_id", organizationId)
       .eq("id", conversationId)
       .maybeSingle();
     if (error) return { estado: "erro", detalhe: error.message.slice(0, 160) };
     if (data == null) return { estado: "ausente" };
+    const linha = data as {
+      bot_silenced_until: string | null;
+      metadata: unknown;
+      last_inbound_at: string | null;
+      assigned_to_user_id: string | null;
+      status: string | null;
+    };
     return {
       estado: "ok",
-      botSilencedUntil: (data as { bot_silenced_until: string | null }).bot_silenced_until,
+      botSilencedUntil: linha.bot_silenced_until,
+      metadata: linha.metadata,
+      lastInboundAt: linha.last_inbound_at,
+      assignedToUserId: linha.assigned_to_user_id,
+      status: linha.status,
     };
   } catch (err) {
     return {
@@ -343,12 +362,6 @@ export async function pausarIaPorAtendimentoManualDetalhado(
   const motivo = input.motivo ?? MOTIVO_ATENDIMENTO_MANUAL;
 
   try {
-    // Dentro do `try`: um instante inválido não pode derrubar a ingestão.
-    const propostoMs = input.duravel
-      ? Number.POSITIVE_INFINITY
-      : agora.getTime() + (await prazoDoSilencioDaEmpresaMs(admin, input.organizationId));
-    const gravado = input.duravel ? "infinity" : new Date(propostoMs).toISOString();
-
     let leitura = await lerConversa(admin, input.organizationId, input.conversationId);
 
     // "Não achei a conversa" ainda não é veredito: a linha pode ter acabado de
@@ -377,6 +390,39 @@ export async function pausarIaPorAtendimentoManualDetalhado(
       });
       return { pausada: false, motivo: "conversa_inexistente" };
     }
+
+    // SILÊNCIO HUMANO SDR NÃO EXPIRA (dono, 28/dez/2026): humano
+    // atendendo conversa de prospecção em que o lead JÁ respondeu —
+    // ou conversa com dono humano/claimed — cala o agente até a
+    // devolução explícita, sem o relógio de 60min religar por cima
+    // de quem está negociando. Complemento do vendedor ANTES da
+    // primeira resposta segue no prazo da empresa (não é atendimento
+    // ainda), e conversa comum idem.
+    let duravel = input.duravel === true;
+    if (!duravel && leitura.estado === "ok") {
+      if (leitura.assignedToUserId || leitura.status === "claimed") {
+        duravel = true;
+      } else if (leitura.lastInboundAt) {
+        if (campanhaDeProspeccaoDaConversa(leitura.metadata)) {
+          duravel = true;
+        } else {
+          // A fila B2B nem sempre carimba o metadata: item da fila
+          // nesta conversa é a mesma prova de conversa SDR.
+          const { data: item } = await admin
+            .from("prospecting_queue_items")
+            .select("id")
+            .eq("organization_id", input.organizationId)
+            .eq("conversation_id", input.conversationId)
+            .limit(1)
+            .maybeSingle();
+          duravel = item != null;
+        }
+      }
+    }
+    const propostoMs = duravel
+      ? Number.POSITIVE_INFINITY
+      : agora.getTime() + (await prazoDoSilencioDaEmpresaMs(admin, input.organizationId));
+    const gravado = duravel ? "infinity" : new Date(propostoMs).toISOString();
 
     // NUNCA encurta um silêncio maior já em vigor. `Infinity` (handoff formal)
     // vence qualquer prazo finito; uma janela mais longa que a nossa também.

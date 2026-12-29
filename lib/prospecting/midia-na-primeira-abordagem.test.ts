@@ -348,7 +348,7 @@ describe("campanha COM mídia: o arquivo vai junto da 1ª abordagem", () => {
     ]);
 
     // A 1ª bolha é a mídia, com o texto dela como LEGENDA — e a saída dentro.
-    expect(envios).toHaveLength(3);
+    expect(envios).toHaveLength(2); // máx. 2 bolhas no código (28/dez)
     expect(envios[0]).toMatchObject({
       type: "image",
       media_url: URL_ASSINADA,
@@ -457,7 +457,7 @@ describe("campanha SEM mídia: nada muda", () => {
     await rodarOTick(false);
 
     expect(assinaturas).toHaveLength(0);
-    expect(envios).toHaveLength(3);
+    expect(envios).toHaveLength(2); // máx. 2 bolhas no código (28/dez)
     for (const envio of envios) {
       expect(envio.type).toBe("text");
       expect(envio.media_url).toBeUndefined();

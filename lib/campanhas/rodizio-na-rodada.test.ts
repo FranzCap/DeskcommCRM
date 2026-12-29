@@ -434,7 +434,7 @@ describe("rodada: campanha de texto em balões (#3329)", () => {
   function cenario(dividir: boolean, tetoDoNumero: number | null) {
     return fakeAdmin({
       campaigns: [
-        { ...campanha("camp-a", "principal", "2026-10-20T11:00:00.000Z"), message_body: "A\n\nB\n\nC", split_messages: dividir },
+        { ...campanha("camp-a", "principal", "2026-10-20T11:00:00.000Z"), message_body: "Um\n\nDois\n\nTrês", split_messages: dividir },
       ],
       campaign_recipients: [pendente("r-a", "camp-a", "ana")],
       campaign_channel_sessions: [],
@@ -444,7 +444,7 @@ describe("rodada: campanha de texto em balões (#3329)", () => {
 
   it("⭐ ligada: três balões em ordem, e cada um conta no ledger do número", async () => {
     const r = await rodarUmaRodadaDeCampanha(cenario(true, null), AGORA);
-    expect(mundo.corpos).toEqual(["A", "B", "C"]);
+    expect(mundo.corpos).toEqual(["Um", "Dois", "Três"]);
     expect(mundo.ledger.get("principal")).toHaveLength(3);
     expect(r.enviadas).toBe(1);
   });
@@ -479,7 +479,7 @@ describe("rodada: campanha de texto em balões (#3329)", () => {
 
   it("desligada: um balão só, com o texto inteiro", async () => {
     await rodarUmaRodadaDeCampanha(cenario(false, null), AGORA);
-    expect(mundo.corpos).toEqual(["A\n\nB\n\nC"]);
+    expect(mundo.corpos).toEqual(["Um\n\nDois\n\nTrês"]);
     expect(mundo.ledger.get("principal")).toHaveLength(1);
   });
 
@@ -493,7 +493,7 @@ describe("rodada: campanha de texto em balões (#3329)", () => {
   it("controle: com 3 de folga, os 3 saem e o número chega ao teto", async () => {
     mundo.ledger.set("principal", [new Date(AGORA.getTime() - 3_600_000), new Date(AGORA.getTime() - 3_000_000)]);
     await rodarUmaRodadaDeCampanha(cenario(true, 5), AGORA);
-    expect(mundo.corpos).toEqual(["A", "B", "C"]);
+    expect(mundo.corpos).toEqual(["Um", "Dois", "Três"]);
     expect(mundo.ledger.get("principal")).toHaveLength(5);
   });
 });

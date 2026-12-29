@@ -316,9 +316,10 @@ describe("roteiro do dono (15/dez)", () => {
     expect(classificarInboundAngulo("Quero mudar tudo, troca a cor e o logo")).toBe("quer_mudar");
   });
 
-  it("preço antes de ver: dor/link antes; insistiu, link antes do preço", () => {
+  it("preço perguntado: responde direto na primeira, link antes do preço", () => {
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 1, preco_pedido_em: agora }, fatos });
-    expect(bloco).toContain("dor antes do preço");
+    expect(bloco).toContain("link ANTES do preço");
+    expect(bloco).toContain(site);
     const insistiu = blocoDoAngulo({ nomeAgente: "Gabriel", estado: { estado: 1, preco_pedido_em: agora, preco_insistido_em: agora }, fatos });
     expect(insistiu).toContain("link ANTES do preço");
     expect(insistiu).toContain(site);

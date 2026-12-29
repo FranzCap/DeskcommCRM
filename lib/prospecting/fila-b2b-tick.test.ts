@@ -244,10 +244,19 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
   // Recuperação de presos em reserved
   if (s.includes("status = 'reserved'") && s.includes("RETURNING id"))
     return { rows: [], rowCount: 0 };
-  // Teto diário
+  // Teto diário único por telefone: config+canal, depois a contagem.
   if (s.includes("config->>'daily_limit'"))
-    return { rows: [{ daily_limit: String(mocks.dailyLimit) }] };
-  if (s.includes("count(*)::text AS total")) return { rows: [{ total: String(mocks.sentToday) }] };
+    return {
+      rows: [
+        {
+          daily_limit: String(mocks.dailyLimit),
+          channel_session_id: "chan-1",
+          phone_number: "5511999991143",
+          pareado_em: null,
+        },
+      ],
+    };
+  if (s.includes("AS total")) return { rows: [{ total: String(mocks.sentToday) }] };
   // Enqueue do follow-up (legal bases + dedupe + insert)
   if (s.includes("prospecting_legal_bases")) return { rows: [{ id: "lb-1", revoked_at: null }] };
   if (s.includes("SELECT id FROM public.prospecting_queue_items")) return { rows: [] };
@@ -268,7 +277,9 @@ function rotear(sql: string, values?: unknown[]): { rows: unknown[]; rowCount?: 
     return { rows: [{ followup_days: mocks.followupDays }] };
   // O agente da campanha (conserto multi-tenant): lido na ingestão e no envio.
   if (s.includes("FROM public.prospecting_campaigns"))
-    return { rows: mocks.agenteDaCampanha ? [{ config: { agent_id: mocks.agenteDaCampanha } }] : [] };
+    return {
+      rows: mocks.agenteDaCampanha ? [{ config: { agent_id: mocks.agenteDaCampanha } }] : [],
+    };
   // Kanban automático, parte C (item 2): o harness do contato.
   if (s.includes("from lead_state where organization_id"))
     return { rows: mocks.leadStateRow ? [mocks.leadStateRow] : [] };
@@ -391,7 +402,7 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     // A conversa nasce grudada no B2B (degrau de origem do turno).
     const sticky = chamadasCom("active_ai_agent_id");
     expect(sticky).toHaveLength(1);
-    expect(sticky[0]?.values).toEqual(["conv-1", "org-1", B2B]);
+    expect(sticky[0]?.values).toEqual(["conv-1", "org-1", B2B, "camp-1"]);
     // A cadência avançou (UPDATE no lote).
     expect(chamadasCom("UPDATE public.prospecting_send_batches")).toHaveLength(1);
     // O follow-up foi enfileirado (segundo INSERT na fila, com finalidade followup).
@@ -407,12 +418,14 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
     expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
     const envios = vi.mocked(sendMessageHandler).mock.calls;
-    expect(envios).toHaveLength(3);
-    expect(envios.map((e) => (e[2] as { body: string }).body)).toEqual([
+    // Máx. 2 bolhas no código: a 3ª parte junta na 2ª, nada some.
+    expect(envios).toHaveLength(2);
+    const corpos = envios.map((e) => (e[2] as { body: string }).body);
+    expect(corpos[0]).toBe(
       "Boa tarde, tudo bem? Sou o Gabriel. Gostaria de falar com o responsável.",
-      "Vi a Energia Solar no Google: nota 4,8, 132 avaliações. Mas não achei o site de vocês.",
-      "É de propósito ou eu que não achei?",
-    ]);
+    );
+    expect(corpos[1]).toContain("Vi a Energia Solar no Google");
+    expect(corpos[1]).toContain("É de propósito ou eu que não achei?");
     expect((envios[0]?.[1] as { internalMessageId?: string }).internalMessageId).toBe("q-1");
     expect((envios[1]?.[1] as { internalMessageId?: string }).internalMessageId).toBeUndefined();
   });
@@ -454,7 +467,7 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
 
     expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "teto_diario_atingido" });
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
-    const adiados = chamadasCom("SET status = 'pending', next_send_at");
+    const adiados = chamadasCom("attempts = greatest(attempts - 1, 0)");
     expect(adiados).toHaveLength(1);
     expect(new Date(String(adiados[0]?.values?.[2])).getTime()).toBeGreaterThan(AGORA.getTime());
   });
@@ -474,7 +487,7 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "lote_em_pausa_anti_ban" });
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
     expect(vi.mocked(gerarAbordagemDaFila)).not.toHaveBeenCalled();
-    const adiados = chamadasCom("SET status = 'pending', next_send_at");
+    const adiados = chamadasCom("attempts = greatest(attempts - 1, 0)");
     expect(adiados).toHaveLength(1);
     expect(adiados[0]?.values?.[2]).toBe(fimDaPausa.toISOString());
   });
@@ -486,7 +499,7 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
 
     expect(res).toEqual({ processed: false, queueItemId: "q-1", reason: "modelo_indisponivel" });
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
-    const adiados = chamadasCom("SET status = 'pending', next_send_at");
+    const adiados = chamadasCom("attempts = greatest(attempts - 1, 0)");
     expect(adiados).toHaveLength(1);
     const quando = new Date(String(adiados[0]?.values?.[2])).getTime();
     expect(quando).toBeGreaterThan(AGORA.getTime());
@@ -512,7 +525,12 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     // A conversa nasce grudada no agente do tenant 82.
     const sticky = chamadasCom("active_ai_agent_id");
     expect(sticky).toHaveLength(1);
-    expect(sticky[0]?.values).toEqual(["conv-1", "org-1", "17788e21-1f6c-43ad-90d3-d76db3a5f9db"]);
+    expect(sticky[0]?.values).toEqual([
+      "conv-1",
+      "org-1",
+      "17788e21-1f6c-43ad-90d3-d76db3a5f9db",
+      "camp-1",
+    ]);
   });
 
   it("sem agente publicado na org: o item FALHA visível, não volta para a fila", async () => {
@@ -530,7 +548,7 @@ describe("processarItemFilaB2BNoTick — rewire", () => {
     expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
     const falhos = chamadasCom("SET status = $3").filter((c) => c.values?.[2] === "failed");
     expect(falhos.length).toBeGreaterThanOrEqual(1);
-    expect(chamadasCom("SET status = 'pending', next_send_at")).toHaveLength(0);
+    expect(chamadasCom("attempts = greatest(attempts - 1, 0)")).toHaveLength(0);
   });
 
   it("follow-up respondido: o item é CANCELADO, não falho, e o tick não relança", async () => {
@@ -1022,7 +1040,7 @@ describe("processarItemFilaB2BNoTick — fila única (texto fixo do fluxo)", () 
     expect(chamadasCom("INSERT INTO public.prospecting_queue_items")).toHaveLength(0);
   });
 
-  it("teto diário adia o item e estaciona a inscrição (deferred)", async () => {
+  it("follow-up do fluxo sai mesmo com o teto de novas batido (fora do teto)", async () => {
     mocks.item = itemDoFluxo();
     mocks.sentToday = 10;
     mocks.conversation = {
@@ -1035,13 +1053,10 @@ describe("processarItemFilaB2BNoTick — fila única (texto fixo do fluxo)", () 
 
     const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
 
-    expect(res).toMatchObject({ processed: false, reason: "teto_diario_atingido" });
-    expect(vi.mocked(sendMessageHandler)).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ processed: true, status: "sent" });
+    expect(vi.mocked(sendMessageHandler)).toHaveBeenCalled();
     expect(retornoAoFluxo.chamadas).toHaveLength(1);
-    expect(retornoAoFluxo.chamadas[0]?.[4]).toMatchObject({
-      kind: "deferred",
-      reason: "teto_diario_atingido",
-    });
+    expect(retornoAoFluxo.chamadas[0]?.[4]).toMatchObject({ kind: "sent" });
   });
 
   it("falha definitiva no canal devolve skipped (cancela a cadência)", async () => {
