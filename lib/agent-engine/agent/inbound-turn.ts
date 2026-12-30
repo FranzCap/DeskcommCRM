@@ -404,6 +404,7 @@ import { fatosDaOrganizacao } from './fatos-da-organizacao';
 import { traduzir } from '@/lib/i18n/dicionario';
 import { fusoDaOrganizacao } from './fuso-da-org';
 import { blocoDoFeriado, ehFeriadoNacionalNoFuso, lerFeriadoDoTurno } from './feriado-nacional';
+import { lerBlocoDoEstadoAtualDoContato } from './estado-atual-do-contato';
 import { blocosNoIdioma, diretivaDeIdioma, ferramentasNoIdioma } from './idioma-do-turno';
 import type { Idioma } from './idioma-do-turno';
 import { renderAgora } from '@/lib/tempo/agora';
@@ -8298,9 +8299,29 @@ async function executarTurnoDoAgente(
       await lerFeriadoDoTurno(pool, tenantId, clock(), fusoDaOrg, runLog),
       { fechadoEmFeriado: agentConfig?.naoAtenderEmFeriadoNacional === true },
     );
+    // ── O ESTADO ATUAL DA CONTA ─────────────────────────────────────────────
+    //
+    // O guia/oferta enfileirado carrega o estado real no payload
+    // (`context_snapshot`); o turno de RESPOSTA só tinha o histórico — e foi
+    // pelo histórico velho que o agente mandou "gerar o 1º site" para quem já
+    // tinha WhatsApp conectado, 5 sites prontos e o primeiro envio feito
+    // (28/12/2026). Quem conhece o estado grava no contato
+    // (`custom_fields.estado_atual` + `estado_atual_em`); aqui ele é lido
+    // NESTE turno e entra no sufixo por-lead vencendo o histórico. Sem estado
+    // gravado, bloco vazio: silêncio, nunca estado inventado. Prévia sandbox
+    // não lê contato real.
+    const estadoAtualBlock =
+      preview?.kind === 'sandbox'
+        ? ''
+        : await lerBlocoDoEstadoAtualDoContato(pool, tenantId, leadId, (erro) =>
+            runLog.warn('estado atual do contato não lido — turno segue pelo histórico', {
+              error: (erro instanceof Error ? erro.message : String(erro)).slice(0, 120),
+            }),
+          );
     const openingSuffixes = [
       agoraBlock,
       feriadoBlock,
+      estadoAtualBlock,
       matchedSkillsBlock,
       stageHintBlock,
       splitHint,
