@@ -39,7 +39,7 @@ function linhaConversa(sobre: Record<string, unknown> = {}): Record<string, unkn
     assignee_kind: "user",
     assigned_to_user_id: null,
     assigned_at: null,
-    bot_silenced_until: "infinity",
+    bot_silenced_until: null,
     last_handoff_at: min(61),
     last_outbound_at: null,
     status_changed_at: min(61),

@@ -44,7 +44,7 @@ function fakePool(minutosParada: number) {
             assignee_kind: "user",
             assigned_to_user_id: null,
             assigned_at: null,
-            bot_silenced_until: "infinity",
+            bot_silenced_until: null,
             last_handoff_at: min(minutosParada),
             last_outbound_at: null,
             status_changed_at: min(minutosParada),

@@ -88,6 +88,13 @@ export type RetomadaFalha =
    */
   | "contato_sempre_humano"
   /**
+   * Devolução AUTOMÁTICA sobre trava humana ativa (`bot_silenced_until =
+   * 'infinity'` ou `contacts.force_human`): o prazo nunca libera trava
+   * manual/durável — só `#on` pelo celular ou o botão da tela (30/dez/2026,
+   * IA falou por cima do manual). Recusa esperada, estado intacto.
+   */
+  | "trava_humana_ativa"
+  /**
    * A leitura da marca permanente falhou. Fail-closed: sem ler `ai_opt_out` não
    * dá para provar que a devolução é segura, então nada é escrito — mesmo
    * custo de um defeito de banco, e nunca o de devolver um contato que pediu
@@ -189,19 +196,31 @@ export async function devolverAtendimentoAoAgente(
     const contato = contatoData as { ai_opt_out?: boolean; force_human?: boolean } | null;
     if (contato?.ai_opt_out === true) return recusarSempreHumano(input, conv.contact_id);
     travaEstavaLigada = contato?.force_human === true;
+    // (0c) AUTOMÁTICO NUNCA LIBERA TRAVA HUMANA ATIVA (30/dez/2026): quem
+    // respondeu manual pelo celular grava silêncio `infinity` esperando `#on`
+    // ou o botão da tela, e `force_human` é a trava do contato — o cron de
+    // prazo liberou os dois e a IA falou por cima do dono. Antes de qualquer
+    // escrita; o estado volta intacto.
+    if (
+      input.origem?.automatica &&
+      (conv.bot_silenced_until === "infinity" || travaEstavaLigada)
+    ) {
+      return recusarTravaHumanaAtiva(input, conv.contact_id);
+    }
 
     // (0b) A trava que ninguém soltava, AGORA a primeira escrita — e condicionada
     // à marca no MESMO comando. Sem esta linha as outras não servem de nada: os
     // três guards (worker nativo, harness, before-send) leem `force_human`.
     // `ai_opt_out` é NOT NULL, então `= false` é o mesmo que `is not true`.
-    const { data: liberado, error: contatoErr } = await supabase
+    let limparTrava = supabase
       .from("contacts")
       .update({ force_human: false })
       .eq("id", conv.contact_id)
       .eq("organization_id", organizationId)
-      .eq("ai_opt_out", false)
-      .select("id")
-      .maybeSingle();
+      .eq("ai_opt_out", false);
+    // Automático: a trava ligada entre a leitura e a escrita também ganha.
+    if (input.origem?.automatica) limparTrava = limparTrava.eq("force_human", false);
+    const { data: liberado, error: contatoErr } = await limparTrava.select("id").maybeSingle();
     if (contatoErr) {
       logger.error("[escalacao.retomada] force_human não foi limpo", {
         conversation_id: input.conversationId,
@@ -210,7 +229,15 @@ export async function devolverAtendimentoAoAgente(
       return { ok: false, erro: "assignment_conflict", detalhe: contatoErr.message };
     }
     // Zero linhas: a marca foi ligada depois da leitura acima. Nada mais é escrito.
-    if (!liberado) return recusarSempreHumano(input, conv.contact_id);
+    if (!liberado) {
+      return input.origem?.automatica
+        ? recusarTravaHumanaAtiva(input, conv.contact_id)
+        : recusarSempreHumano(input, conv.contact_id);
+    }
+  }
+
+  if (input.origem?.automatica && conv.bot_silenced_until === "infinity") {
+    return recusarTravaHumanaAtiva(input, conv.contact_id);
   }
 
   const jaEstavaComOAgente =
@@ -298,6 +325,11 @@ export async function devolverAtendimentoAoAgente(
     .eq("id", input.conversationId)
     .eq("organization_id", organizationId)
     .is("assigned_to_user_id", null);
+  if (input.origem?.automatica) {
+    // Manual que gravou `infinity` entre a leitura e esta escrita ganha:
+    // o UPDATE automático não casa silêncio infinito.
+    devolucao = devolucao.or("bot_silenced_until.is.null,bot_silenced_until.neq.infinity");
+  }
   if (conferirRelogio) {
     for (const coluna of ["last_handoff_at", "assigned_at", "last_outbound_at"]) {
       devolucao = devolucao.or(`${coluna}.is.null,${coluna}.lte.${corte}`);
@@ -438,6 +470,18 @@ export async function devolverAtendimentoAoAgente(
   });
 
   return { ok: true, conversationId: input.conversationId, jaEstavaComOAgente, continuidade };
+}
+
+function recusarTravaHumanaAtiva(
+  input: { conversationId: string; origem?: OrigemDaRetomada },
+  contactId: string | null,
+): RetomadaResultado {
+  logger.info("[escalacao.retomada] devolução automática recusada: trava humana ativa", {
+    conversation_id: input.conversationId,
+    contact_id: contactId,
+    origem: "automatica",
+  });
+  return { ok: false, erro: "trava_humana_ativa" };
 }
 
 function recusarSempreHumano(

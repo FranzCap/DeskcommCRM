@@ -130,18 +130,18 @@ describe("reabertura com o último atendente e devolução automática ligadas j
     });
     expect(avaliarDevolucao(conversa, sel(agoraMs))).toEqual({
       devolver: false,
-      motivo: "dentro_do_prazo",
+      motivo: "trava_humana_ativa",
     });
   });
 
-  it("controle: passado o prazo sem sinal humano, a mesma linha é devolvida", async () => {
+  it("controle: passado o prazo, a trava 'infinity' continua segurando (só #on/botão solta)", async () => {
     const { contact, conversation } = await episodioAntigoEncerrado();
     await clienteEscreve(contact, conversation);
     const { conversa, agoraMs, sel } = await estado(conversation);
 
     expect(avaliarDevolucao(conversa, sel(agoraMs + (PRAZO_MINUTOS + 1) * 60_000))).toEqual({
-      devolver: true,
-      minutos: PRAZO_MINUTOS,
+      devolver: false,
+      motivo: "trava_humana_ativa",
     });
   });
 });

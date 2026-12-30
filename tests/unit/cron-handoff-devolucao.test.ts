@@ -188,7 +188,7 @@ function conversa(id: string, minutosParada: number): Record<string, unknown> {
     assignee_kind: "user",
     assigned_to_user_id: null,
     assigned_at: null,
-    bot_silenced_until: "infinity",
+    bot_silenced_until: null,
     last_handoff_at: min(minutosParada),
     last_outbound_at: null,
     status_changed_at: min(minutosParada),
@@ -271,6 +271,18 @@ describe("GET /api/v1/cron/handoff-devolucao", () => {
     expect(devolver).not.toHaveBeenCalled();
     const corpo = (await res.json()) as { data: Record<string, number> };
     expect(corpo.data.examinadas).toBe(0);
+  });
+
+  it("trava 'infinity' vencida NÃO é devolvida — manual só solta por #on/botão", async () => {
+    banco.conversations = [
+      { ...conversa(VENCIDA, 600), bot_silenced_until: "infinity" },
+      { ...conversa(RECENTE, 600), contato_trava_humano: true },
+    ];
+    const res = await chamar();
+    expect(res.status).toBe(200);
+    expect(devolver).not.toHaveBeenCalled();
+    const corpo = (await res.json()) as { data: Record<string, number> };
+    expect(corpo.data.devolvidas).toBe(0);
   });
 
   it("nada vencido: nenhuma devolução e nenhuma linha de auditoria", async () => {
