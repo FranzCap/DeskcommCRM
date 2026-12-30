@@ -413,6 +413,11 @@ export const FORA_DA_LISTA: readonly { arquivo: string; motivo: string }[] = [
       "helper privado `toIso` do adaptador `pg` do turno: mesma normalização de borda do irmão acima, para o contrato string de `EnrollmentRow`",
   },
   {
+    arquivo: "lib/prospecting/fila-b2b-regras.ts",
+    motivo:
+      "`adiamentoFinitoDaFila` não lê data de armazenamento: recebe `Date | null` construído no código (gate global da fila B2B, migration 9537) e o `instanceof Date` é a guarda que transforma qualquer outra coisa — `infinity`, string, inválido — em adiamento finito de 24h, nunca em espera eterna",
+  },
+  {
     arquivo: "scripts/demandas-derivadas-de-arquivada.leitura.ts",
     motivo:
       "leitor de PLANILHA (CSV de importação), não de banco: o valor chega string e o `Date` é defensivo para quem chamar com uma célula já convertida",

@@ -178,22 +178,24 @@ beforeAll(() => {
     VALUES ('${CONVERSA_ABORDAGEM}', '${ORG}', '${CONTATO_ABORDAGEM}', '${SESSAO}', 'open', now() - interval '3 days')
     ON CONFLICT (id) DO NOTHING;
 
+    -- Migration 9537: item site_gerado só nasce com o site publicado na
+    -- fonte única (site_url do item) — cada seed abaixo carrega o dele.
     INSERT INTO public.prospecting_queue_items
       (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
        campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
-       legal_basis_id, idempotency_key)
+       legal_basis_id, idempotency_key, site_url)
     VALUES ('${ITEM_RESERVA}', '${ORG}', 2, 'lead-reserva-9523', 'site_gerado', 'abordagem_inicial', 10, 'pending',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO}', '${CONVERSA_RESERVA}',
-            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-reserva')
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-reserva', 'https://example.com/site')
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.prospecting_queue_items
       (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
        campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
-       legal_basis_id, idempotency_key, sent_at)
+       legal_basis_id, idempotency_key, sent_at, site_url)
     VALUES ('${ITEM_ABORDAGEM}', '${ORG}', 2, 'lead-abordagem-9523', 'site_gerado', 'abordagem_inicial', 10, 'sent',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_ABORDAGEM}', '${CONVERSA_ABORDAGEM}',
-            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem', now() - interval '3 days')
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem', now() - interval '3 days', 'https://example.com/site')
     ON CONFLICT (id) DO NOTHING;
   `);
 });
@@ -264,25 +266,25 @@ describe("fila B2B: as colunas de id são uuid, não text (migration 9523)", () 
     INSERT INTO public.prospecting_queue_items
       (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
        campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
-       legal_basis_id, idempotency_key, sent_at)
+       legal_basis_id, idempotency_key, sent_at, site_url)
     VALUES ('${ITEM_ABORDAGEM_HOJE}', '${ORG}', 2, 'lead-hoje-9523', 'site_gerado', 'abordagem_inicial', 10, 'sent',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_HOJE}', '${CONVERSA_HOJE}',
-            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem-hoje', now()),
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem-hoje', now(), 'https://example.com/site'),
            ('${ITEM_ABORDAGEM_ONTEM}', '${ORG}', 2, 'lead-ontem-9523', 'site_gerado', 'abordagem_inicial', 10, 'sent',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_ONTEM}', '${CONVERSA_ONTEM}',
-            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem-ontem', now() - interval '1 day')
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-abordagem-ontem', now() - interval '1 day', 'https://example.com/site')
     ON CONFLICT (id) DO NOTHING;
 
     INSERT INTO public.prospecting_queue_items
       (id, organization_id, tenant_id, lead_id, origin, finalidade, priority, status,
        campaign_id, channel_session_id, agent_id, contact_id, conversation_id,
-       legal_basis_id, idempotency_key)
+       legal_basis_id, idempotency_key, site_url)
     VALUES ('${ITEM_FOLLOWUP_ONTEM}', '${ORG}', 2, 'lead-ontem-9523', 'site_gerado', 'followup', 110, 'pending',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_ONTEM}', '${CONVERSA_ONTEM}',
-            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-followup-ontem'),
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-followup-ontem', 'https://example.com/site'),
            ('${ITEM_FOLLOWUP_HOJE}', '${ORG}', 2, 'lead-hoje-9523', 'site_gerado', 'followup', 110, 'pending',
             '${CAMPANHA}', '${SESSAO}', '${AGENTE}', '${CONTATO_HOJE}', '${CONVERSA_HOJE}',
-            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-followup-hoje')
+            '${BASE_LEGAL}', 'fila-b2b-uuid-9523-followup-hoje', 'https://example.com/site')
     ON CONFLICT (id) DO NOTHING;
     `);
 
