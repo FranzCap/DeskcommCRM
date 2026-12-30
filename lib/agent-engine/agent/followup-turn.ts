@@ -888,7 +888,7 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
 type EnvioFixoDesfecho =
   | { kind: "sent" }
   | { kind: "deferred"; until: Date; reason: string; janelaRegulatoria: boolean }
-  | { kind: "skipped" };
+  | { kind: "skipped"; reason?: string };
 
 /** Quantas mensagens do fim da conversa o turno de retomada lê para achar as falas da equipe. */
 const FALAS_DA_EQUIPE_LIDAS = 8;
@@ -1291,7 +1291,7 @@ async function runFlowDrivenTurn(
       if (desfecho.kind === 'sent') {
         await complete(pool, { jobId:job.id,jobClaim:claimOfJob(job), organizationId: target.tenantId, enrollmentId, nodeId, result: { kind: 'sent' } });
       } else if (desfecho.kind === 'skipped') {
-        await complete(pool,{jobId:job.id,jobClaim:claimOfJob(job),organizationId:target.tenantId,enrollmentId,nodeId,result:{kind:'skipped',reason:'O envio foi recusado pelas regras do atendimento.'}});
+        await complete(pool,{jobId:job.id,jobClaim:claimOfJob(job),organizationId:target.tenantId,enrollmentId,nodeId,result:{kind:'skipped',reason:desfecho.reason ?? 'O envio foi recusado pelas regras do atendimento.'}});
       } else {
         await complete(pool,{jobId:job.id,jobClaim:claimOfJob(job),organizationId:target.tenantId,enrollmentId,nodeId,result:{kind:'deferred',until:desfecho.until,reason:desfecho.reason,janelaRegulatoria:desfecho.janelaRegulatoria}});
       }
@@ -2067,6 +2067,26 @@ async function sendFixedOutbound(
       });
       throw new JobSettledError('envio fixo vetado pelo sink (is_blocked) — job cancelado em definitivo');
     case 'failed':
+      // Recusa DEFINITIVA do canal (número sem WhatsApp, malformado/sem
+      // telefone, conteúdo recusado — `falha-de-envio.ts`): re-tentar só
+      // repete a recusa e queima as tentativas do job (medido: boas-vindas
+      // para número sem WhatsApp retentou 20/20 e morreu). Encerra o passo
+      // em 1 tentativa, com o motivo exato para a inscrição; quem resolve é
+      // número corrigido pelo caminho nativo, sem duplicar o envio.
+      // Transitória (sessão caída, timeout, checker indisponível) segue
+      // lançando: a fila re-tenta espaçado, como sempre.
+      if (outcome.permanente === true) {
+        runLog.info('envio fixo recusado em definitivo pelo canal — passo encerrado sem retry', {
+          kind: outcome.kind,
+        });
+        return {
+          kind: "skipped",
+          reason:
+            'numero_sem_whatsapp_ou_recusa_definitiva: o canal recusou o destino em definitivo ' +
+            '(número sem WhatsApp, malformado ou sem telefone). Sem retry; próximo passo é ' +
+            'pedir o número certo por outro canal, uma vez, e reabrir só com número corrigido.',
+        };
+      }
       throw new Error('envio fixo: CRM marcou o envio como failed — run re-tentado pela fila');
     case 'unavailable':
       throw new Error(`envio fixo: canal indisponível (${outcome.reason}) — run re-tentado pela fila`);
