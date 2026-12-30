@@ -177,7 +177,11 @@ export function fatosDoBrief(
     avaliacoes: texto(c.qtd_avaliacoes),
     concorrenteConferido: conferido,
     concorrenteNaoConferido: conferido ? null : texto(c.concorrente),
-    siteUrl: texto(c.site_url) ?? siteUrlFallback ?? null,
+    // FONTE ÚNICA (gate global, 30/dez): o site do ITEM da fila
+    // (`prospecting_queue_items.site_url`, o publicado) vence a cópia do
+    // card (`custom_fields.site_url`), que pode estar velha ou de outro
+    // tenant. Sem item (turno de resposta), o card continua sendo o fato.
+    siteUrl: texto(siteUrlFallback) ?? texto(c.site_url) ?? null,
     segmento: texto(c.segmento),
     cidade: cidadeLimpa(texto(c.cidade)),
     comentariosResumo: texto(c.comentarios_resumo),

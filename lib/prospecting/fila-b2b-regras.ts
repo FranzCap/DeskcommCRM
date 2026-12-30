@@ -271,3 +271,60 @@ export function calcularFollowUpNaJanela(agora: Date, knobs?: ChannelKnobsJanela
     Number.isInteger(dias) && dias >= 1 && dias <= 30 ? dias : DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP;
   return calcularProximoEnvioNaJanela(agora, diasValidos * 86400, knobs);
 }
+
+/**
+ * GATE GLOBAL DA FILA (30/dez/2026) — vale para todo tenant, toda origem.
+ *
+ * Medido: tenant 6 com 29 sites publicados sem abordagem e 282 leads em
+ * `pendente_wpp` em 32 tenants, sem motivo gravado em lugar nenhum. As
+ * quatro regras que fecham o buraco, num lugar só:
+ *  1. `infinity` proibido: adiamento é sempre finito (piso 1 min, teto
+ *     7 dias) — item adiado para sempre é item morto sem rastro;
+ *  2. motivo obrigatório: todo adiamento/falha grava `last_error` + evento;
+ *  3. rechecagem de WhatsApp antes do envio (no tick, não só no enqueue);
+ *  4. fonte única do site publicado: `prospecting_queue_items.site_url`
+ *     manda; o `custom_fields.site_url` do card é cópia, nunca vence.
+ */
+
+/** Teto de qualquer adiamento da fila: 7 dias. Acima disso é `infinity` disfarçado. */
+export const TETO_ADIAMENTO_FILA_MS = 7 * 24 * 3600 * 1000;
+/** Piso de adiamento: nunca devolve o item para o mesmo tick re-reservar. */
+export const PISO_ADIAMENTO_FILA_MS = 60 * 1000;
+
+/**
+ * O adiamento FINITO que pode ser gravado em `next_send_at`. `null`,
+ * data inválida e `infinity` viram amanhã (rechecagem em 24h, sem rajada:
+ * o tick respeita janela, teto diário e cadência); passado vira o piso;
+ * futuro além do teto é cortado no teto.
+ */
+export function adiamentoFinitoDaFila(ate: Date | null | undefined, agora: Date): Date {
+  const base = agora.getTime();
+  const alvo = ate instanceof Date ? ate.getTime() : Number.NaN;
+  if (!Number.isFinite(alvo)) return new Date(base + 24 * 3600 * 1000);
+  if (alvo <= base) return new Date(base + PISO_ADIAMENTO_FILA_MS);
+  return new Date(Math.min(alvo, base + TETO_ADIAMENTO_FILA_MS));
+}
+
+/** Motivo gravável: nunca vazio — espera sem motivo é o defeito que isto fecha. */
+export function motivoObrigatorioDaFila(motivo: string | null | undefined): string {
+  const limpo = typeof motivo === "string" ? motivo.trim().slice(0, 300) : "";
+  return limpo || "motivo_nao_informado";
+}
+
+/**
+ * Site publicado válido: URL http(s) com host. É a régua do nascimento de
+ * item `site_gerado` — sem site publicado não há abordagem de site, e o
+ * item não nasce para estacionar em `pendente_wpp`.
+ */
+export function sitePublicadoValido(siteUrl: string | null | undefined): string | null {
+  const texto = typeof siteUrl === "string" ? siteUrl.trim() : "";
+  if (!texto) return null;
+  try {
+    const url = new URL(texto);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (!url.hostname.includes(".")) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
