@@ -93744,13 +93744,16 @@ revoke all on public.fralib_tenant_settings from anon, authenticated, public;
 
 grant select, insert, update, delete on public.fralib_tenant_settings to service_role;
 
+-- Bloco ÚNICO desta constraint (9519; vocabulário final com 'deferred' da
+-- 9537): uma constraint, um bloco — migration que amplia vocabulário edita
+-- aqui, nunca reconstrói no apêndice dela.
 alter table public.prospecting_queue_events
   drop constraint if exists prospecting_queue_events_event_type_check;
 alter table public.prospecting_queue_events
   add constraint prospecting_queue_events_event_type_check
     check (event_type in (
       'created', 'legal_basis_registered', 'reserved', 'sent', 'failed',
-      'blocked_lgpd', 'optout', 'revoked', 'cancelled',
+      'blocked_lgpd', 'optout', 'revoked', 'cancelled', 'deferred',
       'ponte_kanban_enviada', 'ponte_kanban_falhou'
     ));
 
@@ -94287,15 +94290,9 @@ update public.prospecting_queue_items
    and nullif(trim(coalesce(texto_fixo, '')), '') is null
    and nullif(trim(coalesce(site_url, '')), '') is null;
 
-alter table public.prospecting_queue_events
-  drop constraint if exists prospecting_queue_events_event_type_check;
-alter table public.prospecting_queue_events
-  add constraint prospecting_queue_events_event_type_check
-    check (event_type in (
-      'created', 'legal_basis_registered', 'reserved', 'sent', 'failed',
-      'blocked_lgpd', 'optout', 'revoked', 'cancelled', 'deferred',
-      'ponte_kanban_enviada', 'ponte_kanban_falhou'
-    ));
+-- O vocabulário de event_type ganha 'deferred' nesta migration, mas aqui
+-- ele NÃO é reconstruído: o bloco único da constraint (9519, acima) já
+-- carrega o vocabulário final — uma constraint, um bloco.
 
 do $$
 begin
