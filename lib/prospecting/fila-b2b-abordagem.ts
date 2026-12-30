@@ -294,7 +294,7 @@ function montarBriefDaAbordagem(
       fatos: {
         ...dados.fatos,
         empresa: nomeEmpresa,
-        siteUrl: dados.fatos.siteUrl ?? input.siteUrl,
+        siteUrl: input.siteUrl ?? dados.fatos.siteUrl,
       },
       variante,
     }),
@@ -509,7 +509,7 @@ export async function gerarAbordagemDaFila(
     fatos: {
       ...dados.fatos,
       empresa: input.indicacao?.empresa ?? dados.nomeEmpresa,
-      siteUrl: dados.fatos.siteUrl ?? input.siteUrl,
+      siteUrl: input.siteUrl ?? dados.fatos.siteUrl,
     },
     variante,
     linkAutorizado: Boolean(

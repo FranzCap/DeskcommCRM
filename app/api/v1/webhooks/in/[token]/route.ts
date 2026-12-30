@@ -18,6 +18,7 @@ import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getRequestPool } from "@/lib/agent-engine/db/request-pool";
 import { enfileirarItemFilaB2B } from "@/lib/prospecting/fila-b2b-store";
+import { notificarEventoDaPonte } from "@/lib/prospecting/ponte-kanban-fralib";
 import { resolverIdentidadeFralib } from "@/lib/prospecting/identidade-fralib";
 import { createLeadHandler, moveLeadHandler, updateLeadHandler } from "@/app/api/v1/leads/_handler";
 import type { HandlerCtx } from "@/lib/api/handlers/types";
@@ -562,7 +563,15 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
     } catch {
       return;
     }
-    if (!siteUrlValida) return;
+    if (!siteUrlValida) {
+      // MOTIVO OBRIGATÓRIO (gate global): site_ready que não vira item
+      // deixa rastro nomeado — silêncio aqui era `pendente_wpp` eterno.
+      logger.warn("[webhook.in] site_ready sem site_url válido; item não criado", {
+        organization_id: source.organization_id, lead_id: leadId, request_id: requestId,
+        motivo: "site_url_invalida",
+      });
+      return;
+    }
 
     const tenantId = typeof source.fila_b2b_tenant_id === "number" ? source.fila_b2b_tenant_id : null;
     const campaignId = typeof source.fila_b2b_campaign_id === "string" ? source.fila_b2b_campaign_id : null;
@@ -570,7 +579,15 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       typeof source.fila_b2b_channel_session_id === "string" ? source.fila_b2b_channel_session_id : null;
     const agentId = typeof source.fila_b2b_agent_id === "string" ? source.fila_b2b_agent_id : null;
 
-    if (!tenantId || !campaignId || !channelSessionId || !leadContactId) return;
+    if (!tenantId || !campaignId || !channelSessionId || !leadContactId) {
+      logger.warn("[webhook.in] site_ready sem destino completo; item não criado", {
+        organization_id: source.organization_id, lead_id: leadId, request_id: requestId,
+        motivo: "destino_incompleto",
+        tem_tenant: Boolean(tenantId), tem_campanha: Boolean(campaignId),
+        tem_sessao: Boolean(channelSessionId), tem_contato: Boolean(leadContactId),
+      });
+      return;
+    }
 
     try {
       const { data: convExistente } = await admin
@@ -597,9 +614,15 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
         conversationId = convNova?.id ?? null;
       }
 
-      if (!conversationId) return;
+      if (!conversationId) {
+        logger.warn("[webhook.in] site_ready sem conversa; item não criado", {
+          organization_id: source.organization_id, lead_id: leadId, request_id: requestId,
+          motivo: "conversa_ausente",
+        });
+        return;
+      }
 
-      await enfileirarItemFilaB2B(getRequestPool(), {
+      const enfileirado = await enfileirarItemFilaB2B(getRequestPool(), {
         organizationId: source.organization_id,
         tenantId,
         leadId,
@@ -614,6 +637,22 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
         conversationId,
         siteUrl: siteUrlValida,
       });
+      if (!enfileirado.created && enfileirado.reason !== "duplicate_idempotency_key" && enfileirado.reason !== "duplicate_lead_campaign_active") {
+        logger.warn("[webhook.in] site_ready recusado na fila; motivo registrado", {
+          organization_id: source.organization_id, lead_id: leadId, request_id: requestId,
+          motivo: enfileirado.reason ?? "motivo_nao_informado",
+        });
+        // Número sem WhatsApp: o card sai de `pendente_wpp` já no
+        // nascimento, não só quando um envio falha depois.
+        if (enfileirado.reason === "sem_whatsapp") {
+          void notificarEventoDaPonte(
+            getRequestPool(),
+            source.organization_id as string,
+            { crmLeadId: leadId },
+            { tipo: "numero_sem_whatsapp" },
+          ).catch(() => {});
+        }
+      }
     } catch (err) {
       logger.warn("[webhook.in] falha ao enfileirar site_ready na Fila B2B", {
         organization_id: source.organization_id,

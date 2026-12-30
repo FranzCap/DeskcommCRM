@@ -25,6 +25,9 @@ import {
   janelaEnvioAbertaSaoPaulo,
   calcularProximoEnvioNaJanela,
   calcularFollowUpNaJanela,
+  adiamentoFinitoDaFila,
+  motivoObrigatorioDaFila,
+  sitePublicadoValido,
   DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP,
   garantirMinutoESegundoDiferentes,
   type ChannelKnobsJanela,
@@ -362,6 +365,22 @@ export async function enfileirarItemFilaB2B(
     input.origin === "site_gerado" ? resolucaoIdentidade.identidade : null;
 
   const finalidade: FinalidadeFilaB2B = input.finalidade ?? "abordagem_inicial";
+
+  // GATE GLOBAL (30/dez): `site_gerado` só nasce com o site PUBLICADO na
+  // fonte única (`site_url` do item) e adiamento só finito. Sem isso o
+  // item estacionava em `pendente_wpp` sem motivo (282 leads, 32 tenants).
+  const sitePublicado = sitePublicadoValido(input.siteUrl);
+  if (input.origin === "site_gerado" && !input.textoFixo && !sitePublicado) {
+    logger.warn("[fila-b2b] site_gerado sem site publicado; item recusado", {
+      request_id: input.requestId, tenant_id: input.tenantId,
+      organization_id: input.organizationId, etapa: "ingestao",
+      status: "rejected_site_url_ausente",
+    });
+    return { created: false, queueItemId: null, legalBasisId: null, reason: "site_url_ausente_ou_invalida" };
+  }
+  if (input.nextSendAt && !Number.isFinite(input.nextSendAt.getTime())) {
+    return { created: false, queueItemId: null, legalBasisId: null, reason: "next_send_at_invalido" };
+  }
   const idempotencyKey =
     input.idempotencyKey ??
     gerarIdempotencyKey(input.tenantId, input.origin, input.leadId, finalidade);
@@ -613,7 +632,7 @@ export async function enfileirarItemFilaB2B(
         agentId,
         input.contactId ?? null,
         input.conversationId ?? null,
-        input.siteUrl ?? null,
+        sitePublicado ?? input.siteUrl ?? null,
         legalBasis.id,
         idempotencyKey,
         input.nextSendAt ? input.nextSendAt.toISOString() : null,
@@ -1281,6 +1300,7 @@ export async function registrarEnvioAceitoFilaB2B(
   await pool.query(
     `UPDATE public.prospecting_queue_items
      SET status = 'sent',
+         last_error = NULL,
          external_id = $3,
          sent_at = now(),
          updated_at = now()
@@ -1365,12 +1385,20 @@ export async function marcarStatusFilaB2B(
   requestId: string,
   extraPayload?: Record<string, unknown>,
 ): Promise<void> {
+  // MOTIVO OBRIGATÓRIO (gate global): status terminal grava o porquê em
+  // `last_error` (não só no evento); `sent`/`replied` limpam o motivo.
+  const bruto = extraPayload?.erro ?? extraPayload?.motivo ?? extraPayload?.reason;
+  const motivo =
+    status === "sent" || status === "replied"
+      ? null
+      : motivoObrigatorioDaFila(typeof bruto === "string" ? bruto : status);
   await pool.query(
     `UPDATE public.prospecting_queue_items
      SET status = $3,
+         last_error = $4,
          updated_at = now()
      WHERE id = $1 AND organization_id = $2`,
-    [queueItemId, organizationId, status],
+    [queueItemId, organizationId, status, motivo],
   );
   await pool.query(
     `INSERT INTO public.prospecting_queue_events (organization_id, queue_item_id, event_type, request_id, payload)
@@ -1427,6 +1455,11 @@ export async function validarEnvioItemFilaB2B(
 ): Promise<void> {
   if (!item.campaign_id || !item.contact_id || !item.conversation_id || !item.channel_session_id) {
     throw new ProspectingError("dados_de_envio_incompletos", 409);
+  }
+  // FONTE ÚNICA (gate global): abordagem de site sem o site publicado no
+  // item não sai — falha visível do item, nunca espera sem motivo.
+  if (item.origin === "site_gerado" && !item.texto_fixo && !sitePublicadoValido(item.site_url)) {
+    throw new ProspectingError("site_url_ausente", 409, "candidato");
   }
 
   const [campaign, contact, conversation, organizacao, fonteFila, estadoDoLead] = await Promise.all(
@@ -1603,18 +1636,78 @@ async function devolverItemSemQueimarTentativa(
   organizationId: string,
   itemId: string,
   ate: Date | null,
+  motivo: string,
+  requestId: string,
+  agora: Date = new Date(),
 ): Promise<void> {
+  // GATE GLOBAL: adiamento finito (nunca `infinity`), com motivo gravado
+  // no item (`last_error`) e evento `deferred` — espera nomeada, sempre.
+  const proxima = adiamentoFinitoDaFila(ate, agora);
+  const motivoGravado = motivoObrigatorioDaFila(motivo);
   await pool.query(
     `UPDATE public.prospecting_queue_items
         SET status = 'pending',
             attempts = greatest(attempts - 1, 0),
-            next_send_at = coalesce($3::timestamptz, next_send_at),
+            next_send_at = $3::timestamptz,
+            last_error = $4,
             updated_at = now()
       WHERE id = $1 AND organization_id = $2`,
-    [itemId, organizationId, ate ? ate.toISOString() : null],
+    [itemId, organizationId, proxima.toISOString(), motivoGravado],
   );
+  await pool
+    .query(
+      `INSERT INTO public.prospecting_queue_events (organization_id, queue_item_id, event_type, request_id, payload)
+       VALUES ($1, $2, 'deferred', $3, $4::jsonb)`,
+      [
+        organizationId,
+        itemId,
+        requestId,
+        JSON.stringify({ motivo: motivoGravado, proxima_tentativa: proxima.toISOString() }),
+      ],
+    )
+    .catch(() => {});
 }
 
+/**
+ * Cura dos itens já estacionados em `infinity` (gate global): voltam a
+ * ser elegíveis em 24h, com motivo — sem rajada (janela/teto/cadência do
+ * tick continuam mandando). Roda por organização no tick; a migration
+ * 9537 faz a mesma cura de uma vez e barra `infinity` novo no banco.
+ */
+async function curarAdiamentosInfinitos(
+  pool: pg.Pool,
+  organizationId: string,
+): Promise<void> {
+  await pool
+    .query(
+      `UPDATE public.prospecting_queue_items
+          SET next_send_at = now() + interval '24 hours',
+              last_error = 'adiamento_infinito_corrigido',
+              updated_at = now()
+        WHERE organization_id = $1 AND status = 'pending'
+          AND next_send_at = 'infinity'::timestamptz`,
+      [organizationId],
+    )
+    .catch(() => {});
+}
+
+/** Avisa a FraLib que o número não tem WhatsApp (card sai de `pendente_wpp`). */
+function avisarSemWhatsappNaPonte(
+  pool: pg.Pool,
+  organizationId: string,
+  item: { id: string; lead_id: string },
+  requestId: string,
+): void {
+  void (async () => {
+    const resultado = await notificarEventoDaPonte(
+      pool,
+      organizationId,
+      { crmLeadId: item.lead_id, queueItemId: item.id },
+      { tipo: "numero_sem_whatsapp" },
+    );
+    await registrarRastroDaPonte(pool, organizationId, item.id, requestId, resultado.ok, "sem_whatsapp");
+  })().catch(() => {});
+}
 export async function processarItemFilaB2BNoTick(
   pool: pg.Pool,
   organizationId: string,
@@ -1639,6 +1732,7 @@ export async function processarItemFilaB2BNoTick(
 
   // 2. Recuperação de itens pendurados em reserved há mais de 10 minutos
   await recuperarItensPresosEmReserved(pool, organizationId, 10).catch(() => 0);
+  await curarAdiamentosInfinitos(pool, organizationId);
 
   const client = await pool.connect();
   let item: ReservedQueueItem | null = null;
@@ -1668,7 +1762,7 @@ export async function processarItemFilaB2BNoTick(
 
     if (batchState.pauseUntil && batchState.pauseUntil > agora) {
       // Em pausa de lote: devolve o item para pending com next_send_at
-      await devolverItemSemQueimarTentativa(pool, organizationId, item.id, batchState.pauseUntil);
+      await devolverItemSemQueimarTentativa(pool, organizationId, item.id, batchState.pauseUntil, "lote_em_pausa_anti_ban", requestId, agora);
       await retornarAoFluxo(
         pool,
         item,
@@ -1680,7 +1774,7 @@ export async function processarItemFilaB2BNoTick(
 
     if (batchState.nextSendAt && batchState.nextSendAt > agora) {
       // Em intervalo entre mensagens: devolve para pending com next_send_at
-      await devolverItemSemQueimarTentativa(pool, organizationId, item.id, batchState.nextSendAt);
+      await devolverItemSemQueimarTentativa(pool, organizationId, item.id, batchState.nextSendAt, "intervalo_entre_mensagens_anti_ban", requestId, agora);
       await retornarAoFluxo(
         pool,
         item,
@@ -1709,6 +1803,27 @@ export async function processarItemFilaB2BNoTick(
       await assertServiceBoundarySupabase(admin, boundary);
 
       await validarEnvioItemFilaB2B(admin, item);
+
+      // RECHECAGEM DE WHATSAPP (gate global): a checagem do nascimento é
+      // fail-open e envelhece; antes de gastar modelo/envio, pergunta de
+      // novo ao canal. `false` é resposta: item falha visível e o card
+      // sai de `pendente_wpp` pela ponte. `null` (não deu para saber)
+      // segue como antes — o canal decide no envio. Uma consulta por
+      // item reservado, no ritmo da cadência: sem rajada.
+      const temWhatsappAgora = await telefoneDoContatoTemWhatsapp(
+        pool,
+        organizationId,
+        item.contact_id,
+        item.channel_session_id,
+      );
+      if (temWhatsappAgora === false) {
+        await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
+          erro: "numero_sem_whatsapp",
+        });
+        avisarSemWhatsappNaPonte(pool, organizationId, item, requestId);
+        await retornarAoFluxo(pool, item, { kind: "skipped", reason: "numero_sem_whatsapp" }, requestId);
+        return { processed: true, queueItemId: item.id, status: "failed", reason: "numero_sem_whatsapp" };
+      }
 
       // O AGENTE VEM DA CAMPANHA (conserto multi-tenant): o SDR é o do
       // próprio tenant (`config.agent_id` da campanha do item); sem agente
@@ -1761,7 +1876,7 @@ export async function processarItemFilaB2BNoTick(
           : await tetoDiarioAtingido(pool, organizationId, item.campaign_id);
       if (teto.atingido) {
         const proximaJanela = calcularProximoEnvioNaJanela(agora, 12 * 3600, janela);
-        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, proximaJanela);
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, proximaJanela, "teto_diario_atingido", requestId, agora);
         logger.info("[fila-b2b] teto diário da campanha atingido; item adiado", {
           organization_id: organizationId,
           queue_item_id: item.id,
@@ -1870,7 +1985,7 @@ export async function processarItemFilaB2BNoTick(
           };
         }
         const adiado = calcularProximoEnvioNaJanela(agora, 900, janela);
-        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, adiado);
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, adiado, "modelo_indisponivel", requestId, agora);
         logger.info("[fila-b2b] abordagem não gerada; item adiado 15 min", {
           organization_id: organizationId,
           queue_item_id: item.id,
@@ -1955,24 +2070,7 @@ export async function processarItemFilaB2BNoTick(
         // stage (PR do vocabulário no fralib-core), o 422 só registra e
         // segue — o item já está `failed` com o motivo, com ou sem ponte.
         if (motivo === "numero_sem_whatsapp") {
-          const idDoItem = item.id;
-          const leadDoItem = item.lead_id;
-          void (async () => {
-            const resultado = await notificarEventoDaPonte(
-              pool,
-              organizationId,
-              { crmLeadId: leadDoItem, queueItemId: idDoItem },
-              { tipo: "numero_sem_whatsapp" },
-            );
-            await registrarRastroDaPonte(
-              pool,
-              organizationId,
-              idDoItem,
-              requestId,
-              resultado.ok,
-              "sem_whatsapp",
-            );
-          })().catch(() => {});
+          avisarSemWhatsappNaPonte(pool, organizationId, item, requestId);
         }
         await retornarAoFluxo(pool, item, { kind: "skipped", reason: motivo }, requestId);
         return { processed: true, queueItemId: item.id, status: "failed", reason: motivo };
@@ -1985,12 +2083,7 @@ export async function processarItemFilaB2BNoTick(
       // tentativa, sem avançar a cadência, sem agendar follow-up. Só `sent`,
       // `delivered` e `read` contam como envio aceito.
       if (msg.status !== "sent" && msg.status !== "delivered" && msg.status !== "read") {
-        await devolverItemSemQueimarTentativa(
-          pool,
-          organizationId,
-          item.id,
-          new Date(agora.getTime() + 5 * 60_000),
-        );
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, new Date(agora.getTime() + 5 * 60_000), "mensagem_em_fila_no_canal", requestId, agora);
         logger.warn("[fila-b2b] mensagem ficou em fila no canal; item devolvido a pending", {
           organization_id: organizationId,
           queue_item_id: item.id,
@@ -2232,7 +2325,7 @@ export async function processarItemFilaB2BNoTick(
         // Freio preventivo: o número está em risco e o proativo pausou na
         // porta de envio. Item volta a pending e adia até a retomada — sem
         // marcar failed nem queimar a abordagem.
-        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, err.liberaEm).catch(
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, err.liberaEm, `freio_preventivo:${err.motivo}`, requestId, agora).catch(
           () => {},
         );
         await retornarAoFluxo(
@@ -2247,12 +2340,7 @@ export async function processarItemFilaB2BNoTick(
         // Organização parada: a porta de saída lança ANTES de qualquer envio.
         // O item volta a 'pending' sem contar tentativa nem registrar 'failed',
         // para que possa ser enviado normalmente quando a organização for reativada.
-        await devolverItemSemQueimarTentativa(
-          pool,
-          organizationId,
-          item.id,
-          new Date(agora.getTime() + 24 * 3600_000),
-        ).catch(() => {});
+        await devolverItemSemQueimarTentativa(pool, organizationId, item.id, new Date(agora.getTime() + 24 * 3600_000), "organizacao_nao_operante", requestId, agora).catch(() => {});
         await retornarAoFluxo(
           pool,
           item,
@@ -2300,12 +2388,7 @@ export async function processarItemFilaB2BNoTick(
           )
           .catch(() => ({ rows: [] as Array<{ status: string }> }));
         if (campanha.rows[0]?.status === "paused") {
-          await devolverItemSemQueimarTentativa(
-            pool,
-            organizationId,
-            item.id,
-            new Date(agora.getTime() + 24 * 3600_000),
-          ).catch(() => {});
+          await devolverItemSemQueimarTentativa(pool, organizationId, item.id, new Date(agora.getTime() + 24 * 3600_000), "campanha_pausada", requestId, agora).catch(() => {});
           logger.info("[fila-b2b] campanha pausou no meio do envio; item devolvido a pending", {
             organization_id: organizationId,
             queue_item_id: item.id,
