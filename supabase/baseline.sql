@@ -94246,3 +94246,14 @@ where a.experiment = 'sdr_ab_saturacao_20261222'
 group by a.tenant_id, a.variant;
 
 revoke all on public.sdr_ab_relatorio from public, anon, authenticated;
+-- 9534: experimento SDR — grant do servidor e search_path fixo --------------
+grant select, insert, update on public.sdr_experiment_assignments to service_role;
+grant select, insert, update on public.sdr_experiment_events to service_role;
+alter function public.sdr_ab_prompt_fato(text) set search_path = '';
+alter function public.sdr_ab_prompt_b(text) set search_path = '';
+
+-- 9536: experimento SDR — gatilho não precisa de EXECUTE --------------------
+revoke execute on function public.sdr_ab_lead_after_update() from public, anon, authenticated;
+revoke execute on function public.sdr_ab_message_after_insert() from public, anon, authenticated;
+revoke execute on function public.sdr_ab_queue_after_update() from public, anon, authenticated;
+revoke execute on function public.sdr_ab_queue_before_insert() from public, anon, authenticated;
