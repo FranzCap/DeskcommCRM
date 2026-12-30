@@ -36,6 +36,7 @@
  * por uma origem elegível (webhook do Respondi, match de campanha, ação de
  * automação, retomada manual pela tela) e dentro da janela de validade.
  */
+import { AI_GATE_LEAD_SITE } from "./lead-site";
 import { AI_GATE_PRE_GO_LIVE, contatoPodeTestar } from "./pre-go-live";
 import { ehContatoInterno } from "@/lib/contacts/tags-internas";
 import { ehContatoDaEquipe } from "@/lib/contacts/tags-da-equipe";
@@ -98,6 +99,15 @@ export interface EstadoDeElegibilidade {
    * nos dois transportes (pg e supabase) e nos guards de envio, pela mesma regra.
    */
   aiOptOut: boolean;
+  /** `contacts.is_personal`: conversa pessoal marcada nunca vira atendimento da IA. */
+  contatoPessoal?: boolean;
+  /**
+   * `ai_gate_mode='lead_site'`: só responde lead de prospecção com site
+   * gerado. Vence inclusive `ai_gate='open'` gravado por engano.
+   */
+  leadSiteAtivo?: boolean;
+  /** Prova fila/card com identidade e site gerado já resolvida pelo loader. */
+  leadSiteElegivel?: boolean;
   /** `conversations.bot_silenced_until` (ou o da conversa em questão). `'infinity'` do Postgres vira `Infinity`. */
   botSilencedUntil: Date | number | null;
   /** `conversations.assignee_kind` — `'user'` = uma pessoa é a dona do thread. */
@@ -152,6 +162,9 @@ export type MotivoDeElegibilidade =
   | "gate_aberto"
   | "force_human"
   | "ai_opt_out"
+  | "contato_pessoal"
+  | "lead_site"
+  | "fora_da_lista_lead_site"
   | "conversa_silenciada"
   | "conversa_de_humano"
   | "contato_interno"
@@ -214,6 +227,9 @@ export function decidirElegibilidade(e: EstadoDeElegibilidade): DecisaoDeElegibi
   if (e.aiOptOut) {
     return { permite: false, motivo: "ai_opt_out", bloqueioPorAllowlist: false };
   }
+  if (e.contatoPessoal === true) {
+    return { permite: false, motivo: "contato_pessoal", bloqueioPorAllowlist: false };
+  }
   if (silenciadoAgora(e.botSilencedUntil, e.agora)) {
     return { permite: false, motivo: "conversa_silenciada", bloqueioPorAllowlist: false };
   }
@@ -242,6 +258,15 @@ export function decidirElegibilidade(e: EstadoDeElegibilidade): DecisaoDeElegibi
         bloqueioPorAllowlist: false,
       };
     }
+  }
+
+  // Lead/site é a régua mais estreita: carimbo, campanha, histórico, saída
+  // anterior e lista de teste não autorizam. Só a prova fila/card autoriza.
+  // Ela vence até `ai_gate='open'`: configuração parcial nunca abre o número.
+  if (e.leadSiteAtivo === true) {
+    return e.leadSiteElegivel === true
+      ? { permite: true, motivo: "lead_site", bloqueioPorAllowlist: false }
+      : { permite: false, motivo: "fora_da_lista_lead_site", bloqueioPorAllowlist: true };
   }
 
   if (e.modo === "open") {
@@ -338,6 +363,10 @@ export function montarEstadoDeElegibilidade(raw: {
    * coluna falha no typecompile em vez de virar uma devolução em verde.
    */
   aiOptOut: unknown;
+  /** `contacts.is_personal` cru; ausente falha fechado só para a marca, não para o canal. */
+  contatoPessoal?: unknown;
+  /** Prova lead/site já resolvida pelo loader; ausente = fora da lista. */
+  leadSiteElegivel?: unknown;
   assigneeKind: string | null;
   /**
    * `conversations.metadata` cru. Obrigatório como CHAVE, igual a `forceHuman`:
@@ -380,6 +409,9 @@ export function montarEstadoDeElegibilidade(raw: {
     contatoInterno: ehContatoInterno(raw.contactTags, tagsInternasDaOrg(raw.orgSettings)),
     contatoDaEquipe: ehContatoDaEquipe(raw.contactTags, tagsDaEquipeDaOrg(raw.orgSettings)),
     aiOptOut: raw.aiOptOut === true,
+    contatoPessoal: raw.contatoPessoal === true,
+    leadSiteAtivo: raw.aiGateMode === AI_GATE_LEAD_SITE,
+    leadSiteElegivel: raw.leadSiteElegivel === true,
     botSilencedUntil: normalizarInstante(raw.botSilencedUntil),
     assigneeKind: raw.assigneeKind,
     iaComDono: lerModoIaComDono(raw.metadataDaConversa),

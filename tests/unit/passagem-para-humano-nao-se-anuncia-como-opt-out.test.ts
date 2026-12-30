@@ -194,10 +194,12 @@ describe("#3310 · 1+2 — o gate separa a passagem para a equipe do opt-out rea
     const src = semComentarios(fonte("lib", "agent-engine", "guardrails", "before-send.ts"));
     // O predicado do STOP continua o da main — com a etiqueta interna do #2353
     // (a decisão não mudou)…
-    expect(src).toMatch(/is_blocked or force_human or is_personal or ai_opt_out or i\.contato_interno\) as stopped/);
+    expect(src).toMatch(
+      /contacts\.is_blocked or contacts\.force_human or contacts\.is_personal\s+or contacts\.ai_opt_out or i\.contato_interno or ls\.fora_da_lista\) as stopped/,
+    );
     // …e a segunda coluna é o que distingue o handoff do opt-out.
     expect(src).toMatch(
-      /force_human and not \(is_blocked or is_personal or ai_opt_out\)\) as stop_por_handoff/,
+      /contacts\.force_human and not \(contacts\.is_blocked or contacts\.is_personal or contacts\.ai_opt_out\)\) as stop_por_handoff/,
     );
   });
 });

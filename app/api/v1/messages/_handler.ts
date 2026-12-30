@@ -31,6 +31,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ApiError } from "@/lib/api/types";
 import { decidirPreGoLiveDoCanalViaSupabase } from "@/lib/ai/elegibilidade/consulta-pre-go-live";
+import {
+  contatoEhLeadSiteSupabase,
+  exigeLeadSite,
+} from "@/lib/ai/elegibilidade/lead-site";
 import { lerModoIaComDono } from "@/lib/ai/elegibilidade/ia-com-dono";
 import type { Actor, HandlerCtx } from "@/lib/api/handlers/types";
 import { audit, isServiceRoleConfigured } from "@/lib/audit";
@@ -617,7 +621,9 @@ export async function sendMessageHandler(
   // gate antes da suspensão. O erro é terminal (`terminal: true`).
   await assertOrgOperante(supabase, ctx.organization_id);
   if (ctx.prospectingDelivery) await assertProspectingDelivery(supabase, ctx.prospectingDelivery);
-  if (ctx.meetingDelivery) await assertMeetingDeliverySupabase(supabase, ctx.meetingDelivery);
+  const meetingPolicy = ctx.meetingDelivery
+    ? await assertMeetingDeliverySupabase(supabase, ctx.meetingDelivery)
+    : null;
   if (ctx.approvedReply) await assertApprovedReplySupabase(supabase, ctx.approvedReply);
   if (ctx.agentOperation) await assertAgentOperationDoTurnoSupabase(supabase, ctx.agentOperation);
   if (ctx.proactiveContext) await assertAgendaEffectSupabase(supabase, ctx.proactiveContext);
@@ -637,7 +643,7 @@ export async function sendMessageHandler(
   // envio com 42703. Sem a coluna, nada está arquivado — e a consulta sem ela é a
   // consulta certa (ver lib/channels/archived).
   const convSelect = (comArchived: boolean) =>
-    `id, organization_id, status, contact_id, channel_session_id, is_group, group_chat_id, bot_silenced_until, assigned_to_user_id, assignee_kind, metadata, provider_conversation_id, last_inbound_at, contacts:contact_id(phone_number, wa_identity, wa_lid, social_identity, is_blocked, is_personal, personal_owner_user_id), channel_sessions:channel_session_id(${CHANNEL_SESSION_REF_COLUMNS}, status, metadata${comArchived ? `, ${ARCHIVED_AT}` : ""})`;
+    `id, organization_id, status, contact_id, channel_session_id, is_group, group_chat_id, bot_silenced_until, assigned_to_user_id, assignee_kind, metadata, provider_conversation_id, last_inbound_at, contacts:contact_id(phone_number, wa_identity, wa_lid, social_identity, is_blocked, is_personal, personal_owner_user_id), organizations:organization_id(slug), channel_sessions:channel_session_id(${CHANNEL_SESSION_REF_COLUMNS}, status, metadata${comArchived ? `, ${ARCHIVED_AT}` : ""})`;
   //
   // O filtro por `organization_id` NÃO é redundância com a RLS — é a única
   // proteção que existe na metade dos chamadores. Este handler é a porta de
@@ -714,6 +720,7 @@ export async function sendMessageHandler(
        */
       personal_owner_user_id?: string | null;
     } | null;
+    organizations?: { slug?: string | null } | null;
     channel_sessions: (ChannelSessionRef & { status: string; metadata?: Record<string, unknown> | null; archived_at?: string | null }) | null;
   };
   const c = conv as unknown as Joined;
@@ -758,6 +765,43 @@ export async function sendMessageHandler(
         undefined,
         ctx.requestId,
         traduzir("Contato marcado como pessoal.", ctx.idioma ?? "pt-BR"),
+      );
+    }
+  }
+
+  // Tenant SDR/lead-site: porta final de todo envio automático. Fora da lista
+  // com site gerado, zero resposta — automação, texto fixo, campanha e token
+  // incluídos. Humano manual, resposta aprovada por humano e comando humano
+  // de reunião não são resposta do agente e seguem o caminho próprio.
+  if (
+    ctx.actor.type !== "user" &&
+    !ctx.approvedReply &&
+    meetingPolicy?.humanCommand !== true &&
+    exigeLeadSite(c.organizations?.slug, c.channel_sessions?.metadata)
+  ) {
+    let elegivel: boolean;
+    try {
+      elegivel = await contatoEhLeadSiteSupabase(supabase, {
+        organizationId: ctx.organization_id,
+        contactId: c.contact_id,
+        slug: c.organizations?.slug ?? null,
+      });
+    } catch {
+      throw new ApiError(
+        503,
+        "fora_da_lista_lead_site_indisponivel",
+        undefined,
+        ctx.requestId,
+        "Não foi possível conferir a lista de leads com site gerado. Nada foi enviado.",
+      );
+    }
+    if (!elegivel) {
+      throw new ApiError(
+        403,
+        "fora_da_lista_lead_site",
+        undefined,
+        ctx.requestId,
+        "Contato fora da lista de prospecção com site gerado.",
       );
     }
   }

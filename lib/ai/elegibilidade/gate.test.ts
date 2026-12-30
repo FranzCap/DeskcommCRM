@@ -208,6 +208,46 @@ describe("decidirElegibilidade — gate 'allowlist' (deny by default)", () => {
   });
 });
 
+describe("decidirElegibilidade — lead/site", () => {
+  it("fora da lista bloqueia mesmo com gate aberto, carimbo e lista de teste", () => {
+    const d = decidirElegibilidade({
+      ...base,
+      modo: "open",
+      leadSiteAtivo: true,
+      leadSiteElegivel: false,
+      aiAuthorizedAt: AGORA,
+      numeroDeTesteAutorizado: true,
+    });
+    expect(d).toEqual({
+      permite: false,
+      motivo: "fora_da_lista_lead_site",
+      bloqueioPorAllowlist: true,
+    });
+  });
+
+  it("lead com prova fila/card responde", () => {
+    const d = decidirElegibilidade({
+      ...base,
+      modo: "allowlist",
+      leadSiteAtivo: true,
+      leadSiteElegivel: true,
+    });
+    expect(d).toEqual({ permite: true, motivo: "lead_site", bloqueioPorAllowlist: false });
+  });
+
+  it("contato pessoal marcado bloqueia mesmo se estiver na lista", () => {
+    const d = decidirElegibilidade({
+      ...base,
+      modo: "open",
+      contatoPessoal: true,
+      leadSiteAtivo: true,
+      leadSiteElegivel: true,
+    });
+    expect(d.motivo).toBe("contato_pessoal");
+    expect(d.permite).toBe(false);
+  });
+});
+
 describe("decidirElegibilidade — pré-go-live", () => {
   it("permite o número escolhido mesmo sem autorização global", () => {
     const d = decidirElegibilidade({

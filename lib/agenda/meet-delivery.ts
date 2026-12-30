@@ -2,6 +2,12 @@ import { z } from "zod";
 import { STATUS_OPERANTE } from "@/lib/organizacao/operante";
 import { decidirElegibilidade, montarEstadoDeElegibilidade, ttlDaAutorizacaoMs } from "@/lib/ai/elegibilidade/gate";
 import { CHAVE_DA_IA_COM_DONO } from "@/lib/ai/elegibilidade/ia-com-dono";
+import {
+  AI_GATE_LEAD_SITE,
+  contatoEhLeadSiteSupabase,
+  exigeLeadSite,
+  sqlLeadSiteElegivel,
+} from "@/lib/ai/elegibilidade/lead-site";
 import type { ServiceBoundary } from "@/lib/atendimento/fronteira";
 import type { JobClaim } from "@/lib/agent-engine/queue/claim";
 import type { Queryable } from "@/lib/agent-engine/queue/queue";
@@ -48,9 +54,19 @@ function requireCurrentPolicy(raw: unknown) {
   }
   return p;
 }
-function requirePolicy(raw: unknown): { humanCommand: boolean; contactId: string; channelSessionId: string } {
+interface FatosLeadSite {
+  slug: string | null;
+  metadata: unknown;
+  isPersonal: boolean;
+  leadSiteElegivel: boolean;
+}
+async function requirePolicy(
+  raw: unknown,
+  resolver: (contactId: string, channelSessionId: string) => Promise<FatosLeadSite>,
+): Promise<{ humanCommand: boolean; contactId: string; channelSessionId: string }> {
   const p = requireCurrentPolicy(raw);
   if (p.human_command === true) return { humanCommand: true, contactId: p.contact_id, channelSessionId: p.channel_session_id };
+  const leadSite = await resolver(p.contact_id, p.channel_session_id);
   const result = decidirElegibilidade(montarEstadoDeElegibilidade({
     // `current: true` só sai de `fn_meet_delivery_current`, que já exige a
     // organização operante (join organizations status='active'): quando a
@@ -58,12 +74,16 @@ function requirePolicy(raw: unknown): { humanCommand: boolean; contactId: string
     orgStatus: STATUS_OPERANTE,
     aiGate: p.ai_gate, forceHuman: p.force_human,
     // Pré-go-live (#4701): só a lista de teste do canal recebe o link, como nos outros caminhos da IA.
-    aiGateMode: p.ai_gate_mode, aiTestPhoneNumbers: p.ai_test_phone_numbers, contactPhoneNumber: p.contact_phone_number,
+    aiGateMode: exigeLeadSite(leadSite.slug, leadSite.metadata)
+      ? AI_GATE_LEAD_SITE
+      : p.ai_gate_mode,
+    aiTestPhoneNumbers: p.ai_test_phone_numbers, contactPhoneNumber: p.contact_phone_number,
     aiTestSocialIdentities: p.ai_test_social_identities, contactSocialIdentity: p.contact_social_identity ?? null,
     // `ai_opt_out` lido do contato pela própria política (migration 0676), e não
     // deduzido de `force_human`: outro escritor que zere `force_human` não pode
     // liberar para a IA um contato marcado "sempre atendimento humano".
-    aiOptOut: p.ai_opt_out, assigneeKind: p.assignee_kind ?? null,
+    aiOptOut: p.ai_opt_out, contatoPessoal: leadSite.isPersonal,
+    leadSiteElegivel: leadSite.leadSiteElegivel, assigneeKind: p.assignee_kind ?? null,
     metadataDaConversa: { [CHAVE_DA_IA_COM_DONO]: p.ai_com_dono === true },
     botSilencedUntil: p.bot_silenced_until, aiAuthorizedAt: p.ai_authorized_at,
     agora: new Date(), ttlMs: ttlDaAutorizacaoMs(process.env),
@@ -84,7 +104,30 @@ async function readMeetingPolicyPg(db: Queryable, c: MeetingDeliveryContext): Pr
   return rows[0]?.policy;
 }
 export async function assertMeetingDeliveryPg(db: Queryable, c: MeetingDeliveryContext) {
-  return requirePolicy(await readMeetingPolicyPg(db, c));
+  return requirePolicy(await readMeetingPolicyPg(db, c), async (contactId, channelSessionId) => {
+    const { rows } = await db.query<{
+      slug: string | null;
+      metadata: unknown;
+      is_personal: boolean;
+      lead_site_elegivel: boolean;
+    }>(
+      `select o.slug, cs.metadata, ct.is_personal,
+              ${sqlLeadSiteElegivel("ct.organization_id", "ct.id")} as lead_site_elegivel
+         from contacts ct
+         join organizations o on o.id = ct.organization_id
+         left join channel_sessions cs
+           on cs.id = $3 and cs.organization_id = ct.organization_id
+        where ct.organization_id = $1 and ct.id = $2`,
+      [c.organizationId, contactId, channelSessionId],
+    );
+    const row = rows[0];
+    return {
+      slug: row?.slug ?? null,
+      metadata: row?.metadata ?? null,
+      isPersonal: row?.is_personal === true,
+      leadSiteElegivel: row?.lead_site_elegivel === true,
+    };
+  });
 }
 export async function assertMeetingDeliverySupabase(db: SupabaseClient, c: MeetingDeliveryContext) {
   const { data, error } = await db.rpc("fn_meet_delivery_policy", {
@@ -92,7 +135,41 @@ export async function assertMeetingDeliverySupabase(db: SupabaseClient, c: Meeti
     p_acquired_at: c.jobClaim.acquired_at,
   });
   if (error) throw error;
-  return requirePolicy(data);
+  return requirePolicy(data, async (contactId, channelSessionId) => {
+    const [org, contato, canal] = await Promise.all([
+      db.from("organizations").select("slug").eq("id", c.organizationId).maybeSingle(),
+      db
+        .from("contacts")
+        .select("is_personal")
+        .eq("organization_id", c.organizationId)
+        .eq("id", contactId)
+        .maybeSingle(),
+      db
+        .from("channel_sessions")
+        .select("metadata")
+        .eq("organization_id", c.organizationId)
+        .eq("id", channelSessionId)
+        .maybeSingle(),
+    ]);
+    if (org.error) throw org.error;
+    if (contato.error) throw contato.error;
+    if (canal.error) throw canal.error;
+    const slug = (org.data as { slug?: string | null } | null)?.slug ?? null;
+    const metadata = (canal.data as { metadata?: unknown } | null)?.metadata ?? null;
+    return {
+      slug,
+      metadata,
+      isPersonal:
+        (contato.data as { is_personal?: boolean | null } | null)?.is_personal === true,
+      leadSiteElegivel: exigeLeadSite(slug, metadata)
+        ? await contatoEhLeadSiteSupabase(db, {
+            organizationId: c.organizationId,
+            contactId,
+            slug,
+          })
+        : false,
+    };
+  });
 }
 
 export interface MeetingBookingContext {

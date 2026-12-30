@@ -71,6 +71,10 @@ import { acelerarFollowupDoInbound, drenarEventosDoInbound } from "@/lib/dev/kic
 import { origemDoNegocioPeloCanal } from "@/lib/channels/origem-do-negocio";
 import { autorizarContatoParaIA } from "@/lib/ai/elegibilidade/autorizacao";
 import { casarCampanha, lerCampanhas } from "@/lib/ai/elegibilidade/campanha";
+import {
+  contatoEhLeadSiteSupabase,
+  exigeLeadSite,
+} from "@/lib/ai/elegibilidade/lead-site";
 import { lerPessoalDoContato } from "@/lib/contacts/contato-pessoal";
 import { moduloQueAssumeAEntrada } from "@/lib/modulos/desvios-da-entrada";
 import { atenderMenuSemIa } from "@/lib/atendimento/menu/atender";
@@ -619,13 +623,24 @@ async function passoDaRecuperacao(
 async function avaliarCampanha(admin: Admin, entrada: EntradaDeMensagem): Promise<void> {
   if (!entrada.texto || entrada.texto.trim() === "") return;
   try {
-    const { data: sess } = await admin
-      .from("channel_sessions")
-      .select("metadata")
-      .eq("organization_id", entrada.organizationId)
-      .eq("id", entrada.channelSessionId)
-      .maybeSingle();
-    const gate = (sess?.metadata as Record<string, unknown> | null)?.ai_gate;
+    const [{ data: sess }, { data: orgLeadSite }] = await Promise.all([
+      admin
+        .from("channel_sessions")
+        .select("metadata")
+        .eq("organization_id", entrada.organizationId)
+        .eq("id", entrada.channelSessionId)
+        .maybeSingle(),
+      admin
+        .from("organizations")
+        .select("slug")
+        .eq("id", entrada.organizationId)
+        .maybeSingle(),
+    ]);
+    const metadata = sess?.metadata as Record<string, unknown> | null;
+    const slug = (orgLeadSite as { slug?: string | null } | null)?.slug;
+    // Lead/site não aceita frase de campanha como prova: só fila/card com site.
+    if (exigeLeadSite(slug, metadata)) return;
+    const gate = metadata?.ai_gate;
     if (gate !== "allowlist") return;
 
     const { data: contato } = await admin
@@ -1269,6 +1284,41 @@ async function abrirDemanda(
  * responde é uma pessoa. Entrar no registro faria a conversa deixar de virar
  * demanda, que é justamente o que o menu não quer.
  */
+async function foraDaListaLeadSite(
+  admin: Admin,
+  entrada: EntradaDeMensagem,
+): Promise<boolean> {
+  const [org, canal, contato] = await Promise.all([
+    admin.from("organizations").select("slug").eq("id", entrada.organizationId).maybeSingle(),
+    admin
+      .from("channel_sessions")
+      .select("metadata")
+      .eq("organization_id", entrada.organizationId)
+      .eq("id", entrada.channelSessionId)
+      .maybeSingle(),
+    admin
+      .from("contacts")
+      .select("is_personal")
+      .eq("organization_id", entrada.organizationId)
+      .eq("id", entrada.contactId)
+      .maybeSingle(),
+  ]);
+  if (org.error) throw new Error(org.error.message);
+  if (canal.error) throw new Error(canal.error.message);
+  if (contato.error) throw new Error(contato.error.message);
+  const slug = (org.data as { slug?: string | null } | null)?.slug ?? null;
+  const metadata = (canal.data as { metadata?: unknown } | null)?.metadata ?? null;
+  if (!exigeLeadSite(slug, metadata)) return false;
+  if ((contato.data as { is_personal?: boolean | null } | null)?.is_personal === true) {
+    return true;
+  }
+  return !(await contatoEhLeadSiteSupabase(admin, {
+    organizationId: entrada.organizationId,
+    contactId: entrada.contactId,
+    slug,
+  }));
+}
+
 async function pedirDespachoDoAgente(admin: Admin, entrada: EntradaDeMensagem): Promise<void> {
   if (!entrada.messageId) return;
 
@@ -1290,6 +1340,24 @@ async function pedirDespachoDoAgente(admin: Admin, entrada: EntradaDeMensagem): 
     }
   } catch (err) {
     logger.warn("pos-entrada: leitura de canais desativados falhou — despachando", {
+      organization_id: entrada.organizationId,
+      detail: err instanceof Error ? err.message.slice(0, 120) : "unknown",
+    });
+  }
+
+  // Tenant SDR/lead-site: fora da lista não recebe nem menu automático nem IA.
+  try {
+    if (await foraDaListaLeadSite(admin, entrada)) {
+      logger.info("pos-entrada: fora da lista lead/site — zero resposta automática", {
+        organization_id: entrada.organizationId,
+        conversation_id: entrada.conversationId,
+        origem: entrada.origem,
+      });
+      return;
+    }
+  } catch (err) {
+    // Drain/turno/before-send repetem a trava; aqui a falha não derruba ingestão.
+    logger.warn("pos-entrada: leitura lead/site falhou — barreiras seguintes decidem", {
       organization_id: entrada.organizationId,
       detail: err instanceof Error ? err.message.slice(0, 120) : "unknown",
     });

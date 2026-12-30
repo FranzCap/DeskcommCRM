@@ -43,7 +43,25 @@ function politica(over: Record<string, unknown> = {}) {
 const pg = (policy: unknown) =>
   ({ query: async () => ({ rows: [{ policy }] }) }) as unknown as Queryable;
 const supa = (data: unknown, error: unknown = null) =>
-  ({ rpc: async () => ({ data, error }) }) as unknown as SupabaseClient;
+  ({
+    rpc: async () => ({ data, error }),
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { slug: "loja", is_personal: false, metadata: {} },
+              error: null,
+            }),
+          }),
+          maybeSingle: async () => ({
+            data: { slug: "loja", is_personal: false, metadata: {} },
+            error: null,
+          }),
+        }),
+      }),
+    }),
+  }) as unknown as SupabaseClient;
 
 describe("envio do link da agenda e a marca sempre atendimento humano", () => {
   it("controle: contato sem a marca é liberado", async () => {

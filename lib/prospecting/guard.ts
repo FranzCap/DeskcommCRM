@@ -7,6 +7,10 @@ import { ehContatoDaEquipe } from "@/lib/contacts/tags-da-equipe";
 import { ehContatoInterno } from "@/lib/contacts/tags-internas";
 import { recusaRegistrada } from "@/lib/lgpd/recusa-registrada";
 import { tagsDaEquipeDaOrg, tagsInternasDaOrg } from "@/lib/schemas/settings";
+import {
+  contatoEhLeadSiteSupabase,
+  exigeLeadSite,
+} from "@/lib/ai/elegibilidade/lead-site";
 import { ProspectingError } from "./provider";
 
 export interface ProspectingDelivery {
@@ -94,7 +98,7 @@ export const COLUNAS_DO_CONTATO = "is_blocked,force_human,is_anonymized,source,c
 
 /** A leitura da organização que a guarda precisa: só as listas de etiqueta. */
 function lerOrganizacao(db: SupabaseClient, organizationId: string) {
-  return db.from("organizations").select("settings").eq("id", organizationId).maybeSingle();
+  return db.from("organizations").select("slug,settings").eq("id", organizationId).maybeSingle();
 }
 /**
  * A conferência das marcas do contato ANTES de o worker reservar a vaga do número.
@@ -126,10 +130,25 @@ export async function vetoDoContatoAntesDaVaga(
     lerOrganizacao(db, organizationId),
   ]);
   if (contact.error || organizacao.error || !contact.data) return null;
-  return motivoDoVetoDoContato(
+  const veto = motivoDoVetoDoContato(
     contact.data as ContatoDaProspeccao,
     etiquetasDaOrganizacao(organizacao.data?.settings),
   );
+  if (veto) return veto;
+  const slug = (organizacao.data as { slug?: string | null } | null)?.slug ?? null;
+  if (exigeLeadSite(slug, null)) {
+    try {
+      const elegivel = await contatoEhLeadSiteSupabase(db, {
+        organizationId,
+        contactId,
+        slug,
+      });
+      if (!elegivel) return "fora_da_lista_lead_site";
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 /** Rechecked after model generation and immediately before the provider effect. */
@@ -163,7 +182,9 @@ export async function assertProspectingDelivery(db: SupabaseClient, ctx: Prospec
       .maybeSingle(),
     db
       .from("conversations")
-      .select("status,last_inbound_at,last_outbound_at,assigned_to_user_id,bot_silenced_until")
+      .select(
+        "status,last_inbound_at,last_outbound_at,assigned_to_user_id,bot_silenced_until,channel_session_id",
+      )
       .eq("organization_id", ctx.organizationId)
       .eq("id", ctx.conversationId)
       .eq("contact_id", candidate.contact_id)
@@ -189,6 +210,31 @@ export async function assertProspectingDelivery(db: SupabaseClient, ctx: Prospec
     etiquetasDaOrganizacao(organizacao.data?.settings),
   );
   if (veto) throw new ProspectingError(veto, 409, "candidato");
+  const slug = (organizacao.data as { slug?: string | null } | null)?.slug ?? null;
+  const channelSessionId = (
+    conversation.data as { channel_session_id?: string | null }
+  ).channel_session_id;
+  let metadata: unknown = null;
+  if (channelSessionId) {
+    const canal = await db
+      .from("channel_sessions")
+      .select("metadata")
+      .eq("organization_id", ctx.organizationId)
+      .eq("id", channelSessionId)
+      .maybeSingle();
+    if (canal.error) throw new ProspectingError("Campanha pausada ou dados indisponíveis.", 409);
+    metadata = (canal.data as { metadata?: unknown } | null)?.metadata ?? null;
+  }
+  if (
+    exigeLeadSite(slug, metadata) &&
+    !(await contatoEhLeadSiteSupabase(db, {
+      organizationId: ctx.organizationId,
+      contactId: candidate.contact_id,
+      slug,
+    }))
+  ) {
+    throw new ProspectingError("fora_da_lista_lead_site", 409, "candidato");
+  }
   const c = conversation.data;
   // A CONVERSA QUE DEIXOU DE SER FRIA fica como estava, com escopo `campanha`:
   // é o controle do defeito das bolhas do #2680

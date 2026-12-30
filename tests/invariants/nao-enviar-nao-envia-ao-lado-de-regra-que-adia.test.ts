@@ -104,6 +104,7 @@ interface Filter {
 const EMBED_TABLE: Record<string, string> = {
   contact_id: "contacts",
   channel_session_id: "channel_sessions",
+  organization_id: "organizations",
 };
 
 /**

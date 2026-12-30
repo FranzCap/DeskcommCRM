@@ -39,6 +39,7 @@ import {
 import { midiaDerivavelPendente } from './midia-derivavel';
 import { haQuemAtendaASessao } from '@/lib/ai/agents/quem-atende-a-sessao';
 import { decidirElegibilidadeDaConversa } from '@/lib/ai/elegibilidade/consulta-pg';
+import { conversaExigeLeadSitePg } from '@/lib/ai/elegibilidade/lead-site';
 import { deveCederTurnoAoRetorno } from '@/lib/followup/ceder-turno-ao-retorno';
 import { grupoLiberaIa } from '@/lib/grupos/ia-no-grupo';
 import { ehOperante } from '@/lib/organizacao/operante';
@@ -585,9 +586,24 @@ async function processEvent(
       return 'processado';
     }
   } catch (err) {
-    // Falha da consulta de elegibilidade NÃO derruba o drain e NÃO bloqueia o
-    // turno: um lead real pode estar esperando. Degrada para o fluxo antigo
-    // (enfileira) — o turno tem a segunda checagem.
+    // Tenant SDR/lead-site falha FECHADO: sem prova, conversa pessoal não pode
+    // acordar a IA. Se nem a leitura mínima der, relança para retry visível.
+    const exigeLeadSite = await conversaExigeLeadSitePg(pool, {
+      organizationId: event.organization_id,
+      conversationId: p.conversation_id,
+    }).catch(() => {
+      throw err;
+    });
+    if (exigeLeadSite) {
+      log.warn('drain: elegibilidade falhou em lead/site — turno não enfileirado', {
+        event_id: event.id,
+        conversation_id: p.conversation_id,
+        error: (err instanceof Error ? err.message : String(err)).slice(0, 160),
+      });
+      return 'processado';
+    }
+    // Fora desse modo, falha da consulta não derruba o drain: degrada para o
+    // fluxo antigo e o turno faz a segunda checagem.
     log.warn('drain: checagem de elegibilidade falhou — seguindo para o turno', {
       event_id: event.id,
       error: (err instanceof Error ? err.message : String(err)).slice(0, 160),
