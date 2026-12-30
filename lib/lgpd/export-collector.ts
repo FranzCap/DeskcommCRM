@@ -203,6 +203,27 @@ export interface ContatoIndicadoRow {
 }
 
 /**
+ * O financiamento solar do titular (`solar_financiamentos`, migration 9533).
+ *
+ * Entra porque a anonimização o REDIGE (o gatilho da 9535 apaga protocolo do
+ * portal e motivo da negativa): o que se apaga a pedido do titular é o que
+ * se entrega a pedido dele (Art. 18 II).
+ */
+export interface SolarFinanciamentoRow {
+  id: string;
+  portal: string;
+  status: string;
+  protocolo: string | null;
+  valor_cents: number | null;
+  parcela_cents: number | null;
+  parcelas: number | null;
+  motivo_negativa: string | null;
+  enviado_em: string | null;
+  decidido_em: string | null;
+  created_at: string;
+}
+
+/**
  * A proposta de campo lida num documento do negócio (`lead_field_proposals`,
  * migration 0772).
  *
@@ -848,6 +869,8 @@ export interface ExportPayload {
   activities: ActivityRow[];
   /** O contato passado por outra pessoa (migration 9527): o dado do indicado, que a anonimização redige. */
   contatos_indicados: ContatoIndicadoRow[];
+  /** Financiamentos solares do titular (migration 9533): protocolo e motivo que a anonimização redige. Opcional: payload gerado antes da 9535 não tem. */
+  solar_financiamentos?: SolarFinanciamentoRow[];
   checkpoints: CheckpointRow[];
   /** Opcionais: payload gerado antes da 9095 não os tem. */
   mcp_pedidos_de_acesso?: AcessoMcpRow[];
@@ -1830,6 +1853,31 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
     } else if (data) {
       conferirTeto("contatos_indicados", data, 500);
       contatos_indicados = data;
+    }
+  }
+
+  // Financiamentos solares — contact_id direto em solar_financiamentos. A
+  // anonimização redige protocolo e motivo_negativa (9535); o export entrega
+  // os dois a pedido do titular.
+  let solar_financiamentos: SolarFinanciamentoRow[] = [];
+  if (contactId) {
+    const { data, error } = await admin
+      .from("solar_financiamentos")
+      .select(
+        "id, portal, status, protocolo, valor_cents, parcela_cents, parcelas, motivo_negativa, enviado_em, decidido_em, created_at",
+      )
+      .eq("organization_id", organizationId)
+      .eq("contact_id", contactId)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (error) {
+      logger.warn("[lgpd-export-worker] solar_financiamentos load failed", {
+        request_id: requestId,
+        error: error.message,
+      });
+    } else if (data) {
+      conferirTeto("solar_financiamentos", data, 500);
+      solar_financiamentos = data;
     }
   }
 
@@ -2828,6 +2876,7 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
     orders,
     activities,
     contatos_indicados,
+    ...(solar_financiamentos.length > 0 ? { solar_financiamentos } : {}),
     checkpoints,
     mcp_pedidos_de_acesso: mcpPedidos,
     mcp_acessos: mcpAcessos,

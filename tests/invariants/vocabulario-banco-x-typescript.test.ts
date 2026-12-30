@@ -584,6 +584,14 @@ const PARES: Array<{
     arquivo: "lib/external-db/types.ts",
     simbolo: "TipoBanco",
   },
+  // Painel solar (migration 9533): os pares nascem no mesmo commit das
+  // tabelas — lib/solar/vocabulario.ts é a lista única das rotas e telas.
+  { tabela: "solar_decisoes", coluna: "tipo", arquivo: "lib/solar/vocabulario.ts", simbolo: "TIPOS_DE_DECISAO" },
+  { tabela: "solar_decisoes", coluna: "status", arquivo: "lib/solar/vocabulario.ts", simbolo: "STATUS_DA_DECISAO" },
+  { tabela: "solar_operacao_mensagens", coluna: "autor_kind", arquivo: "lib/solar/vocabulario.ts", simbolo: "AUTORES_DA_OPERACAO" },
+  { tabela: "solar_acessos_externos", coluna: "status", arquivo: "lib/solar/vocabulario.ts", simbolo: "STATUS_DO_ACESSO" },
+  { tabela: "solar_acessos_externos_registros", coluna: "o_que", arquivo: "lib/solar/vocabulario.ts", simbolo: "REGISTROS_DO_ACESSO" },
+  { tabela: "solar_financiamentos", coluna: "status", arquivo: "lib/solar/vocabulario.ts", simbolo: "STATUS_DO_FINANCIAMENTO" },
 ];
 
 /** Tira um nível de parênteses externos, se ele envolver a expressão inteira. */

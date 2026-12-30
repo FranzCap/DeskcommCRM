@@ -28,9 +28,12 @@ const DOIS = [
 describe("grupo Módulos gerado: sem módulo, nada muda", () => {
   for (const { platform, role } of PAPEIS) {
     it(`sidebarGroups idêntico com lista vazia ou ausente (${role ?? "plataforma"})`, () => {
-      const sem = sidebarGroups(platform, role);
-      expect(sidebarGroups(platform, role, undefined, [], [], [])).toEqual(sem);
-      expect(sidebarGroups(platform, role, undefined, [], [], undefined)).toEqual(sem);
+      // Capacidades iguais dos dois lados: sem argumento é inventário sem
+      // filtro, lista vazia esconde porta de capacidade (Solar) — a regra
+      // aqui é só a do grupo Módulos.
+      const sem = sidebarGroups(platform, role, undefined, [], ["solar"]);
+      expect(sidebarGroups(platform, role, undefined, [], ["solar"], [])).toEqual(sem);
+      expect(sidebarGroups(platform, role, undefined, [], ["solar"], undefined)).toEqual(sem);
       expect(sem.some((g) => g.group.id === "modulos")).toBe(false);
     });
 
@@ -49,8 +52,8 @@ describe("grupo Módulos gerado: sem módulo, nada muda", () => {
 
 describe("grupo Módulos gerado: com módulos", () => {
   it("aparece um grupo Módulos com um item /app/m/<slug> por módulo, e o resto fica igual", () => {
-    const base = sidebarGroups(false, "viewer");
-    const com = sidebarGroups(false, "viewer", undefined, [], [], DOIS);
+    const base = sidebarGroups(false, "viewer", undefined, [], ["solar"]);
+    const com = sidebarGroups(false, "viewer", undefined, [], ["solar"], DOIS);
     expect(com.slice(0, base.length)).toEqual(base);
     const g = com.find((x) => x.group.id === "modulos");
     expect(g?.group.label).toBe("Módulos");

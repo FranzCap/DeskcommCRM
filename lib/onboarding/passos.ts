@@ -37,6 +37,13 @@ export interface PassoDoOnboarding {
 export interface ContextoDoPasso {
   /** A integração de loja está ligada nesta instalação? */
   lojaLigada: boolean;
+  /**
+   * Esta instalação é o produto solar separado? A empresa já nasceu com
+   * funil, robô e campanha (`lib/solar/`), então o wizard encolhe para as
+   * três perguntas e conectar o WhatsApp — treinar, montar quadro, testar e
+   * convidar equipe não são passos de quem já recebeu tudo pronto.
+   */
+  solar?: boolean;
 }
 
 /** Um passo marcado no estado — com ou sem `skipped`. */
@@ -68,14 +75,16 @@ export const PASSOS: readonly PassoDoOnboarding[] = [
   {
     segmento: "connect-nuvemshop",
     rotulo: "Sua loja",
-    existe: (ctx) => ctx.lojaLigada,
+    // Solar não tem loja: mesmo com a integração ligada na instalação, o
+    // wizard solar é só as três perguntas e o WhatsApp.
+    existe: (ctx) => ctx.lojaLigada && !ctx.solar,
     cumprido: (s) => marcado(s.nuvemshop),
     pulado: (s) => foiPulado(s.nuvemshop),
   },
   {
     segmento: "setup-ai",
     rotulo: "Treinar",
-    existe: () => true,
+    existe: (ctx) => !ctx.solar,
     cumprido: (s) => marcado(s.ai),
     pulado: (s) => foiPulado(s.ai),
   },
@@ -85,7 +94,7 @@ export const PASSOS: readonly PassoDoOnboarding[] = [
     // pessoa acabou de confirmar funcionando, e é o mesmo cérebro que vai
     // atender. Pedir o quadro antes obrigaria a montá-lo no escuro.
     rotulo: "Onde ele organiza",
-    existe: () => true,
+    existe: (ctx) => !ctx.solar,
     cumprido: (s) => marcado(s.funil),
     pulado: (s) => foiPulado(s.funil),
   },
@@ -96,14 +105,14 @@ export const PASSOS: readonly PassoDoOnboarding[] = [
     // sistema" em "contratei alguém" — e é onde o erro aparece antes do
     // primeiro cliente real, não depois.
     rotulo: "Ver ele atender",
-    existe: () => true,
+    existe: (ctx) => !ctx.solar,
     cumprido: (s) => marcado(s.teste),
     pulado: (s) => foiPulado(s.teste),
   },
   {
     segmento: "invite-team",
     rotulo: "Quem trabalha com ele",
-    existe: () => true,
+    existe: (ctx) => !ctx.solar,
     cumprido: (s) => marcado(s.team),
     pulado: (s) => foiPulado(s.team),
   },

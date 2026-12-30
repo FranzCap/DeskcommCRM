@@ -153,6 +153,11 @@ import {
   montarEstadoDeElegibilidade,
   ttlDaAutorizacaoMs,
 } from "@/lib/ai/elegibilidade/gate";
+import {
+  AI_GATE_LEAD_SITE,
+  contatoEhLeadSiteSupabase,
+  exigeLeadSite,
+} from "@/lib/ai/elegibilidade/lead-site";
 import { recusaRegistrada } from "@/lib/lgpd/recusa-registrada";
 import { logger } from "@/lib/logger";
 
@@ -638,6 +643,7 @@ type ContactEmbed =
       force_human: boolean | null;
       /** A marca permanente "sempre atendimento humano" (issue 2379). */
       ai_opt_out: boolean | null;
+      is_personal?: boolean | null;
     }
   | null;
 
@@ -664,7 +670,7 @@ type LinhaDaConversa = {
  * interna/da equipe. Lidos UMA vez por organização por varredura — antes vinham
  * embutidos em cada linha de conversa.
  */
-type FatosDaOrganizacao = { status: string | null; settings: unknown };
+type FatosDaOrganizacao = { status: string | null; slug: string | null; settings: unknown };
 
 /** Estados em que a inscrição ACABOU — os que contam para a pausa de reentrada. */
 const STATUS_ENCERRADOS = ["completed", "cancelled", "dead"] as const;
@@ -823,6 +829,24 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
       const desde = desdeIso ? new Date(desdeIso).getTime() : null;
       const agora = new Date();
       const ttlMs = ttlDaAutorizacaoMs(process.env);
+      const leadSitePorContato = new Map<string, boolean>();
+      if (
+        organizacao &&
+        data.some((row) => exigeLeadSite(organizacao.slug, row.sessao?.metadata))
+      ) {
+        await Promise.all(
+          [...new Set(data.map((row) => row.contact_id))].map(async (contactId) => {
+            leadSitePorContato.set(
+              contactId,
+              await contatoEhLeadSiteSupabase(admin, {
+                organizationId: orgId,
+                contactId,
+                slug: organizacao.slug,
+              }),
+            );
+          }),
+        );
+      }
       const latest = new Map<
         string,
         {
@@ -856,7 +880,9 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
               orgStatus: organizacao?.status ?? null,
               canalDesativado: metadata.disabled,
               aiGate: metadata.ai_gate,
-              aiGateMode: metadata.ai_gate_mode,
+              aiGateMode: exigeLeadSite(organizacao?.slug, metadata)
+                ? AI_GATE_LEAD_SITE
+                : metadata.ai_gate_mode,
               aiTestPhoneNumbers: metadata.ai_test_phone_numbers,
               contactPhoneNumber: row.contacts?.phone_number ?? null,
               aiTestSocialIdentities: metadata.ai_test_social_identities,
@@ -866,6 +892,8 @@ export function createSupabaseSilenceSweepDb(admin: SupabaseClient): SilenceSwee
               // retoma follow-up de contato em silêncio, e retomar um contato que
               // pediu para ficar com humano é reabrir o atendimento da IA por relógio.
               aiOptOut: row.contacts?.ai_opt_out ?? false,
+              contatoPessoal: row.contacts?.is_personal ?? false,
+              leadSiteElegivel: leadSitePorContato.get(row.contact_id) ?? false,
               assigneeKind: null,
               // O sweep responde por CONTATO (não por conversa) e passa
               // `assigneeKind: null` de propósito — não há dono a soltar aqui, e
@@ -1141,7 +1169,7 @@ async function consultarConversasDoSilencio(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, service_revision, current_demanda_id, demandas!conversations_current_demanda_id_fkey(revision,fechada_em), status, assignee_kind, bot_silenced_until, last_outbound_at, messages!messages_conversation_id_fkey(organization_id,contact_id,conversation_id,service_revision,demanda_id,demanda_revision,sent_at,body), contact_id, last_inbound_at, channel_session_id, contacts:contact_id(tags, is_blocked, ai_authorized_at, phone_number, social_identity, force_human, ai_opt_out), sessao:channel_session_id(metadata)",
+      "id, service_revision, current_demanda_id, demandas!conversations_current_demanda_id_fkey(revision,fechada_em), status, assignee_kind, bot_silenced_until, last_outbound_at, messages!messages_conversation_id_fkey(organization_id,contact_id,conversation_id,service_revision,demanda_id,demanda_revision,sent_at,body), contact_id, last_inbound_at, channel_session_id, contacts:contact_id(tags, is_blocked, ai_authorized_at, phone_number, social_identity, force_human, ai_opt_out, is_personal), sessao:channel_session_id(metadata)",
     )
     .eq("organization_id", orgId).eq("demandas.organization_id", orgId)
     .eq("contacts.organization_id", orgId).eq("sessao.organization_id", orgId)
@@ -1171,12 +1199,16 @@ async function consultarFatosDaOrganizacao(
 ): Promise<FatosDaOrganizacao> {
   const { data, error } = await admin
     .from("organizations")
-    .select("status, settings")
+    .select("status, slug, settings")
     .eq("id", orgId)
     .maybeSingle();
   if (error) throw new Error(error.message);
-  const linha = data as { status?: string | null; settings?: unknown } | null;
-  return { status: linha?.status ?? null, settings: linha?.settings };
+  const linha = data as {
+    status?: string | null;
+    slug?: string | null;
+    settings?: unknown;
+  } | null;
+  return { status: linha?.status ?? null, slug: linha?.slug ?? null, settings: linha?.settings };
 }
 
 /** O nó `trigger` de uma versão publicada (#4311 resíduo: uma leitura por versão por varredura). */

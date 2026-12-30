@@ -23,6 +23,6 @@ export default async function OnboardingIndex() {
   const { state, onboardedAt } = await loadOnboardingState(activeOrg.orgId);
   if (onboardedAt) redirect("/app/inbox");
 
-  const passo = proximoPasso(state, { lojaLigada: env.NUVEMSHOP_ENABLED });
+  const passo = proximoPasso(state, { lojaLigada: env.NUVEMSHOP_ENABLED, solar: env.APPSOLAR_ENABLED });
   redirect(passo ? `/onboarding/${passo.segmento}` : "/onboarding/done");
 }

@@ -27,6 +27,12 @@ describe("capacidadesLigadas — só o booleano true liga", () => {
       expect(capacidadesLigadas(s, []), JSON.stringify(s)).toEqual([]);
     }
   });
+  it("a marca settings.solar liga o produto solar; sem ela, empresa comum não vê o grupo Solar", () => {
+    expect(capacidadesLigadas({ solar: { completo: true } }, [])).toEqual(["solar"]);
+    for (const s of [{ solar: true }, { solar: "ligado" }, {}, null]) {
+      expect(capacidadesLigadas(s, []), JSON.stringify(s)).toEqual([]);
+    }
+  });
   // Doc 79: com a chave da INSTALAÇÃO desligada, a da empresa não liga nada.
   it("módulo da instalação desligado: a empresa ligada não conta", () => {
     expect(capacidadesLigadas({ proposals: { enabled: true } }, [])).toEqual([]);

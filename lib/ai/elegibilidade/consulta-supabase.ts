@@ -33,11 +33,17 @@ import {
   type DecisaoDaConversa,
 } from "./gate";
 import {
+  AI_GATE_LEAD_SITE,
+  contatoEhLeadSiteSupabase,
+  exigeLeadSite,
+} from "./lead-site";
+import {
   canalNumeroCompartilhado,
   outraOrgDonaDaConversaSupabase,
 } from "./numero-compartilhado";
 
 interface ConversaEmbed {
+  contact_id: string;
   bot_silenced_until: string | null;
   last_outbound_at: string | null;
   assignee_kind: string | null;
@@ -47,6 +53,7 @@ interface ConversaEmbed {
     force_human: boolean | null;
     /** A marca permanente "sempre atendimento humano" (issue 2379). */
     ai_opt_out: boolean | null;
+    is_personal: boolean | null;
     ai_authorized_at: string | null;
     phone_number: string | null;
     email: string | null;
@@ -61,7 +68,7 @@ interface ConversaEmbed {
     provider: string | null;
     phone_number: string | null;
   } | null;
-  organizations: { status: string | null; settings?: unknown } | null;
+  organizations: { status: string | null; slug?: string | null; settings?: unknown } | null;
 }
 
 /**
@@ -82,7 +89,7 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "bot_silenced_until, last_outbound_at, assignee_kind, metadata, organizations:organization_id(status, settings), contacts:contact_id(force_human, ai_opt_out, ai_authorized_at, phone_number, email, social_identity, tags), channel_sessions:channel_session_id(metadata, provider, phone_number)",
+      "contact_id, bot_silenced_until, last_outbound_at, assignee_kind, metadata, organizations:organization_id(status, slug, settings), contacts:contact_id(force_human, ai_opt_out, is_personal, ai_authorized_at, phone_number, email, social_identity, tags), channel_sessions:channel_session_id(metadata, provider, phone_number)",
     )
     .eq("organization_id", input.organizationId)
     .eq("id", input.conversationId)
@@ -134,12 +141,22 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
     });
   }
 
+  const leadSite = exigeLeadSite(row.organizations?.slug, row.channel_sessions?.metadata);
+  const leadSiteElegivel = leadSite
+    ? await contatoEhLeadSiteSupabase(admin, {
+        organizationId: input.organizationId,
+        contactId: row.contact_id,
+      })
+    : false;
+
   const estado = montarEstadoDeElegibilidade({
     numeroCompartilhadoOutraOrg,
     orgStatus: row.organizations?.status ?? null,
     canalDesativado: row.channel_sessions?.metadata?.["disabled"] ?? null,
     aiGate: row.channel_sessions?.metadata?.["ai_gate"] ?? null,
-    aiGateMode: row.channel_sessions?.metadata?.["ai_gate_mode"] ?? null,
+    aiGateMode: leadSite
+      ? AI_GATE_LEAD_SITE
+      : (row.channel_sessions?.metadata?.["ai_gate_mode"] ?? null),
     aiTestPhoneNumbers: row.channel_sessions?.metadata?.["ai_test_phone_numbers"] ?? null,
     contactPhoneNumber: row.contacts?.phone_number ?? null,
     aiTestSocialIdentities: row.channel_sessions?.metadata?.["ai_test_social_identities"] ?? null,
@@ -148,6 +165,8 @@ export async function decidirElegibilidadeDaConversaViaSupabase(
     contactTags: row.contacts?.tags ?? null,
     orgSettings: row.organizations?.settings,
     aiOptOut: row.contacts?.ai_opt_out ?? false,
+    contatoPessoal: row.contacts?.is_personal ?? false,
+    leadSiteElegivel,
     assigneeKind: row.assignee_kind,
     metadataDaConversa: row.metadata,
     botSilencedUntil: row.bot_silenced_until,

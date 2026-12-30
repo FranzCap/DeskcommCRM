@@ -36,6 +36,7 @@ import {
   Scales,
   ShieldCheck,
   Stack,
+  Sun,
   Users,
   Warning,
   WebhooksLogo,
@@ -94,6 +95,13 @@ export const ADMIN_DESTINATIONS: readonly AdminDestination[] = [
     description: "Conversas de todas as empresas da instalação numa caixa só",
     group: "operacao",
     icon: ChatsCircle,
+  },
+  {
+    href: "/admin/solar",
+    label: "Solar — operação",
+    description: "Empresas solares pedindo atenção: decisões, WhatsApp, propostas e financiamentos",
+    group: "operacao",
+    icon: Sun,
   },
   {
     href: "/admin/incidents",

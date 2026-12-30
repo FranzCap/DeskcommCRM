@@ -29,6 +29,7 @@ export { CLASSE_DA_SECAO, CLASSES_DE_SECAO } from "./secoes-da-tela";
 /** Uma classe por grupo do menu — o alvo de `.nav-grupo-crm .rounded-md:hover`. */
 export const CLASSES_DE_GRUPO: Readonly<Record<NavGroupId, string>> = Object.freeze({
   atendimento: "nav-grupo-atendimento",
+  solar: "nav-grupo-solar",
   crm: "nav-grupo-crm",
   ia: "nav-grupo-ia",
   canais: "nav-grupo-canais",

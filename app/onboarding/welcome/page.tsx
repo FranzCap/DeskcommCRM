@@ -6,6 +6,8 @@ import { createClient } from "@/lib/supabase/server";
 import { lerRetratoDaInstalacao } from "@/lib/instalacao/retrato";
 import { JaEstaPronto } from "../_components/JaEstaPronto";
 import { traduzir } from "@/lib/i18n/dicionario";
+import { env } from "@/lib/env";
+import { primeiroNome } from "@/lib/solar/modelo";
 
 export const dynamic = "force-dynamic";
 
@@ -41,7 +43,12 @@ export default async function WelcomePage() {
         pessoa ter de apagá-lo antes de escrever o nome dela — e quem não
         percebia seguia com o placeholder no cabeçalho do sistema para sempre.
       */}
-      <WelcomeForm defaultOrgName={retrato.empresa.aindaSemNomeProprio ? "" : activeOrg.name} orgId={activeOrg.orgId} />
+      <WelcomeForm
+        defaultOrgName={retrato.empresa.aindaSemNomeProprio ? "" : activeOrg.name}
+        orgId={activeOrg.orgId}
+        solar={env.APPSOLAR_ENABLED}
+        defaultNomeDoRobo={primeiroNome(user.full_name)}
+      />
     </div>
   );
 }

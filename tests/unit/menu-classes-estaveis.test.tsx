@@ -54,7 +54,14 @@ vi.mock("@/components/shell/VersionFooter", () => ({ VersionFooter: () => null }
 
 function comoAdmin() {
   authRef.user = { is_platform_admin: false };
-  authRef.activeOrg = { orgId: "org-1", name: "Org", role: "admin" };
+  // Empresa solar: sem a capacidade, o grupo Solar nem nasce no menu
+  // (empresa comum não vê tela solar) e a classe dele não teria onde morar.
+  authRef.activeOrg = {
+    orgId: "org-1",
+    name: "Org",
+    role: "admin",
+    capacidades_ligadas: ["solar"],
+  };
 }
 
 afterEach(() => {
@@ -77,6 +84,7 @@ describe("o contrato de classes do menu é fechado e declarado", () => {
     // mudar qualquer um destes é quebra de compatibilidade, não refatoração.
     expect(CLASSES_DE_GRUPO).toEqual({
       atendimento: "nav-grupo-atendimento",
+      solar: "nav-grupo-solar",
       crm: "nav-grupo-crm",
       ia: "nav-grupo-ia",
       canais: "nav-grupo-canais",

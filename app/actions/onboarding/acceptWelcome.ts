@@ -9,7 +9,10 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { audit } from "@/lib/audit";
+import { env } from "@/lib/env";
 import { welcomeSchema } from "@/lib/schemas/onboarding";
+import { registrarRespostasSolares } from "@/lib/solar/provisionar";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { requireOnboardingCtx, patchOnboardingState, OnboardingError } from "./_shared";
 
 export type AcceptWelcomeResult =
@@ -61,6 +64,25 @@ export async function acceptWelcome(formData: FormData): Promise<AcceptWelcomeRe
     throw err;
   }
 
+  // Produto solar: as outras duas perguntas são validadas ANTES de carimbar
+  // o passo — resposta inválida não pode deixar o wizard dado como feito com
+  // a cidade e o nome do robô perdidos. O `required` da tela não é validação.
+  const respostasSolares = env.APPSOLAR_ENABLED
+    ? {
+        cidadeArea: String(formData.get("cidade_area") ?? "").trim(),
+        nomeDoRobo: String(formData.get("nome_do_robo") ?? "").trim(),
+      }
+    : null;
+  if (
+    respostasSolares &&
+    (respostasSolares.cidadeArea.length < 2 ||
+      respostasSolares.cidadeArea.length > 280 ||
+      respostasSolares.nomeDoRobo.length < 2 ||
+      respostasSolares.nomeDoRobo.length > 80)
+  ) {
+    return { ok: false, error: "invalid_input", details: "cidade_area/nome_do_robo" };
+  }
+
   try {
     await patchOnboardingState(
       ctx.orgId,
@@ -90,6 +112,25 @@ export async function acceptWelcome(formData: FormData): Promise<AcceptWelcomeRe
       return { ok: false, error: "db_error", details: err.message };
     }
     throw err;
+  }
+
+  // Produto solar: as outras duas perguntas (cidade/área e nome do robô)
+  // moram no marcador solar e no robô ainda não publicado. Falha aqui é
+  // erro visível, não passo dado como feito com resposta perdida.
+  if (respostasSolares) {
+    try {
+      await registrarRespostasSolares(createAdminClient(), {
+        organizationId: ctx.orgId,
+        empresa: input.display_name,
+        ...respostasSolares,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        error: "db_error",
+        details: err instanceof Error ? err.message : "respostas solares não gravadas",
+      };
+    }
   }
 
   // MEDIDO percorrendo o wizard: o cabeçalho continuava dizendo "Minha Empresa"

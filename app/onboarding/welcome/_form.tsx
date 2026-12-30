@@ -18,10 +18,23 @@ import {
 import { FUSO_PADRAO, FUSOS_DO_ONBOARDING } from "@/lib/tempo/fusos";
 import { fusoDoNavegador } from "@/lib/tempo/fuso-do-navegador";
 
-export function WelcomeForm({ defaultOrgName, orgId }: { defaultOrgName: string; orgId: string }) {
+export function WelcomeForm({
+  defaultOrgName,
+  orgId,
+  solar = false,
+  defaultNomeDoRobo = "",
+}: {
+  defaultOrgName: string;
+  orgId: string;
+  /** Produto solar: três perguntas e nada mais (empresa, cidade/área, robô). */
+  solar?: boolean;
+  defaultNomeDoRobo?: string;
+}) {
   const t = useT();
   const [displayName, setDisplayName] = useState(defaultOrgName);
   const [oQueFaz, setOQueFaz] = useState("");
+  const [cidadeArea, setCidadeArea] = useState("");
+  const [nomeDoRobo, setNomeDoRobo] = useState(defaultNomeDoRobo);
   const [timezone, setTimezone] = useState(FUSO_PADRAO);
 
   // O fuso do NAVEGADOR (se for um oferecido) vem marcado no lugar de São
@@ -61,7 +74,9 @@ export function WelcomeForm({ defaultOrgName, orgId }: { defaultOrgName: string;
       }}
     >
       <div className="space-y-2">
-        <Label htmlFor="display_name">{t("Como se chama o seu negócio?")}</Label>
+        <Label htmlFor="display_name">
+          {solar ? t("Como se chama a sua empresa?") : t("Como se chama o seu negócio?")}
+        </Label>
         <Input
           id="display_name"
           name="display_name"
@@ -78,6 +93,45 @@ export function WelcomeForm({ defaultOrgName, orgId }: { defaultOrgName: string;
         </p>
       </div>
 
+      {solar ? (
+        <>
+          {/* Produto solar: a empresa já nasceu pronta; faltam só a área que
+              ela atende e o nome com que o robô se apresenta. */}
+          <div className="space-y-2">
+            <Label htmlFor="cidade_area">{t("Qual cidade e área vocês atendem?")}</Label>
+            <Input
+              id="cidade_area"
+              name="cidade_area"
+              value={cidadeArea}
+              onChange={(e) => setCidadeArea(e.target.value)}
+              maxLength={280}
+              required
+              placeholder={t("Ex.: Curitiba e região metropolitana")}
+            />
+            <p className="text-xs text-muted-foreground">
+              {t("É o que o robô usa para não prometer atendimento onde vocês não vão.")}
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="nome_do_robo">{t("Como o robô se chama?")}</Label>
+            <Input
+              id="nome_do_robo"
+              name="nome_do_robo"
+              value={nomeDoRobo}
+              onChange={(e) => setNomeDoRobo(e.target.value)}
+              minLength={2}
+              maxLength={80}
+              required
+            />
+            <p className="text-xs text-muted-foreground">
+              {t("Vem com o seu primeiro nome. Pode trocar — é assim que ele se apresenta no WhatsApp.")}
+            </p>
+          </div>
+          <input type="hidden" name="timezone" value={timezone} />
+          <input type="hidden" name="organization_id" value={orgId} />
+        </>
+      ) : (
+        <>
       {/*
         A pergunta que faltava no produto inteiro. Sem ela, o funcionário nasce
         se apresentando como atendente de uma "loja online" — era o que os três
@@ -125,6 +179,8 @@ export function WelcomeForm({ defaultOrgName, orgId }: { defaultOrgName: string;
           {t("Decide o horário em que seu funcionário pode falar com clientes.")}
         </p>
       </div>
+        </>
+      )}
 
       <label className="flex items-start gap-2 text-sm">
         <input
