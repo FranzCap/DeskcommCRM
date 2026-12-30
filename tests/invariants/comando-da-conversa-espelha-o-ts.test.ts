@@ -295,7 +295,7 @@ describe("comando da conversa: o banco espelha o TypeScript", () => {
     expect(
       antesDoSend,
       "o stopGate mudou de forma — reveja este bloco antes de confiar nele",
-    ).toContain("is_blocked or force_human");
+    ).toContain("contacts.is_blocked or contacts.force_human");
 
     // Para cada conversa com `comando_da_conversa = 'automatico'`, o motor tem de
     // concordar: sem handoff no lead E sem parada dura no contato.
