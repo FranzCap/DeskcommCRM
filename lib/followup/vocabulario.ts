@@ -602,13 +602,6 @@ export const SE_INFORMACAO_JA_EXISTIR = {
   confirm: "Confirmar com o usuário",
 } as const;
 
-export function fraseDeConfirmacao(valor: string, destino: "contact_name" | "lead_custom"): string {
-  const v = valor.trim();
-  if (destino === "contact_name") {
-    return `O nome que temos é ${v}. Responda SIM para confirmar ou envie o nome correto.`;
-  }
-  return `Temos "${v}" neste campo. Responda SIM para confirmar ou envie o valor correto.`;
-}
 
 export const ALVOS_DA_CLASSIFICACAO: Record<AlvoDaClassificacao, string> = {
   last_reply: "Última resposta",

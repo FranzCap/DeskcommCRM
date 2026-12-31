@@ -165,7 +165,7 @@ const envSchema = z.object({
   // Quem normaliza é `normalizarChaveDeOrcamento` (edge/llm/orcamento.ts).
   AI_BUDGET_ENFORCEMENT: z.string().min(1).optional(),
   // Modo do gate de disclosure: 'inject' (default conservador) ou 'veto'.
-  DISCLOSURE_MODE: z.enum(['inject', 'veto']).default('inject'),
+  DISCLOSURE_MODE: z.enum(['inject', 'veto']).default('veto'),
   // Resposta 'queued' (sessão ≠ WORKING): job reagendado com este atraso, SEM
   // consumir attempts.
   SEND_QUEUED_RETRY_MS: z.coerce.number().int().positive().default(300_000),

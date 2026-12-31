@@ -7858,7 +7858,7 @@ async function executarTurnoDoAgente(
               ...previewContext,
               disclosure: {
                 ...previewContext.disclosure,
-                mode: deps.knobs.disclosureMode ?? 'inject',
+                mode: 'veto',
               },
             },
             () => pendingCitations,

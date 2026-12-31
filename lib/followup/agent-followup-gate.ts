@@ -111,9 +111,8 @@ type NoDoGrafo = { id: string; type: string; config?: Record<string, unknown> };
  */
 export function fluxoPedeAgente(graph: { nodes: ReadonlyArray<NoDoGrafo> }): boolean {
   return graph.nodes.some((n) => {
-    if (n.type === "ai_classify") return true;
-    const mode = n.config?.mode;
-    return (n.type === "wait" && mode === "smart") || (n.type === "action" && mode === "ai_message");
+    if (n.type === "ai_classify" || n.type === "match_reply" || n.type === "action") return true;
+    return n.type === "wait" && n.config?.mode === "smart";
   });
 }
 

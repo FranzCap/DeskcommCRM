@@ -1798,6 +1798,9 @@ export async function processarItemFilaB2BNoTick(
         siteUrl: item.site_url,
         primeiraMensagem,
         ...(indicacao ? { indicacao } : {}),
+        ...(typeof item.indicacao?.objetivo_passo === "string"
+          ? { objetivoPasso: item.indicacao.objetivo_passo }
+          : {}),
         ...(item.finalidade === "followup"
           ? {
               diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(

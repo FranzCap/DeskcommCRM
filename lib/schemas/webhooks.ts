@@ -494,6 +494,9 @@ const acoesFixas = [
     type: z.literal("send_whatsapp_message"),
     config: z.object({
       channel_session_id: z.string().uuid(),
+      /** Agente que escreve; ausente = agente publicado do número. */
+      agent_id: z.string().uuid().optional(),
+      /** Objetivo legado da automação; nunca corpo enviado como está. */
       template: z.string().min(1).max(2000),
       /**
        * #2734 — MÍDIA OPCIONAL por URL. Quando presente, o `template` deixa de ser
@@ -641,6 +644,7 @@ const acoesFixas = [
        * mais que isso está tentando pôr o prompt do agente aqui dentro.
        */
       instruction: z.string().min(1).max(1000),
+      media_url: z.string().url().max(2000).nullish(),
       /** #3813 — mesma escolha da irmã `send_whatsapp_message`. */
       quando_ha_compromisso: z.enum(ESCOLHAS_NO_ENVIO).optional(),
     }),

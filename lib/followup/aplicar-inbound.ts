@@ -8,7 +8,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { idsDoContatoEGemeos } from "@/lib/channels/contato-por-telefone";
 import { ehOperante } from "@/lib/organizacao/operante";
 
-import { enviarTextoFixoPendente } from "./enviar-texto-fixo";
 import { criarEnqueueJobFollowup } from "./enfileirar-na-fila-b2b";
 import {
   aplicarRespostaInbound,
@@ -128,8 +127,7 @@ export async function avancarFollowupsAtivosDoContato(
     for (const row of vivos ?? []) {
       await avancarEnrollmentAtivo(deps, row as EnrollmentRow);
     }
-    const enviados = await enviarTextoFixoPendente(admin, contactIds);
-    if (!vivos?.length && !enviados) break;
+    if (!vivos?.length) break;
   }
 }
 
@@ -192,7 +190,6 @@ export async function aplicarTextoNosFollowups(
     for (const row of vivos ?? []) {
       await avancarEnrollmentAtivo(deps, row as EnrollmentRow);
     }
-    const enviados = await enviarTextoFixoPendente(admin, contactIds);
-    if (!aplicados && !vivos?.length && !enviados) break;
+    if (!aplicados && !vivos?.length) break;
   }
 }

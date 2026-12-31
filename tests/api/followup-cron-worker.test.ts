@@ -12,7 +12,6 @@ import { NextRequest } from "next/server";
 import { audit } from "@/lib/audit";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runFollowupTick, createSupabaseAdminClient } from "@/lib/followup/engine";
-import { enviarTextoFixoPendente } from "@/lib/followup/enviar-texto-fixo";
 import { esquecerRetrato } from "@/lib/cron/piso-ocioso";
 
 vi.mock("@/lib/env", () => ({ env: { INTERNAL_SECRET: "dev-secret", INTERNAL_CRON_SECRET: "" } }));
@@ -34,9 +33,6 @@ vi.mock("@/lib/followup/engine", () => ({
   runFollowupTick: vi.fn(),
   createSupabaseAdminClient: vi.fn(() => ({})),
 }));
-vi.mock("@/lib/followup/enviar-texto-fixo", () => ({
-  enviarTextoFixoPendente: vi.fn(async () => 0),
-}));
 
 function req(headers: Record<string, string> = {}): NextRequest {
   return new NextRequest("http://localhost/api/v1/cron/followup-flow-worker", { headers });
@@ -57,7 +53,6 @@ describe("GET/POST /api/v1/cron/followup-flow-worker", () => {
     const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe("forbidden");
     expect(vi.mocked(runFollowupTick)).not.toHaveBeenCalled();
-    expect(vi.mocked(enviarTextoFixoPendente)).not.toHaveBeenCalled();
   });
 
   it("secret errado → 403", async () => {
@@ -65,7 +60,6 @@ describe("GET/POST /api/v1/cron/followup-flow-worker", () => {
     const res = await POST(req({ authorization: "Bearer wrong-secret" }));
     expect(res.status).toBe(403);
     expect(vi.mocked(runFollowupTick)).not.toHaveBeenCalled();
-    expect(vi.mocked(enviarTextoFixoPendente)).not.toHaveBeenCalled();
   });
 
   it("secret correto → 200, chama runFollowupTick e audita followup.worker_run", async () => {
@@ -88,13 +82,12 @@ describe("GET/POST /api/v1/cron/followup-flow-worker", () => {
     });
     expect(vi.mocked(createSupabaseAdminClient)).toHaveBeenCalledWith(expect.anything());
     expect(vi.mocked(createAdminClient)).toHaveBeenCalled();
-    expect(vi.mocked(enviarTextoFixoPendente)).toHaveBeenCalled();
     expect(vi.mocked(audit)).toHaveBeenCalledWith(
       expect.objectContaining({ action: "followup.worker_run", metadata: summary }),
     );
   });
 
-  it("tick vazio ainda drena texto fixo pendente — senão o no_reply enfileira e a mensagem nunca sai", async () => {
+  it("tick vazio responde 200 sem drenar texto pronto — passo vira turno do agente", async () => {
     vi.mocked(runFollowupTick).mockResolvedValue({
       claimed: 0,
       advanced: 0,
@@ -105,7 +98,6 @@ describe("GET/POST /api/v1/cron/followup-flow-worker", () => {
     const { POST } = await import("@/app/api/v1/cron/followup-flow-worker/route");
     const res = await POST(req({ authorization: "Bearer dev-secret" }));
     expect(res.status).toBe(200);
-    expect(vi.mocked(enviarTextoFixoPendente)).toHaveBeenCalled();
     expect(vi.mocked(audit)).not.toHaveBeenCalled();
   });
 
@@ -118,7 +110,6 @@ describe("GET/POST /api/v1/cron/followup-flow-worker", () => {
     const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe("internal_error");
     expect(vi.mocked(audit)).not.toHaveBeenCalled();
-    expect(vi.mocked(enviarTextoFixoPendente)).not.toHaveBeenCalled();
   });
   // Antes, erro na varredura de confirmação de presença devolvia 500 ANTES do
   // motor: um defeito só na agenda parava o follow-up de todas as orgs. Os dois
@@ -157,7 +148,6 @@ describe("GET/POST /api/v1/cron/followup-flow-worker", () => {
 
       expect(res.status).toBe(200);
       expect(vi.mocked(runFollowupTick)).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(enviarTextoFixoPendente)).toHaveBeenCalled();
       const body = (await res.json()) as { data: Record<string, unknown> };
       expect(body.data).toEqual({
         ...summary,

@@ -1,4 +1,3 @@
-import type { VariaveisDoModelo } from "@/lib/channels/meta/variaveis-do-fluxo";
 import type { JobClaim } from "@/lib/agent-engine/queue/claim";
 import { assertAgendaEffectSupabase } from "@/lib/agenda/efeito";
 import { AgendaPuladoError } from "@/lib/agenda/escolha-no-envio";
@@ -34,7 +33,6 @@ import { IDIOMA_PADRAO, normalizarIdioma, type Idioma } from "@/lib/i18n/idiomas
 
 import { flowGraphSchema, type FlowGraph, type FlowNode, type ReplySaveTo } from "./graph-schema";
 import { TETO_DE_PASSOS_DO_MOTOR } from "./custo-no-motor";
-import { enviosJaFeitos, redacoesDoPasso, redacoesNaOrdemDaVez } from "./variacoes-do-passo";
 import {
   ACTION_RECHECK_MS,
   BACKOFF_MS,
@@ -111,42 +109,14 @@ export interface FollowupJobRequest {
     service_boundary?: ServiceBoundary | null;
     followup_enrollment_id: string;
     node_id: string;
-    /** Tipo do nó que pediu o turno. A ponte da fila única usa isto para NÃO capturar a confirmação do `match_reply`, que também é send_message+fixed_body. */
+    /** Tipo do nó que pediu o turno; a ponte da fila única só captura action. */
     node_type?: FlowNode["type"];
     source_step_key?: string;
     purpose: "send_message" | "classify" | "plan_timing";
-    /** action (mode 'ai_message') — Task 5.1: repassado ao turno pra virar o bloco de orientação. */
+    /** Objetivo/fatos do passo para o agente escrever; nunca corpo pronto. */
     prompt_hint?: string;
-    /**
-     * action (mode 'ai_message') — modelo APROVADO do canal (`meta_templates.id`) que
-     * sai no lugar da IA quando a janela de 24 h da conversa já fechou. Sem ele, fora
-     * da janela o canal recusa o texto livre e o passo não manda nada.
-     */
-    fallback_template_id?: string;
-    /** action (mode 'text') — corpo pronto; o turno envia sem chamar o modelo. */
-    fixed_body?: string;
-    /**
-     * action (mode 'text') — #4429: as redações do MESMO passo, na ordem da vez
-     * (a preferida primeiro, que é o `fixed_body`). O turno escolhe entre elas
-     * com a janela de repetição na mão, na hora do envio. Ausente = uma redação
-     * só (o passo de hoje e todo job já enfileirado), e aí nada muda.
-     */
-    fixed_variacoes?: string[];
-    /**
-     * action (mode 'text') — #2734/#2972: mídia OPCIONAL (imagem, vídeo, áudio ou
-     * documento) por URL. Presente,
-     * o `fixed_body` vira a LEGENDA. O envio reusa o caminho de mídia do Inbox e das
-     * campanhas (`sendMessageHandler`), nos dois caminhos que mandam o texto fixo.
-     */
-    fixed_media_url?: string;
-    /**
-     * action (mode 'template') — id em `message_templates` (texto pronto) OU em
-     * `meta_templates` (modelo aprovado do canal, o único que sai com a janela de 24 h
-     * fechada). O turno resolve qual dos dois é e envia sem modelo de IA.
-     */
-    template_id?: string;
-    /** action mode `template` — de onde sai cada variável do modelo aprovado. */
-    template_values?: VariaveisDoModelo;
+    /** Mídia que faz parte do objetivo do passo; o agente decide a legenda e o envio. */
+    media_url?: string;
     volta_index?: number;
     volta_total?: number;
     /** ai_classify — Task 5.1: classes possíveis + dica opcional pro classificador. */
@@ -483,45 +453,45 @@ function turnPayloadExtras(
   smartWaits: EsperaAdaptativa[],
   events: EnrollmentEventRef[] = [],
   contexto?: Record<string, unknown> | null,
-  /** #4429 — o contato, semente estável do ponto de partida da rotação. */
-  semente?: string,
 ): Partial<FollowupJobRequest["payload"]> {
   if (node.type === "action" && node.config.mode === "ai_message") {
     return {
-      prompt_hint: interpolarVolta(node.config.prompt_hint, events),
-      ...(node.config.fallback_template_id
-        ? { fallback_template_id: node.config.fallback_template_id }
-        : {}),
+      prompt_hint:
+        `${interpolarVolta(node.config.prompt_hint, events)}\n` +
+        "Escreva com suas palavras a partir deste objetivo e dos fatos da conversa. " +
+        "Não copie esta orientação. Se a janela de 24 horas estiver fechada, não use texto pronto automaticamente: " +
+        "decida como agente se cabe um modelo aprovado pela ferramenta própria ou se o passo deve esperar." +
+        (node.config.media_url
+          ? `\nMídia deste passo: ${node.config.media_url}. Envie essa mídia se ela fizer parte do objetivo, com legenda escrita por você.`
+          : ""),
+      ...(node.config.media_url ? { media_url: node.config.media_url } : {}),
     };
   }
   if (node.type === "action" && node.config.mode === "text") {
-    // #4429 — QUAL REDAÇÃO SAI, ESCOLHIDO AQUI. O texto do passo deixou de ser
-    // um só: `variacoes` guarda outras redações do MESMO passo e a rotação anda
-    // um passo por mensagem já enviada nesta inscrição (`enviosJaFeitos`), com
-    // ponto de partida no hash do contato. Passo com uma redação só — o de
-    // hoje, e todo grafo já publicado — cai em `redacoes[0]`, que é o `body`:
-    // nenhuma diferença byte a byte no que sai.
-    const redacoes = redacoesDoPasso(node.config);
-    // A LISTA inteira vai no job, na ordem da vez (a preferida primeiro). O
-    // turno escolhe com a JANELA na mão — ela só está fresca na hora do envio, e
-    // é lá que vive o gate que mede (#4429, segunda metade). A escolha daqui
-    // segue sendo a da rotação: `ordem[0]` é, byte a byte, o `fixed_body` de
-    // antes, e é ele que sai quando a janela não pressiona nenhuma redação.
-    const ordem = redacoesNaOrdemDaVez(redacoes, semente ?? "", enviosJaFeitos(events));
+    const conteudo = interpolarVolta(node.config.body, events, contexto);
     return {
-      fixed_body: interpolarVolta(ordem[0]!, events, contexto),
-      ...(ordem.length > 1
-        ? { fixed_variacoes: ordem.map((redacao) => interpolarVolta(redacao, events, contexto)) }
-        : {}),
-      ...(node.config.media_url ? { fixed_media_url: node.config.media_url } : {}),
+      prompt_hint:
+        "Objetivo deste passo de follow-up, migrado de um texto antigo do fluxo. " +
+        "Escreva uma mensagem nova, com suas palavras, cumprindo este objetivo e usando só fatos reais da conversa/card. " +
+        "Preserve exatamente links, valores, datas e dados factuais que forem necessários; não copie a redação antiga.\n" +
+        `Conteúdo/objetivo antigo: ${conteudo}` +
+        (node.config.media_url
+          ? `\nMídia deste passo: ${node.config.media_url}. Envie essa mídia se ela fizer parte do objetivo, com legenda escrita por você.`
+          : ""),
+      ...(node.config.media_url ? { media_url: node.config.media_url } : {}),
     };
   }
   if (node.type === "action" && node.config.mode === "template") {
-    const volta = latestRepeatIndex(events);
     return {
-      template_id: node.config.template_id,
-      ...(node.config.template_values ? { template_values: node.config.template_values } : {}),
-      ...(volta ? { volta_index: volta.index, volta_total: volta.total } : {}),
+      prompt_hint:
+        "Objetivo deste passo de follow-up, migrado de um modelo antigo do fluxo. " +
+        "Escreva uma mensagem nova, com suas palavras, retomando a conversa a partir do histórico e dos fatos reais do card. " +
+        "Não envie texto pronto automaticamente. Se a janela de 24 horas estiver fechada e um modelo aprovado for indispensável, " +
+        "decida como agente e use a ferramenta própria de modelo aprovado, preenchendo os valores com fatos reais; sem fato, espere ou não envie. " +
+        `Referência legada do modelo: ${node.config.template_id}.` +
+        (node.config.template_values
+          ? ` Origens de variáveis configuradas: ${JSON.stringify(node.config.template_values)}.`
+          : ""),
     };
   }
   if (node.type === "ai_classify") {
@@ -531,8 +501,6 @@ function turnPayloadExtras(
     };
   }
   if (node.type === "trigger") {
-    // As esperas vêm do GRAFO PINADO, não do nó — o trigger não as conhece, e é
-    // o grafo que manda (o payload do modelo nunca decide o intervalo).
     return { waits: smartWaits };
   }
   return {};
@@ -953,8 +921,10 @@ async function applyResult(
               node_type: node.type,
             source_step_key: idemKey,
             purpose: result.purpose,
-            ...turnPayloadExtras(node, smartWaits, events, contexto, enrollment.contact_id),
-            ...(result.fixed_body ? { fixed_body: result.fixed_body } : {}),
+            ...turnPayloadExtras(node, smartWaits, events, contexto),
+            ...(result.prompt_hint ? { prompt_hint: result.prompt_hint } : {}),
+            ...(result.classes ? { classes: result.classes } : {}),
+            ...(result.hint ? { hint: result.hint } : {}),
           },
         });
           if (retorno?.adiarAte) patch.next_eval_at = retorno.adiarAte.toISOString();
@@ -1423,11 +1393,8 @@ async function processEnrollment(
     }
   }
 
-  // #2528 — O TEXTO FIXO VAI COM OS DADOS DE QUEM RECEBE. O render é no
-  // ENFILEIRAMENTE (e não no envio) porque são dois caminhos que mandam este
-  // `fixed_body`: o worker (`followup-turn.ts`) e o atalho inline
-  // (`enviar-texto-fixo.ts`), que não tem segunda passada. Só o nó que manda
-  // texto paga a leitura — os demais não renderizam nada.
+  // O objetivo legado vai com os dados reais de quem recebe já resolvidos;
+  // quem escreve a mensagem é o agente no turno.
   const contexto =
     result.kind === "enqueue_turn" && node.type === "action" && node.config.mode === "text"
       ? await db.loadRenderContext?.(enrollment.organization_id, enrollment.contact_id)

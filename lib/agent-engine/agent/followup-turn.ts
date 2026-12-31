@@ -32,7 +32,6 @@ import type pg from 'pg';
 
 import { withFields } from '../obs/logger';
 import type { JobRow } from '../queue/queue';
-import { rescheduleJob } from '../queue/queue';
 import {
   corpoDaMensagem,
   getLeadContext,
@@ -40,55 +39,31 @@ import {
   type LeadContext,
   type LeadContextMessage,
 } from '../edge/crm/get-lead-context';
-import { WahaChannelAdapter } from '../edge/channel/waha-adapter';
-import { applySendOutcome } from '../edge/crm/send-message';
-import { runBeforeSend } from '../guardrails/before-send';
-import { definicaoNaConexao } from '@/lib/channels/linha-do-espelho';
-import { aJanelaRegulatoriaSeAplica, estadoDaJanela } from '@/lib/channels/janela';
-import { renderTemplateBody } from '@/lib/channels/meta/render-template';
+import { aJanelaRegulatoriaSeAplica } from '@/lib/channels/janela';
 import { contextoDoContato, renderizarTextoDeFollowup } from '@/lib/automation/texto-do-followup';
-import { classificarMidiaComLegenda, type TipoDeMidiaComLegenda } from '@/lib/messaging/media/midia-com-legenda';
-import { isStatusSendable } from '@/lib/channels/meta/template-binding';
-import { deriveTemplateContract } from '@/lib/channels/meta/template-contract';
 import {
-  resolverVariaveisDoModelo,
   variaveisDoModeloSchema,
   type VariaveisDoModelo,
 } from '@/lib/channels/meta/variaveis-do-fluxo';
-import { nomeDoContato } from '@/lib/contacts/rotulo-do-contato';
-import { camadaLigada, lerCamadasDaOrg } from '../guardrails/camadas-da-org';
-import { classifyPromise } from '../guardrails/promise/semantic';
 import { scheduleCronJob } from '../cron/scheduler';
 import { janelaDeEnvioAberta, proximaAberturaDaJanela } from '../pacing/engine';
 import { loadChannelKnobs } from '../pacing/store';
 import {
-  JobSettledError,
   ritualBlocks,
   runAgentTurn,
   type InboundTurnDeps,
   type LeadCheckpointRow,
 } from './inbound-turn';
-import { isLeadInHandoff } from './human-handoff';
-import { AgendaPuladoError, MOTIVO_DO_PULO, decidirNoEnvio } from '@/lib/agenda/escolha-no-envio';
+import { MOTIVO_DO_PULO, decidirNoEnvio } from '@/lib/agenda/escolha-no-envio';
 import { escolhaDoFluxoPg } from '@/lib/agenda/escolha-no-envio-leitura';
 import { protecaoAgendaPg } from '@/lib/agenda/protecao-followup';
 import { aplicarPessoaNoComandoAoTurno } from '@/lib/followup/pessoa-no-comando-no-turno';
-import { liberaEnvioComODono } from '@/lib/followup/envio-com-o-dono';
 import { fusoDaOrganizacao } from './fuso-da-org';
-import {
-  MOTIVO_DO_MODELO_DISPENSADO,
-  carenciaDoAmbiente,
-  decidirAntesDoModeloPago,
-  jaEsperouPelaCarencia,
-  lerJanelaDaConversa,
-  rastroDaCarencia,
-} from './carencia-antes-do-modelo';
 import {
   followupPublicadoDoEnrollment,
   proximaAberturaDoFollowup,
 } from './janela-de-followup';
 import type { LeadStateRow } from './lead-state';
-import { loadReentryTemplate, pickReentryVariant } from './reentry-template';
 import {
   classifyFollowupReply,
   planFollowupTiming,
@@ -96,38 +71,18 @@ import {
   type PropostaDeEsperaBruta,
 } from './followup-flow-classify';
 import { consultarJevNoFollowup } from '@/lib/ai/decisao/followup';
-import { enviarComSaidaConfiguravel } from "@/lib/prospecting/saida-configuravel";
-import { redacaoQuePassaNaJanela } from "@/lib/followup/variacoes-do-passo";
-import { loadRecentCopies, loadSpinningKnobs } from "../spinning/store";
 import { carregarBlocoDoNegocio } from './negocio-do-followup';
 import {
   INSTRUCAO_DA_ABORDAGEM_INICIAL,
   deveConsumirPorPausaDeBoasVindas,
   ehAbordagemInicialCentral,
   linhasDoEstadoReal,
-  mensagemFixaDaAbordagemInicial,
 } from './abordagem-inicial-central';
 
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 
-/**
- * #4429 — QUANTO ESPERAR quando a janela de repetição recusa todas as redações
- * do passo, e QUANTAS VEZES insistir.
- *
- * Uma hora porque a janela é das últimas cópias do NÚMERO e só anda com envios:
- * em uma hora o número já mandou outras mensagens (outra inscrição, outro passo)
- * e a candidata que colidia pode passar. Não é o relógio que resolve — é o
- * tráfego do número. O passo continua DEVENDO o envio nesse meio-tempo.
- *
- * O TETO existe para não trocar um defeito por outro: sem ele, um passo de texto
- * único repetido para sempre ficaria re-agendando de hora em hora e a inscrição
- * nunca fecharia. Depois de três tentativas o passo encerra com o motivo — o
- * comportamento de antes, agora só depois de a janela ter tido chance de andar.
- */
-const ESPERA_POR_REPETICAO_MS = HOUR_MS;
-const MAX_ADIAMENTOS_POR_REPETICAO = 3;
 
 /**
  * Payload que o cron enfileira no disparo (F3-02 grava reason/promise/promised_at/
@@ -168,6 +123,7 @@ export const followupTurnPayloadSchema = z
     node_id: z.string().min(1).optional(),
     purpose: z.enum(['send_message', 'classify', 'plan_timing']).optional(),
     prompt_hint: z.string().optional(),
+    media_url: z.string().url().max(2000).optional(),
     /** action mode `text` — enviado pela cadeia de guardrails, sem LLM. */
     fixed_body: z.string().min(1).max(4000).optional(),
     /**
@@ -213,7 +169,7 @@ export const followupTurnPayloadSchema = z
 export type FollowupFlowTurnResult =
   | { kind: 'sent' }
   | { kind: 'skipped'; reason: string }
-  | { kind: 'classified'; class: string }
+  | { kind: 'classified'; class: string; reply_body?: string }
   /** Classificar sem resposta ao envio do fluxo: nada a concluir, só o rastro da espera. */
   | { kind: 'awaiting_reply' }
   /**
@@ -312,6 +268,7 @@ function buildFollowupOpeningMessage(
   notesIndexBlock: string,
   projeta = false,
   abordagemInicialCentral = false,
+  objetivoLegado?: string,
 ): string {
   return [
     'Follow-up agendado: você havia combinado retornar a este lead — NÃO houve nova mensagem dele desde então.',
@@ -320,6 +277,7 @@ function buildFollowupOpeningMessage(
     temporalBlock,
     '',
     ...(abordagemInicialCentral ? [INSTRUCAO_DA_ABORDAGEM_INICIAL, ''] : []),
+    ...(objetivoLegado ? ['## Objetivo deste retorno', objetivoLegado, ''] : []),
     ...ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
     '',
     'Retome a conversa com naturalidade usando a tool send_message — NUNCA escreva a resposta como texto direto',
@@ -367,7 +325,7 @@ export function buildFlowStepOpeningMessage(
     'Houve avanço REAL no funil neste turno? Marque-o com update_lead_state (só o próximo estágio válido).',
     'Aprendeu algo durável sobre o lead? Salve com save_lead_note (a headline entra no índice de memória).',
   );
-  if (promptHint) partes.push('', '## Orientação do passo do fluxo', promptHint);
+  if (promptHint) partes.push('', '## Objetivo do passo do fluxo', promptHint, '', 'Escreva com suas palavras. A orientação acima é objetivo/fato, nunca texto para copiar ou enviar como está.');
   return partes.join('\n');
 }
 
@@ -582,7 +540,7 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
             enrollmentId: payload.followup_enrollment_id,
             nodeId: payload.node_id,
             contactId: leadId,
-            passoDeTexto: payload.fixed_body !== undefined || payload.template_id !== undefined,
+            passoDeTexto: true,
           },
           agora,
         );
@@ -765,6 +723,7 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
           nodeId: payload.node_id,
           purpose: payload.purpose,
           promptHint: payload.prompt_hint,
+          mediaUrl: payload.media_url,
           fixedBody: payload.fixed_body,
           fixedVariacoes: payload.fixed_variacoes,
           fixedMediaUrl: payload.fixed_media_url,
@@ -801,53 +760,14 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
       return;
     }
 
-    // F3-04: caminho determinístico ($0) — envia o template versionado direto pela
-    // cadeia de guardrails, sem chamar o modelo. É um CAMINHO ADICIONAL: o run do
-    // agente (abaixo) segue intocado quando o modo não é 'template'.
-    if (payload.mode === 'template') {
-      await runDeterministicReentry(deps, job, pool, ctx, clock, {
-        tenantId,
-        leadId,
-        channelSessionId: target.channelSessionId,
-        conversationId: target.conversationId,
-      });
-      return;
-    }
-
-    // Abordagem inicial com mensagem pronta (`fixed_body`): envio
-    // determinístico pela MESMA cadeia de guardrails do texto fixo de fluxo
-    // (handoff, opt-out, janela anti-ban, veto do before-send), sem modelo.
-    // A bolha já nasceu do estado real de quem enfileirou; o LLM aqui só
-    // reescrevia — e quando o combo recusou o turno com ferramentas, a
-    // boas-vindas ficou em retry com 0 envios (15/12/2026). Sem fixed_body,
-    // o turno do agente abaixo segue como sempre foi.
-    const mensagemFixa = mensagemFixaDaAbordagemInicial(payload);
-    if (mensagemFixa !== null) {
-      const desfecho = await sendFixedOutbound(
-        deps,
-        job,
-        pool,
-        ctx,
-        clock,
-        target,
-        mensagemFixa,
-        false,
-        undefined,
-        undefined,
-        undefined,
-        // Boas-vindas de cadastro é texto de código para quem acabou de
-        // assinar: sem o gate de repetição, que vetava a terceira parecida
-        // na janela do número e adiava por 1 h (medido 15/12/2026).
-        { semSpinning: true },
-      );
-      deps.log?.info('abordagem inicial enviada sem modelo (mensagem pronta do payload)', {
-        job_id: job.id,
-        tenant_id: tenantId,
-        lead_id: leadId,
-        desfecho: desfecho.kind,
-      });
-      return;
-    }
+    // Legado determinístico (`mode:'template'` ou `fixed_body` de boas-vindas)
+    // nunca envia corpo pronto: vira objetivo/fato e quem escreve é o agente.
+    const objetivoLegado =
+      payload.mode === 'template'
+        ? 'Retome o contato com suas palavras a partir do histórico e dos fatos reais. Este retorno era um modelo pronto antigo; não copie modelo nenhum.'
+        : payload.fixed_body
+          ? `Objetivo migrado de uma mensagem antiga pronta. Escreva uma mensagem nova, com suas palavras, preservando só fatos, links e valores necessários. Não copie esta redação: ${payload.fixed_body}`
+          : undefined;
 
     await runAgentTurn(deps, job, pool, ctx, {
       channelSessionId: target.channelSessionId,
@@ -874,21 +794,12 @@ export function createFollowupTurnHandler(deps: FollowupTurnDeps) {
           notesIndexBlock,
           projeta,
           abordagemInicialCentral,
+          objetivoLegado,
         );
       },
     });
   };
 }
-
-/**
- * O que aconteceu com um envio sem LLM. `deferred` carrega o INSTANTE porque
- * quem recebe precisa dele: sem a data, "adiado" e "some" são a mesma coisa
- * para o enrollment.
- */
-type EnvioFixoDesfecho =
-  | { kind: "sent" }
-  | { kind: "deferred"; until: Date; reason: string; janelaRegulatoria: boolean }
-  | { kind: "skipped" };
 
 /** Quantas mensagens do fim da conversa o turno de retomada lê para achar as falas da equipe. */
 const FALAS_DA_EQUIPE_LIDAS = 8;
@@ -1026,6 +937,7 @@ async function runFlowDrivenTurn(
     nodeId: string | undefined;
     purpose: 'send_message' | 'classify' | 'plan_timing' | undefined;
     promptHint: string | undefined;
+    mediaUrl: string | undefined;
     fixedBody: string | undefined;
     /** #4429 — as redações do MESMO passo, na ordem da vez (a preferida primeiro). */
     fixedVariacoes: string[] | undefined;
@@ -1096,207 +1008,7 @@ async function runFlowDrivenTurn(
         return;
       }
     }
-    let passo = await resolveFlowSendBody(pool, target.tenantId, target.channelSessionId, target.leadId, input);
-    // O PLANO B DA MENSAGEM POR IA. Com a janela de 24 h fechada, o canal recusa
-    // qualquer texto livre — o da IA inclusive —, e o passo terminava sem mandar
-    // nada. A tela prometia "se a IA não conseguir escrever, mandar este modelo"
-    // e o campo era gravado, validado e nunca lido. Só vale para modelo APROVADO
-    // do canal: um texto de `message_templates` seria recusado pela mesma janela,
-    // então nesse caso o turno segue para a IA como sempre seguiu.
-    if (
-      passo === null &&
-      input.fallbackTemplateId !== undefined &&
-      (await janelaFechada(pool, target, clock()))
-    ) {
-      // O plano B não tem mapa de variáveis: modelo com `{{1}}` segue recusado aqui.
-      passo = await resolveModeloAprovado(pool, target.tenantId, target.channelSessionId, input.fallbackTemplateId, {
-        contactId: target.leadId,
-        variaveis: undefined,
-      });
-    }
-    // #4835 — O GANHO, MEDIDO: cada linha destas é um modelo pago que não saiu.
-    const registrarModeloDispensado = (motivo: 'texto_livre' | 'dispensar'): Promise<void> =>
-      pool
-        .query(
-          `insert into followup_enrollment_events
-             (organization_id, enrollment_id, node_id, event_type, payload, idempotency_key)
-           values ($1, $2, $3, 'modelo_pago_dispensado', $4, $5)
-           on conflict (enrollment_id, idempotency_key) where idempotency_key is not null do nothing`,
-          [
-            target.tenantId,
-            enrollmentId,
-            nodeId,
-            { job_id: job.id, motivo, no_do_payload: nodeId, tem_texto_livre: motivo === 'texto_livre' },
-            `${job.id}:modelo_pago_dispensado`,
-          ],
-        )
-        .then(
-          () => undefined,
-          (err: unknown) => {
-            // Instrumentação nunca derruba o envio (nem o pulo).
-            runLog.warn('registro do modelo dispensado não entrou', {
-              error: err instanceof Error ? err.message.slice(0, 160) : 'erro desconhecido',
-            });
-          },
-        );
-    // A VOLTA DA CARÊNCIA NO PLANO B DA IA: o cliente escreveu, a janela abriu,
-    // e o bloco acima já não troca a IA pelo modelo — o gancho abaixo nem é
-    // alcançado. A economia aconteceu aqui, e sem este registro ela não entra
-    // na contagem de `modelo_pago_dispensado`.
-    if (
-      passo === null &&
-      input.fallbackTemplateId !== undefined &&
-      input.templateId === undefined &&
-      jaEsperouPelaCarencia(job.payload)
-    ) {
-      await registrarModeloDispensado('texto_livre');
-    }
-    // #4835 — A CARÊNCIA ANTES DO MODELO PAGO, e a reconferência da janela no
-    // instante de gastar. Aqui é o ÚLTIMO ponto antes de reservar o modelo: o
-    // passo já foi resolvido (é modelo aprovado de verdade, não texto de
-    // `message_templates`), e nada foi enviado nem cobrado ainda.
-    //
-    // O lead que chega por integração com a janela fechada só pode receber
-    // modelo — e o cliente costuma escrever nos primeiros segundos, quando a
-    // janela abriria de graça. No webhook de captação o primeiro tick roda
-    // dentro do POST e o claim vem ~2–4 s depois; sem esta carência, a
-    // conferência que já existia (`janelaFechada`, acima) chega tarde.
-    if (passo !== null && passo.tipo === 'modelo_aprovado') {
-      const decisaoDoModelo = decidirAntesDoModeloPago({
-        passoEhModeloPago: true,
-        // A reserva da IA tem texto livre no lugar; o passo de modelo puro, não.
-        temTextoLivreNoLugar: input.fallbackTemplateId !== undefined && input.templateId === undefined,
-        carenciaMs: carenciaDoAmbiente(deps.knobs.carenciaDoModeloMs),
-        janela: await lerJanelaDaConversa(pool, {
-          organizationId: target.tenantId,
-          conversationId: target.conversationId,
-          agora: clock(),
-        }),
-        jaEsperou: jaEsperouPelaCarencia(job.payload),
-        agora: clock(),
-      });
-      if (decisaoDoModelo.acao === 'esperar') {
-        const reenfileirado = await rescheduleJob(pool, job.id, ctx.workerId, {
-          delayMs: decisaoDoModelo.esperaMs,
-          reason: 'carência antes do modelo pago: esperando o cliente escrever',
-          acquiredAt: claimOfJob(job)?.acquired_at,
-          payloadPatch: rastroDaCarencia({
-            esperaMs: decisaoDoModelo.esperaMs,
-            agora: clock(),
-          }),
-        });
-        // Lease perdido (reaper/re-claim) → o job já tem dono: não loga espera
-        // que não houve, e não deixa o turno seguir para o envio.
-        runLog.info('modelo pago adiado pela carência — o cliente pode escrever antes', {
-          espera_ms: decisaoDoModelo.esperaMs,
-          volta_em: decisaoDoModelo.ate.toISOString(),
-          reenfileirado: reenfileirado !== null,
-          node_id: nodeId,
-        });
-        throw new JobSettledError('carência antes do modelo pago — job devolvido à fila');
-      }
-      if (decisaoDoModelo.acao === 'texto_livre' || decisaoDoModelo.acao === 'dispensar') {
-        // O GANHO, MEDIDO: cada linha destas é um modelo pago que não saiu. É o
-        // número que responde "quanto a reconferência economizou" depois.
-        await registrarModeloDispensado(decisaoDoModelo.acao);
-        if (decisaoDoModelo.acao === 'texto_livre') {
-          // A janela abriu: o texto livre é o do turno de IA, que roda logo
-          // abaixo. Nada de modelo pago — e nada de pular o passo.
-          runLog.info('modelo pago dispensado — a janela abriu na carência; o turno responde em texto livre', {
-            node_id: nodeId,
-          });
-          passo = null;
-        } else {
-          runLog.info('passo do fluxo pulado — o cliente escreveu na carência', {
-            motivo: MOTIVO_DO_MODELO_DISPENSADO,
-            node_id: nodeId,
-          });
-          await complete(pool, {
-            jobId: job.id,
-            jobClaim: claimOfJob(job),
-            organizationId: target.tenantId,
-            enrollmentId,
-            nodeId,
-            result: { kind: 'skipped', reason: MOTIVO_DO_MODELO_DISPENSADO },
-          });
-          return;
-        }
-      }
-    }
-    if (passo !== null && passo.tipo === 'recusado') {
-      runLog.info('passo do fluxo pulado — o modelo não pode sair', { motivo: passo.motivo });
-      await complete(pool, { jobId: job.id, jobClaim: claimOfJob(job), organizationId: target.tenantId, enrollmentId, nodeId, result: { kind: 'skipped', reason: passo.motivo } });
-      return;
-    }
-    if (passo !== null) {
-      // #2734 — CANAL OFICIAL, JANELA FECHADA: mídia com legenda é mensagem LIVRE e
-      // não sai fora da janela de 24 h, e o texto NÃO sai sozinho no lugar dela — o
-      // cliente receberia a legenda de uma imagem que não veio. `janelaFechada` é a
-      // MESMA régua que o plano B por modelo aprovado consulta logo acima. Só o passo
-      // COM mídia passa por aqui: o texto puro segue com o contrato de antes.
-      if (passo.tipo === 'texto' && passo.midia !== undefined && (await janelaFechada(pool, target, clock()))) {
-        runLog.info('passo do fluxo pulado — mídia fora da janela de 24 h', { media_url: passo.midia.url });
-        await complete(pool, {
-          jobId: job.id,
-          jobClaim: claimOfJob(job),
-          organizationId: target.tenantId,
-          enrollmentId,
-          nodeId,
-          result: {
-            kind: 'skipped',
-            reason: 'A janela de 24 horas deste canal está fechada: fora dela só um modelo aprovado pode sair, e mídia com legenda é mensagem livre. A mídia não foi enviada, e o texto não saiu sozinho.',
-          },
-        });
-        return;
-      }
-      // Texto do operador: sem camada semântica (ver o cabeçalho de sendFixedOutbound).
-      let desfecho: EnvioFixoDesfecho;
-      try {
-        desfecho = await sendFixedOutbound(
-          deps, job, pool, ctx, clock, target, passo.body, false,
-          passo.tipo === 'modelo_aprovado' ? passo.modelo : undefined,
-          passo.tipo === 'texto' ? passo.midia : undefined,
-          // #4429, segunda metade — as OUTRAS redações do passo. `undefined` no
-          // passo de uma redação só: o envio segue sem escolha, como antes.
-          passo.tipo === 'texto' ? passo.variacoes : undefined,
-        );
-      } catch (err) {
-        // #3813 — CORRIDA: o compromisso nasceu entre a leitura acima e o
-        // envio, e a guarda do envio (`sendTurnMessage`) pulou por `nao_enviar`.
-        // O desfecho continua sendo o PULO NOMEADO — o erro do pulo não vira
-        // falha de job (o dead-man leria worker morto onde houve decisão).
-        if (!(err instanceof AgendaPuladoError)) throw err;
-        runLog.info('passo do fluxo pulado na guarda do envio — o contato tem horário marcado', {
-          motivo: MOTIVO_DO_PULO,
-          appointment_id: err.protection.appointment_id,
-          node_id: nodeId,
-        });
-        await complete(pool, {
-          jobId: job.id,
-          jobClaim: claimOfJob(job),
-          organizationId: target.tenantId,
-          enrollmentId,
-          nodeId,
-          result: { kind: 'skipped', reason: MOTIVO_DO_PULO },
-        });
-        return;
-      }
-      // TODO OS TRÊS DESFECHOS VOLTAM PARA O ENROLLMENT. O adiado era o que não
-      // voltava, e o silêncio dele custava o enrollment inteiro: o motor ficava
-      // rechecando um turno que ninguém ia fechar e, esgotado o orçamento do
-      // dead-man (~11h), marcava `dead` com `action_turn_never_completed` — um
-      // motivo falso, porque o worker estava vivo e o envio só esperava a
-      // janela abrir. Uma noite de sábado com domingo fechado (33h) já passava
-      // do orçamento na `main`; a faixa de envio por agente chega a 159h.
-      if (desfecho.kind === 'sent') {
-        await complete(pool, { jobId:job.id,jobClaim:claimOfJob(job), organizationId: target.tenantId, enrollmentId, nodeId, result: { kind: 'sent' } });
-      } else if (desfecho.kind === 'skipped') {
-        await complete(pool,{jobId:job.id,jobClaim:claimOfJob(job),organizationId:target.tenantId,enrollmentId,nodeId,result:{kind:'skipped',reason:'O envio foi recusado pelas regras do atendimento.'}});
-      } else {
-        await complete(pool,{jobId:job.id,jobClaim:claimOfJob(job),organizationId:target.tenantId,enrollmentId,nodeId,result:{kind:'deferred',until:desfecho.until,reason:desfecho.reason,janelaRegulatoria:desfecho.janelaRegulatoria}});
-      }
-      return;
-    }
+    const objetivoDoPasso = await objetivoLegadoDoPasso(pool, target.tenantId, target.leadId, input);
     // #3103 — A JANELA ANTI-BAN DO CANAL, ANTES DO TURNO DA IA. `runAgentTurn`
     // também adia fora da janela, mas só reagenda o job e lança
     // `JobSettledError`: o enrollment não fica sabendo, o motor lê a espera
@@ -1364,7 +1076,7 @@ async function runFlowDrivenTurn(
           temporalBlock,
           ritualBlocks(previous, leadState, context, notesIndexBlock, projeta),
           negocioBlock,
-          input.promptHint,
+          objetivoDoPasso,
           input.abordagemInicialCentral ?? false,
         );
       },
@@ -1446,7 +1158,7 @@ async function runFlowDrivenTurn(
     // com a saída que moveu o fluxo, não com a desta tentativa.
     // ponytail: a conclusão que o motor descarta calada (o nó já andou por
     // outro job) ainda observa; o par que fica é o de quem gravou primeiro.
-    await complete(pool, { jobId:job.id,jobClaim:claimOfJob(job), organizationId: target.tenantId, enrollmentId, nodeId, result: { kind: 'classified', class: cls } }).catch((erro: unknown) => {
+    await complete(pool, { jobId:job.id,jobClaim:claimOfJob(job), organizationId: target.tenantId, enrollmentId, nodeId, result: { kind: 'classified', class: cls, reply_body: resposta.body } }).catch((erro: unknown) => {
       jev.observar(null);
       throw erro;
     });
@@ -1491,45 +1203,80 @@ async function runFlowDrivenTurn(
 }
 
 /**
- * Re-entrada DETERMINÍSTICA (F3-04): carrega o template ativo por ponteiro, escolhe a
- * variante do lead (hash — acc2) e a envia SEM LLM. Enviar continua sendo o sink
- * idempotente (F2-06) ATRÁS da cadeia de guardrails (F2-13): STOP/anti-ban/spinning
- * rodam igual ao caminho do agente — só o modelo é pulado ($0). Fora da janela
- * anti-ban o envio é RE-AGENDADO (nunca dropado — acc3).
+ * Payload legado de fluxo (`fixed_body`, `template_id`, `fallback_template_id`)
+ * vira objetivo/fato para o agente. Nenhum corpo daqui é enviável: quem escreve
+ * é o modelo no turno, e sem modelo nada sai neste passo.
  */
-async function runDeterministicReentry(
-  deps: InboundTurnDeps,
-  job: JobRow,
+async function objetivoLegadoDoPasso(
   pool: pg.Pool,
-  ctx: { workerId: string },
-  clock: () => Date,
-  target: ReentrySendTarget,
-): Promise<void> {
-  const template = await loadReentryTemplate(pool, target.tenantId);
-  if (template === null) {
-    throw new Error('re-entrada determinística sem template apontado para o tenant — publique um template e mova o ponteiro');
+  tenantId: string,
+  contactId: string,
+  input: {
+    promptHint: string | undefined;
+    mediaUrl: string | undefined;
+    fixedBody: string | undefined;
+    fixedVariacoes: string[] | undefined;
+    fixedMediaUrl: string | undefined;
+    templateId: string | undefined;
+    templateValues: VariaveisDoModelo | undefined;
+    fallbackTemplateId: string | undefined;
+    voltaIndex: number | undefined;
+    voltaTotal: number | undefined;
+  },
+): Promise<string | undefined> {
+  const partes: string[] = [];
+  if (input.promptHint?.trim()) partes.push(input.promptHint.trim());
+  if (input.fixedBody?.trim()) {
+    partes.push(
+      'Objetivo migrado de um texto antigo do fluxo. Escreva uma mensagem nova, com suas palavras, ' +
+        'preservando exatamente só links, valores, datas e fatos necessários. Não copie a redação antiga:\n' +
+        interpolarVoltaDoPayload(input.fixedBody, input.voltaIndex, input.voltaTotal),
+    );
   }
-  // Re-entrada por template: honra a camada da organização, como na main.
-  await sendFixedOutbound(
-    deps,
-    job,
-    pool,
-    ctx,
-    clock,
-    target,
-    pickReentryVariant(target.leadId, template.variants),
-    true,
-  );
+  const mediaUrl = input.mediaUrl ?? input.fixedMediaUrl;
+  if (mediaUrl) {
+    partes.push(
+      `Mídia deste passo: ${mediaUrl}. Se ela fizer parte do objetivo, envie essa mídia com legenda escrita por você; ` +
+        'se a ferramenta de envio não aceitar esse tipo de mídia, diga o fato essencial sem prometer anexo que não saiu.',
+    );
+  }
+  if (input.templateId) {
+    const { rows } = await pool.query<{ body: string }>(
+      `select body from message_templates where organization_id = $1 and id = $2 limit 1`,
+      [tenantId, input.templateId],
+    );
+    const body = rows[0]?.body;
+    if (body?.trim()) {
+      const contexto = await contextoDoContato(pool, tenantId, contactId);
+      partes.push(
+        'Objetivo migrado de um modelo antigo do fluxo. Escreva uma mensagem nova, com suas palavras, ' +
+          'preservando exatamente só links, valores, datas e fatos necessários. Não copie a redação antiga:\n' +
+          interpolarVoltaDoPayload(body, input.voltaIndex, input.voltaTotal, contexto),
+      );
+    } else {
+      const { rows: modelos } = await pool.query<{ name: string; language: string }>(
+        `select name, language from meta_templates where organization_id = $1 and id = $2 limit 1`,
+        [tenantId, input.templateId],
+      );
+      const modelo = modelos[0];
+      partes.push(
+        'Objetivo migrado de um modelo aprovado antigo. Escreva com suas palavras a partir do histórico e dos fatos reais. ' +
+          'Não envie modelo automaticamente. Se a janela de 24 horas estiver fechada e o modelo aprovado for indispensável, ' +
+          'decida como agente e use a ferramenta própria de modelo aprovado com valores factuais.' +
+          (modelo ? ` Modelo de referência: ${modelo.name} (${modelo.language}).` : ` Referência legada: ${input.templateId}.`) +
+          (input.templateValues ? ` Origens de variáveis: ${JSON.stringify(input.templateValues)}.` : ''),
+      );
+    }
+  }
+  if (input.fallbackTemplateId) {
+    partes.push(
+      'Este passo tinha um modelo aprovado de reserva para janela fechada. Ele não sai automaticamente: ' +
+        'escreva com suas palavras; se a janela estiver fechada e o modelo for indispensável, decida como agente pela ferramenta própria.',
+    );
+  }
+  return partes.length > 0 ? partes.join('\n\n') : undefined;
 }
 
-/**
- * `{{volta}}`/`{{voltas}}` PRIMEIRO e, com o contexto do contato e do negócio
- * (#2528), o resto pelo MESMO renderizador das automações: `{{nome}}`,
- * `{{primeiro_nome}}`, `{{contact.*}}` e `{{lead.*}}` saem preenchidos, e
- * marcação sem valor sai da frase junto com o espaço vizinho — nunca `{{...}}`
- * cru ao cliente. Sem contexto (chamador que não leu) o comportamento é o de
- * antes: só a volta.
- */
 function interpolarVoltaDoPayload(
   texto: string,
   index: number | undefined,
@@ -1541,536 +1288,6 @@ function interpolarVoltaDoPayload(
       ? texto
       : texto.replaceAll('{{volta}}', String(index)).replaceAll('{{voltas}}', String(total));
   return contexto ? renderizarTextoDeFollowup(comVolta, contexto) : comVolta;
-}
-
-/**
- * O que um passo de envio sem IA manda.
- *
- * `modelo_aprovado` carrega, além do corpo RENDERIZADO (é ele que os gates de
- * conteúdo avaliam), o nome e o idioma que o canal precisa para disparar o modelo.
- * `recusado` é configuração que não pode sair — o passo é pulado com o motivo, em
- * vez de a fila re-tentar até matar a inscrição por algo que tempo não conserta.
- */
-type PassoSemIa =
-  | {
-      tipo: 'texto';
-      body: string;
-      midia?: MidiaComLegenda;
-      /**
-       * #4429 — as redações do MESMO passo na ordem da vez (a primeira é o
-       * `body`). Presente só quando o passo tem mais de uma; ausente no passo de
-       * uma redação e no job antigo, e aí a escolha do envio não tem por onde
-       * desviar.
-       */
-      variacoes?: string[];
-    }
-  | {
-      tipo: 'modelo_aprovado';
-      body: string;
-      modelo: { name: string; language: string; values: Record<string, string> };
-    }
-  | { tipo: 'recusado'; motivo: string };
-
-/** #2734 — mídia do passo: imagem, vídeo, áudio ou documento, por URL, com o `body` como LEGENDA. */
-export type MidiaComLegenda = { url: string; type: TipoDeMidiaComLegenda; mime: string };
-
-async function resolveFlowSendBody(
-  pool: pg.Pool,
-  tenantId: string,
-  channelSessionId: string,
-  /** `job.contact_id` — de quem é este texto (#2528). */
-  contactId: string,
-  input: {
-    fixedBody: string | undefined;
-    /** #4429 — as redações do MESMO passo, na ordem da vez (a preferida primeiro). */
-    fixedVariacoes: string[] | undefined;
-    /** #2734 — mídia opcional do passo (`media_url` do nó de ação). */
-    fixedMediaUrl: string | undefined;
-    templateId: string | undefined;
-    templateValues: VariaveisDoModelo | undefined;
-    voltaIndex: number | undefined;
-    voltaTotal: number | undefined;
-  },
-): Promise<PassoSemIa | null> {
-  // O `fixed_body` já chega renderizado do enfileiramento (`lib/followup/engine.ts`),
-  // ou é a confirmação, que é dado do contato. Renderizar de novo leria o que veio
-  // do cadastro como modelo — por isso aqui ele só ganha a volta, nunca o contexto.
-  if (input.fixedBody !== undefined) {
-    const body = interpolarVoltaDoPayload(input.fixedBody, input.voltaIndex, input.voltaTotal);
-    /**
-     * #4429 — AS OUTRAS REDAÇÕES, JÁ RENDERIZADAS no enfileiramento
-     * (`lib/followup/engine.ts`), aqui só com a volta — a mesma passada do
-     * `fixed_body`, e nada de contexto: o que veio do cadastro não é modelo.
-     * Duplicata some para a janela não contar duas vezes a mesma candidata.
-     */
-    const redacoesDoPayload = input.fixedVariacoes === undefined
-      ? undefined
-      : input.fixedVariacoes
-          .map((redacao) => interpolarVoltaDoPayload(redacao, input.voltaIndex, input.voltaTotal))
-          .filter((redacao, indice, todas) => todas.indexOf(redacao) === indice);
-    // Uma redação só não é escolha: ausente mantém o passo de hoje e o job antigo
-    // no caminho sem desvio (e a janela nem é lida).
-    const variacoes = redacoesDoPayload !== undefined && redacoesDoPayload.length > 1 ? redacoesDoPayload : undefined;
-    // #2734 — MÍDIA DO PASSO. O que não é um arquivo identificável é recusa de
-    // CONFIGURAÇÃO: o passo é pulado com o motivo (mesmo desfecho do modelo que
-    // não pode sair) em vez de a fila re-tentar algo que tempo não conserta — e
-    // em vez de mandar o texto solto, que era o comportamento equivalente a
-    // prometer uma imagem que não vem.
-    if (input.fixedMediaUrl !== undefined) {
-      const url = input.fixedMediaUrl.trim();
-      if (url.length === 0) return { tipo: 'texto', body, ...(variacoes ? { variacoes } : {}) };
-      const classificada = classificarMidiaComLegenda(url);
-      if (!classificada.ok) return { tipo: 'recusado', motivo: classificada.motivo };
-      return {
-        tipo: 'texto',
-        body,
-        midia: { url, type: classificada.type, mime: classificada.mime },
-        ...(variacoes ? { variacoes } : {}),
-      };
-    }
-    return { tipo: 'texto', body, ...(variacoes ? { variacoes } : {}) };
-  }
-  if (input.templateId === undefined) return null;
-  const { rows } = await pool.query<{ body: string }>(
-    `select body from message_templates where organization_id = $1 and id = $2 limit 1`,
-    [tenantId, input.templateId],
-  );
-  const body = rows[0]?.body;
-  if (body !== undefined && body.length > 0) {
-    // #2528 — o corpo de `message_templates` só existe aqui: esta é a passada única dele.
-    const contexto = await contextoDoContato(pool, tenantId, contactId);
-    return { tipo: 'texto', body: interpolarVoltaDoPayload(body, input.voltaIndex, input.voltaTotal, contexto) };
-  }
-  // Não é texto pronto: pode ser um modelo APROVADO do canal. Até aqui o passo só
-  // lia `message_templates`, e um fluxo apontado para um modelo aprovado — o único
-  // envio que passa com a janela de 24 h fechada — morria neste `throw` no primeiro
-  // disparo, depois de o editor ter aceitado e publicado o grafo.
-  const aprovado = await resolveModeloAprovado(pool, tenantId, channelSessionId, input.templateId, {
-    contactId,
-    variaveis: input.templateValues,
-  });
-  if (aprovado === null) {
-    throw new Error('followup_turn sem modelo de mensagem — o template_id do passo não existe nesta organização');
-  }
-  return aprovado;
-}
-
-/**
- * Um modelo aprovado do canal (`meta_templates.id`), pronto para sair NESTA
- * conexão. `null` = o id não é de modelo do canal nesta organização.
- *
- * O id aponta uma linha, mas quem vale é a definição da conexão da conversa
- * (`definicaoNaConexao`, a mesma regra do `send_template` do agente): dois números
- * podem espelhar o mesmo nome, e disparar a linha de outra conta é recusa certa.
- *
- * VARIÁVEIS (`{{1}}`, `{{2}}`…) saem do mapa do passo (`variaveis`): nome do
- * contato ou campo do negócio, lidos AGORA — um passo que sai horas depois usa o
- * dado de agora (`lib/channels/meta/variaveis-do-fluxo.ts`). Variável sem origem
- * ou vazia neste contato recusa o passo com o motivo: mandar o marcador cru ou
- * um parâmetro em branco ao cliente seria pior. E a recusa é AQUI, e não no
- * envio: lá ela viraria envio falho e re-tentativa por algo que tempo não conserta.
- */
-async function resolveModeloAprovado(
-  pool: pg.Pool,
-  tenantId: string,
-  channelSessionId: string,
-  metaTemplateId: string,
-  alvoDasVariaveis: { contactId: string; variaveis: VariaveisDoModelo | undefined },
-): Promise<PassoSemIa | null> {
-  const { rows } = await pool.query<{ name: string; language: string }>(
-    `select name, language from meta_templates where organization_id = $1 and id = $2 limit 1`,
-    [tenantId, metaTemplateId],
-  );
-  const alvo = rows[0];
-  if (alvo === undefined) return null;
-  const linha = await definicaoNaConexao<{ components: unknown; parameter_format: string; status: string }>(
-    pool,
-    ['components', 'parameter_format', 'status'],
-    { organizationId: tenantId, name: alvo.name, language: alvo.language, channelSessionId },
-  );
-  if (linha === null) {
-    return { tipo: 'recusado', motivo: `O modelo "${alvo.name}" não existe no número desta conversa.` };
-  }
-  if (!isStatusSendable(linha.status)) {
-    return {
-      tipo: 'recusado',
-      motivo: `O modelo "${alvo.name}" está ${linha.status} na plataforma — só modelo aprovado pode ser enviado.`,
-    };
-  }
-  const meta = { name: alvo.name, language: alvo.language, parameterFormat: linha.parameter_format };
-  const contrato = deriveTemplateContract({
-    name: alvo.name,
-    language: alvo.language,
-    parameter_format: linha.parameter_format,
-    components: linha.components as never,
-  });
-  let values: Record<string, string> = {};
-  if (contrato.slots.length > 0) {
-    const dados = await dadosParaVariaveis(pool, tenantId, alvoDasVariaveis.contactId);
-    const resolucao = resolverVariaveisDoModelo(contrato, alvoDasVariaveis.variaveis, dados);
-    if (!resolucao.ok) {
-      return {
-        tipo: 'recusado',
-        motivo: `O modelo "${alvo.name}" não pode sair: ${resolucao.problemas.join('; ')}.`,
-      };
-    }
-    values = resolucao.values;
-  }
-  return {
-    tipo: 'modelo_aprovado',
-    body: renderTemplateBody(linha.components, values, meta),
-    modelo: { name: alvo.name, language: alvo.language, values },
-  };
-}
-
-/**
- * O nome do contato e os campos do negócio MAIS RECENTE dele — o mesmo negócio
- * que o motor do fluxo lê para as condições (`loadLeadFacts`, em
- * `lib/followup/turn-bridge.ts`). Só roda quando o modelo tem variável.
- */
-async function dadosParaVariaveis(
-  pool: pg.Pool,
-  tenantId: string,
-  contactId: string,
-): Promise<{ nomeDoContato: string | null; camposDoNegocio: Record<string, unknown> }> {
-  const [contatos, negocios] = await Promise.all([
-    pool.query<{ name: string | null; display_name: string | null }>(
-      `select name, display_name from contacts where organization_id = $1 and id = $2`,
-      [tenantId, contactId],
-    ),
-    pool.query<{ custom_fields: Record<string, unknown> | null }>(
-      `select custom_fields from crm_leads where organization_id = $1 and contact_id = $2
-       order by updated_at desc limit 1`,
-      [tenantId, contactId],
-    ),
-  ]);
-  return {
-    nomeDoContato: nomeDoContato(contatos.rows[0] ?? null),
-    camposDoNegocio: negocios.rows[0]?.custom_fields ?? {},
-  };
-}
-
-/**
- * A janela de 24 h desta conversa está fechada? Mesmo insumo do gate da cadeia
- * (`readLastInboundAt` em before-send.ts: a conversa do contato NESTE número) e a
- * mesma conta (`estadoDaJanela`) — decidir aqui com outra régua faria o plano B
- * sair quando a cadeia deixaria a IA passar, ou o contrário.
- */
-async function janelaFechada(pool: pg.Pool, target: ReentrySendTarget, agora: Date): Promise<boolean> {
-  const { rows } = await pool.query<{ provider: string | null; last_inbound_at: Date | null }>(
-    `select s.provider,
-            (select c.last_inbound_at from conversations c
-              where c.organization_id = s.organization_id and c.contact_id = $3
-                and c.channel_session_id = s.id
-              order by c.last_inbound_at desc nulls last
-              limit 1) as last_inbound_at
-       from channel_sessions s
-      where s.organization_id = $1 and s.id = $2`,
-    [target.tenantId, target.channelSessionId, target.leadId],
-  );
-  const linha = rows[0];
-  if (linha === undefined) return false;
-  const ultimo = linha.last_inbound_at === null ? null : new Date(linha.last_inbound_at).toISOString();
-  return estadoDaJanela(linha.provider, ultimo, agora).tipo === 'fechada';
-}
-
-/**
- * Envia `body` pela cadeia de guardrails, sem LLM. Distingue aceito, adiado e veto terminal.
- *
- * ─── Por que a camada semântica é PARÂMETRO, e não uma decisão só ───────────
- *
- * Esta função tem dois chamadores, e eles NÃO querem a mesma coisa:
- *
- *  - **texto do fluxo** (`action.mode=text`, `runFlowDrivenTurn`) — é do
- *    operador, e a classificação semântica de promessa exige LLM: ligá-la ali
- *    barrava o 1º outbound de captação de quem não tem BYOK. Passa `false`, e
- *    essa é a decisão original deste PR, mantida com a razão que ela já tinha.
- *
- *  - **re-entrada determinística por TEMPLATE** (`runDeterministicReentry`) —
- *    na `main` ela SEMPRE passou pela camada quando a organização a liga
- *    (`camadaLigada(camadasDaOrg.promessa_semantica, …)`), pelo motivo escrito
- *    lá: "a re-entrada determinística passa pela MESMA cadeia, então tem de
- *    honrar a MESMA preferência. Ler só no inbound deixaria a camada ligada num
- *    caminho e desligada no outro, para a mesma organização."
- *
- * Ao unificar os dois chamadores numa função só, a razão do primeiro passou a
- * valer para o segundo em silêncio — e a escolha que a organização faz na tela
- * virava dado gravado e ignorado pelo motor. `tests/unit/camada-lida-no-motor.test.ts`
- * existe exatamente para isso, e o cabeçalho dele conta que uma sabotagem desta
- * linha deixou 13 testes verdes.
- *
- * STOP / anti-ban / spinning / LGPD continuam na cadeia nos DOIS casos.
- */
-async function sendFixedOutbound(
-  deps: InboundTurnDeps,
-  job: JobRow,
-  pool: pg.Pool,
-  ctx: { workerId: string },
-  clock: () => Date,
-  target: ReentrySendTarget,
-  body: string,
-  /** `true` só na re-entrada por template — ver o cabeçalho. */
-  comCamadaSemantica: boolean,
-  /**
-   * Presente = `body` é um modelo APROVADO do canal, já renderizado. A cadeia inteira
-   * continua valendo (stop, LGPD, horário); só o gate da janela de 24 h o deixa
-   * passar, que é o que um modelo aprovado é — como no `send_template` do agente.
-   */
-  modelo?: { name: string; language: string; values: Record<string, string> },
-  /**
-   * #2734 — presente = o envio sai como MÍDIA (imagem, vídeo, áudio ou documento,
-   * #2972) e o `body` é a LEGENDA.
-   * O caminho é o de sempre: `channel.send` → `sendTurnMessage` → `sendMessageHandler`,
-   * o MESMO que o Inbox e as campanhas usam. `storagePath` (foto de produto) e `url`
-   * (mídia do passo) convivem no mesmo campo — ver `ChannelSendInput`.
-   */
-  midia?: MidiaComLegenda,
-  /**
-   * #4429 — as redações do MESMO passo, na ORDEM DA VEZ (a primeira é o
-   * `body`). Presente = há escolha a fazer com a janela de repetição na mão;
-   * ausente = passo de uma redação só e job antigo, byte a byte como antes.
-   */
-  variacoes?: readonly string[],
-  /**
-   * `semSpinning` desarma SÓ o gate de repetição. Quem pede é a abordagem
-   * inicial com mensagem pronta: texto de código para quem acabou de se
-   * cadastrar — a mesma aritmética do aviso de escalação (ver
-   * `GateContext.spinningEnforced`): a terceira boas-vindas parecida na
-   * janela do número era vetada como `mass_identical` e adiada por 1 h,
-   * medido em 15/12/2026. Pacing, teto diário, handoff e opt-out seguem.
-   */
-  opcoes?: { semSpinning?: boolean },
-): Promise<EnvioFixoDesfecho> {
-  const { tenantId, leadId, channelSessionId, conversationId } = target;
-  const runLog = withFields(deps.log, { job_id: job.id, tenant_id: tenantId, lead_id: leadId });
-
-  if (await isLeadInHandoff(pool, tenantId, leadId, { conversationId })) {
-    // #3974 — A OPÇÃO POR FLUXO "enviar mesmo com a conversa atribuída".
-    //
-    // O dono da conversa (assumir/atribuir) grava `bot_silenced_until =
-    // 'infinity'`, e era aqui que o passo de TEXTO do fluxo morria — mesmo com
-    // `handoff_policy = 'allow'`, porque este veto lê o silêncio, não a política.
-    // A opção vence SÓ a posse: `force_human`, `ai_opt_out`, contato interno,
-    // contato bloqueado e as janelas continuam valendo (os três primeiros pelo
-    // próprio `isLeadInHandoff` + `liberaEnvioComODono`, os demais na cadeia).
-    // O veto da IA não é tocado aqui — este caminho só envia texto de operador.
-    const liberado = await liberaEnvioComODono(pool, {
-      organizationId: tenantId,
-      contactId: leadId,
-      enrollmentId:
-        typeof job.payload.followup_enrollment_id === 'string'
-          ? job.payload.followup_enrollment_id
-          : null,
-    });
-    if (!liberado) {
-      // Três causas no MESMO veto (#2353): handoff humano (`force_human`), a marca
-      // permanente "sempre atendimento humano" (`ai_opt_out`) e a etiqueta de
-      // contato interno. O texto nomeia as três — dizer só "opt-out" atribuía a
-      // parada a um motivo que pode não ser o do contato.
-      runLog.info(
-        'envio fixo pulado — contato silenciado para o envio automático (handoff humano, opt-out de IA ou etiqueta de contato interno)',
-        { kind: job.kind },
-      );
-      return { kind: "skipped" };
-    }
-    runLog.info('envio fixo liberado pela opção do fluxo — a conversa está com uma pessoa', {
-      kind: job.kind,
-    });
-  }
-
-  // SEM gate near-dup AQUI (#2996, item 2 — pedido da triagem após medir os
-  // caminhos reais): follow-up de promessa NÃO passa por `sendFixedOutbound` —
-  // ele roda por `runAgentTurn` e cai no `send_message`, cujo gate em memória do
-  // turno (com a janela desde a última inbound) já cobre a re-resposta quase
-  // idêntica. Quem passa por aqui é texto fixo escrito pelo OPERADOR no passo do
-  // fluxo e o modelo da re-entrada: bloquear a 2ª/3ª bolha de um laço com
-  // `{{volta}}` ou a re-resposta de re-entrada sem resposta do lead seria sumir
-  // com o follow-up sem aviso. Se um dia aparecer um caso concreto em que a
-  // trava aqui é necessária, ele vira decisão de produto — não regra implícita.
-
-  const context = await getLeadContext(
-    pool,
-    deps.crmCfg,
-    { tenantId, leadId, fuso: await fusoDaOrganizacao(pool, tenantId, runLog) },
-    { historyLimit: deps.knobs.historyLimit, maxTokens: deps.knobs.maxContextTokens },
-  );
-  if (!context.ok) {
-    throw new Error(`envio fixo do follow-up falhou em get_lead_context (${context.error.code})`);
-  }
-  const optedOutThisTurn = context.context.contact.is_blocked;
-
-  const channel = (deps.channel ?? ((p: pg.Pool) => new WahaChannelAdapter(p, deps.crmCfg)))(pool);
-
-  // A escolha da ORGANIZAÇÃO, e não só o knob do `.env` do worker. Lida aqui, e
-  // não no chamador, para que o único caminho até `runBeforeSend` seja também o
-  // único lugar onde a preferência é consultada. Consulta só quando vale —
-  // texto de fluxo não usa, e não deve pagar um round-trip por isso.
-  const camadasDaOrg = comCamadaSemantica ? await lerCamadasDaOrg(pool, tenantId) : null;
-  const camadaSemanticaLigada =
-    camadasDaOrg !== null &&
-    camadaLigada(camadasDaOrg.promessa_semantica, deps.knobs.promiseSemantic?.enabled === true);
-
-  /**
-   * ═══ A ESCOLHA DA REDAÇÃO OLHA A JANELA DE REPETIÇÃO (#4429, 2ª metade) ═══
-   *
-   * A rotação que escolheu o `body` no enfileiramento é CEGA à janela de
-   * `outbound_copies` — e a janela é do NÚMERO, não da inscrição: cruza leads. Ela
-   * só está fresca AQUI, imediatamente antes do gate que a mede. Então a escolha
-   * acontece aqui: entre as redações do passo (ordem da vez, a preferida
-   * primeiro), vence a de MENOR colisão, e o empate fica com a preferida — com a
-   * janela limpa sai exatamente o `body` de sempre.
-   *
-   * NENHUMA passa ⇒ o passo é ADIADO, e não pulado. É o mesmo desfecho do caso
-   * vizinho (`outside_window` logo abaixo): `skipped` na ponte CANCELA a inscrição,
-   * e o lead ficaria sem a mensagem e sem o fluxo. O adiamento é limitado
-   * (`MAX_ADIAMENTOS_POR_REPETICAO`), para nenhuma inscrição perseguir para sempre
-   * uma janela que só anda com outros envios.
-   */
-  let corpo = body;
-  if (variacoes !== undefined) {
-    const knobsDoNumero = await loadSpinningKnobs(pool, tenantId, channelSessionId, runLog);
-    const janela = await loadRecentCopies(pool, tenantId, channelSessionId, knobsDoNumero.windowSize);
-    const escolhida = redacaoQuePassaNaJanela(variacoes, janela, knobsDoNumero);
-    if (escolhida === null) {
-      return adiarPorRepeticao(pool, job, target, runLog, clock, 'mass_identical');
-    }
-    if (escolhida !== body) {
-      runLog.info('redação do passo trocada pela janela de repetição', {
-        redacoes: variacoes.length,
-        janela: janela.length,
-      });
-      corpo = escolhida;
-    }
-  }
-
-  const chain = await runBeforeSend({
-    pool,
-    log: runLog,
-    tenantId,
-    leadId,
-    jobId: job.id,
-    channelSessionId,
-    body: corpo,
-    optedOutThisTurn,
-    crmDailyLimit: null,
-    now: clock(),
-    sleep: deps.sleep,
-    lgpd: context.lgpd,
-    ...(opcoes?.semSpinning ? { enforceSpinning: false as const } : {}),
-    ...(modelo !== undefined ? { isTemplate: true } : {}),
-    ...(deps.knobs.disclosureMode !== undefined ? { disclosureMode: deps.knobs.disclosureMode } : {}),
-    ...(camadaSemanticaLigada
-      ? {
-          classifyPromiseSemantic: (candidate: string) =>
-            classifyPromise(
-              pool,
-              deps.llmCfg,
-              { tenantId, leadId, jobId: job.id },
-              { candidate, ...(deps.knobs.promiseSemantic?.model !== undefined ? { model: deps.knobs.promiseSemantic.model } : {}) },
-              { ...(deps.registry !== undefined ? { registry: deps.registry } : {}), log: runLog },
-            ),
-        }
-      : {}),
-    send: (finalBody) =>
-      // SAÍDA CONFIGURÁVEL: template (modelo) não conta nem leva — o corpo aprovado pelo canal não se altera.
-      enviarComSaidaConfiguravel(
-        {
-          db: pool,
-          organizationId: tenantId,
-          // template (modelo) não conta nem leva: o corpo aprovado pelo canal não se altera.
-          conversationId: modelo === undefined ? conversationId : null,
-          via: "followup",
-          // A mesma intenção do `channel.send` abaixo: o `queued` lança no `switch`
-          // mais abaixo e o retry genérico da fila re-roda este job (gasta tentativa).
-          mensagem: { jobId: job.id, seq: 1 },
-          avisar: (m, c) => runLog.warn(m, c),
-        },
-        finalBody,
-        (finalBody) =>
-          channel.send({
-            tenantId, leadId, jobId: job.id, jobClaim: claimOfJob(job), seq: 1, conversationId, body: finalBody,
-            ...(modelo !== undefined ? { template: modelo } : {}),
-            // #2734 — mídia do passo: o `body` acima é a LEGENDA dela.
-            ...(midia !== undefined ? { media: { url: midia.url, mime: midia.mime, type: midia.type } } : {}),
-          }),
-      ),
-  });
-
-  if (chain.status === 'vetoed') {
-    if (chain.code === 'outside_window' && chain.nextAllowedAt !== undefined) {
-      await rescheduleReentry(pool, {
-        tenantId,
-        leadId,
-        jobId: job.id,
-        at: chain.nextAllowedAt,
-        payload: job.payload,
-      });
-      runLog.info('envio fixo re-agendado por janela anti-ban', {
-        code: chain.code,
-        next_run_at: chain.nextAllowedAt.toISOString(),
-      });
-      return {
-        kind: "deferred",
-        until: chain.nextAllowedAt,
-        reason: chain.code,
-        janelaRegulatoria: await janelaRegulatoriaDoCanal(pool, tenantId, target.channelSessionId),
-      };
-    }
-    /**
-     * #4429 — A COLISÃO DE REPETIÇÃO ADIA, COMO A JANELA. O veto pode chegar por
-     * aqui mesmo com a escolha acima: a janela lida há um instante pode ter
-     * mudado (outro worker do mesmo número mandou), e o passo de UMA redação só
-     * não tem escolha nenhuma a fazer — é este caminho que ele pega. Antes,
-     * `skipped` cancelava a inscrição inteira.
-     */
-    if (chain.code === 'mass_identical') {
-      return adiarPorRepeticao(pool, job, target, runLog, clock, chain.code);
-    }
-    runLog.info('envio fixo vetado pela cadeia — não re-agendado', { code: chain.code });
-    return { kind: "skipped" };
-  }
-
-  if (chain.status === 'adiado') {
-    // Envio ADIADO pelo before-send (lock ocupado ou resíduo de throttle):
-    // mesmo contrato do `outside_window` acima — re-agenda a reentrada para a
-    // hora e devolve `deferred`, sem gastar o passo nem cancelar a inscrição.
-    await rescheduleReentry(pool, {
-      tenantId,
-      leadId,
-      jobId: job.id,
-      at: chain.nextAllowedAt,
-      payload: job.payload,
-    });
-    runLog.info('envio fixo re-agendado — envio adiado pelo before-send', {
-      motivo: chain.motivo,
-      next_run_at: chain.nextAllowedAt.toISOString(),
-    });
-    return {
-      kind: "deferred",
-      until: chain.nextAllowedAt,
-      reason: chain.motivo,
-      janelaRegulatoria: await janelaRegulatoriaDoCanal(pool, tenantId, target.channelSessionId),
-    };
-  }
-
-  const outcome = chain.outcome;
-  switch (outcome.kind) {
-    case 'sent':
-    case 'already_sent':
-      runLog.info('envio fixo concluído', { kind: outcome.kind });
-      return { kind: "sent" };
-    case 'queued':
-      throw new Error('envio fixo: mensagem aguardando o canal — não conclui o passo');
-    case 'blocked':
-      await applySendOutcome(pool, outcome, { jobId: job.id, workerId: ctx.workerId, tenantId, leadId, jobClaim:claimOfJob(job) }, {
-        queuedRetryDelayMs: deps.knobs.queuedRetryDelayMs,
-      });
-      throw new JobSettledError('envio fixo vetado pelo sink (is_blocked) — job cancelado em definitivo');
-    case 'failed':
-      throw new Error('envio fixo: CRM marcou o envio como failed — run re-tentado pela fila');
-    case 'unavailable':
-      throw new Error(`envio fixo: canal indisponível (${outcome.reason}) — run re-tentado pela fila`);
-  }
 }
 
 /**
@@ -2097,81 +1314,6 @@ async function janelaRegulatoriaDoCanal(
   } catch {
     return false;
   }
-}
-
-/**
- * ADIA o passo em que a janela de repetição recusou TODAS as redações — e devolve
- * `skipped` quando o teto já foi usado.
- *
- * `skipped` na ponte CANCELA a inscrição (é o desfecho de hoje), então chegar
- * nele só depois de a janela ter tido chance de andar. O que se conta é quantos
- * adiamentos POR REPETIÇÃO este passo já teve (`action_deferred` com
- * `reason: mass_identical` nos eventos da inscrição): os adiamentos por janela
- * (`outside_window`) e por ritmo são outra coisa e não gastam este teto.
- */
-async function adiarPorRepeticao(
-  pool: pg.Pool,
-  job: JobRow,
-  target: ReentrySendTarget,
-  runLog: ReturnType<typeof withFields>,
-  clock: () => Date,
-  motivo: string,
-): Promise<EnvioFixoDesfecho> {
-  const enrollmentId = typeof job.payload.followup_enrollment_id === 'string' ? job.payload.followup_enrollment_id : null;
-  const nodeId = typeof job.payload.node_id === 'string' ? job.payload.node_id : null;
-  const adiamentos =
-    enrollmentId !== null && nodeId !== null
-      ? await contarAdiamentosPorRepeticao(pool, target.tenantId, enrollmentId, nodeId)
-      : 0;
-
-  if (adiamentos >= MAX_ADIAMENTOS_POR_REPETICAO) {
-    runLog.info('envio fixo vetado pela janela de repetição — o teto de adiamentos acabou, o passo encerra', {
-      motivo,
-      adiamentos,
-    });
-    return { kind: 'skipped' };
-  }
-
-  const until = new Date(clock().getTime() + ESPERA_POR_REPETICAO_MS);
-  await rescheduleReentry(pool, {
-    tenantId: target.tenantId,
-    leadId: target.leadId,
-    jobId: job.id,
-    at: until,
-    payload: job.payload,
-  });
-  runLog.info('envio fixo adiado pela janela de repetição — o passo continua devendo o envio', {
-    motivo,
-    next_run_at: until.toISOString(),
-    adiamento: adiamentos + 1,
-    teto: MAX_ADIAMENTOS_POR_REPETICAO,
-  });
-  return {
-    kind: 'deferred',
-    until,
-    reason: motivo,
-    janelaRegulatoria: await janelaRegulatoriaDoCanal(pool, target.tenantId, target.channelSessionId),
-  };
-}
-
-/** Quantos adiamentos POR REPETIÇÃO este passo já teve — o teto de `adiarPorRepeticao`. */
-async function contarAdiamentosPorRepeticao(
-  pool: pg.Pool,
-  tenantId: string,
-  enrollmentId: string,
-  nodeId: string,
-): Promise<number> {
-  const { rows } = await pool.query<{ n: number }>(
-    `select count(*)::int as n
-       from followup_enrollment_events
-      where organization_id = $1
-        and enrollment_id = $2
-        and node_id = $3
-        and event_type = 'action_deferred'
-        and payload->>'reason' = 'mass_identical'`,
-    [tenantId, enrollmentId, nodeId],
-  );
-  return Number(rows[0]?.n ?? 0);
 }
 
 /**

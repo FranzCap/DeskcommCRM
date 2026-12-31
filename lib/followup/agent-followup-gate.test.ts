@@ -71,18 +71,22 @@ describe("resolveAgentForAutomaticTrigger (pick determinístico)", () => {
 });
 
 describe("fluxoPedeAgente", () => {
-  it("texto fixo, template, match_reply e espera fixa não pedem agente", () => {
+  it("só gatilho, espera fixa e fim não pedem agente", () => {
     expect(
       fluxoPedeAgente({
         nodes: [
           { id: "t", type: "trigger" },
-          { id: "a", type: "action", config: { mode: "text" } },
-          { id: "m", type: "match_reply" },
           { id: "w", type: "wait", config: { mode: "fixed" } },
           { id: "e", type: "end" },
         ],
       }),
     ).toBe(false);
+  });
+
+  it("action legada (texto/template) e match_reply pedem agente — nada sai pronto nem casa no código", () => {
+    expect(fluxoPedeAgente({ nodes: [{ id: "a", type: "action", config: { mode: "text" } }] })).toBe(true);
+    expect(fluxoPedeAgente({ nodes: [{ id: "a", type: "action", config: { mode: "template" } }] })).toBe(true);
+    expect(fluxoPedeAgente({ nodes: [{ id: "m", type: "match_reply" }] })).toBe(true);
   });
 
   it("ai_classify, espera smart e ai_message pedem agente", () => {
@@ -93,7 +97,7 @@ describe("fluxoPedeAgente", () => {
 });
 
 describe("agenteDoGatilhoAutomatico", () => {
-  it("sem agente, texto fixo enrolla com agent_id nulo", () => {
+  it("sem agente, grafo sem passo de agente enrolla com agent_id nulo", () => {
     expect(agenteDoGatilhoAutomatico(null, false)).toEqual({ agentId: null, barrado: false });
   });
 
@@ -101,7 +105,7 @@ describe("agenteDoGatilhoAutomatico", () => {
     expect(agenteDoGatilhoAutomatico(null, true)).toEqual({ agentId: null, barrado: true });
   });
 
-  it("com agente, pina o id mesmo em fluxo de texto", () => {
+  it("com agente, pina o id mesmo em fluxo sem passo de agente", () => {
     expect(agenteDoGatilhoAutomatico(AGENT_LOW, false)).toEqual({ agentId: AGENT_LOW, barrado: false });
   });
 });
@@ -113,6 +117,17 @@ describe("noDeGatilhoDoGrafo", () => {
         nodes: [
           { id: "t1", type: "trigger" },
           { id: "a1", type: "action", config: { mode: "text" } },
+        ],
+      }),
+    ).toEqual({ id: "t1", pedeAgente: true });
+  });
+
+  it("grafo só com espera fixa devolve pedeAgente false", () => {
+    expect(
+      noDeGatilhoDoGrafo({
+        nodes: [
+          { id: "t1", type: "trigger" },
+          { id: "w1", type: "wait", config: { mode: "fixed" } },
         ],
       }),
     ).toEqual({ id: "t1", pedeAgente: false });

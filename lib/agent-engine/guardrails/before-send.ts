@@ -67,7 +67,6 @@ import {
   bodyContainsDisclosure,
   countPriorAcceptedSends,
   loadDisclosureTemplate,
-  prependDisclosure,
 } from './disclosure/template';
 import type { DisclosureMode } from './disclosure/template';
 import { escalateLgpdVeto, isLegalBasisValid } from './lgpd/legal-basis';
@@ -1218,15 +1217,14 @@ export const disclosureGate: Gate = {
     const template = ctx.disclosure.template;
     if (template === null || !ctx.disclosure.isFirstOutbound) return { pass: true };
     if (bodyContainsDisclosure(ctx.body, template)) return { pass: true };
-    if (ctx.disclosure.mode === 'inject') {
-      return { pass: true, amendBody: prependDisclosure(ctx.body, template) };
-    }
+    // Nunca prependa texto pronto ao corpo do agente: devolve para ele
+    // reescrever com as próprias palavras.
     return {
       pass: false,
       code: 'disclosure_required',
       reason:
-        'a 1ª mensagem a um lead novo precisa se apresentar como assistente virtual antes de ' +
-        `qualquer outra coisa; inclua no início: "${template.trim()}"`,
+        'a 1ª mensagem a um lead novo precisa se apresentar como assistente virtual, ' +
+        'com suas palavras, antes de qualquer outra coisa', 
     };
   },
 };
@@ -2218,7 +2216,7 @@ export async function runBeforeSend(args: RunBeforeSendArgs): Promise<BeforeSend
         template: disclosure?.body ?? null,
         ...(disclosure?.versionId !== undefined ? { versionId: disclosure.versionId } : {}),
         isFirstOutbound,
-        mode: args.disclosureMode ?? 'inject',
+        mode: 'veto',
       },
       lgpd: args.lgpd !== undefined ? { ...args.lgpd, isFirstOutbound } : null,
       casesEnabled: args.casesEnabled ?? false,

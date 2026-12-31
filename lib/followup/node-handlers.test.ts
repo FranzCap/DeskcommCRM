@@ -935,7 +935,7 @@ describe("processNode — match_reply", () => {
     });
   });
 
-  it("wokeEarly: first matching branch wins (eq, case-insensitive trim)", () => {
+  it("wokeEarly: resposta vira classify do agente — eq não casa no código", () => {
     const result = processNode({
       node: matchNode(),
       edges,
@@ -946,10 +946,23 @@ describe("processNode — match_reply", () => {
       wokeEarly: true,
       lastInboundBody: "  SIM  ",
     });
-    expect(result).toMatchObject({ kind: "advance", next_node_id: "no-sim" });
+    // Quem interpreta é o modelo: o nó enfileira a classificação com as
+    // classes (rótulos dos ramos) e as pistas antigas, sem avançar sozinho.
+    expect(result).toMatchObject({
+      kind: "enqueue_turn",
+      purpose: "classify",
+      wake_status: "waiting_reply",
+      classes: ["Sim", "Preço"],
+    });
+    if (result.kind === "enqueue_turn") {
+      expect(result.hint).toContain('Sim: pista antiga "sim" (resposta equivalente)');
+      expect(result.hint).toContain('Preço: pista antiga "preco" (resposta que contém esse sentido)');
+      expect(result).not.toHaveProperty("fixed_body");
+      expect(result.prompt_hint).toBeUndefined();
+    }
   });
 
-  it("wokeEarly: contains match when eq does not", () => {
+  it("wokeEarly: contains também não casa no código — classify com as mesmas classes/pistas", () => {
     const result = processNode({
       node: matchNode(),
       edges,
@@ -960,10 +973,18 @@ describe("processNode — match_reply", () => {
       wokeEarly: true,
       lastInboundBody: "quero ver o PRECO agora",
     });
-    expect(result).toMatchObject({ kind: "advance", next_node_id: "no-preco" });
+    expect(result).toMatchObject({
+      kind: "enqueue_turn",
+      purpose: "classify",
+      wake_status: "waiting_reply",
+      classes: ["Sim", "Preço"],
+    });
+    if (result.kind === "enqueue_turn") {
+      expect(result.hint).toContain('Preço: pista antiga "preco"');
+    }
   });
 
-  it("wokeEarly: no match falls through always/else", () => {
+  it("wokeEarly: sem casamento literal também vai ao agente — código não cai no always", () => {
     const result = processNode({
       node: matchNode(),
       edges,
@@ -974,7 +995,14 @@ describe("processNode — match_reply", () => {
       wokeEarly: true,
       lastInboundBody: "talvez depois",
     });
-    expect(result).toMatchObject({ kind: "advance", next_node_id: "escape" });
+    // "talvez depois" pode ser um "não agora" com outras palavras: só o
+    // modelo decide o ramo; o escape `always` não dispara no código.
+    expect(result).toMatchObject({
+      kind: "enqueue_turn",
+      purpose: "classify",
+      wake_status: "waiting_reply",
+      classes: ["Sim", "Preço"],
+    });
   });
 
   it("wokeEarly sem texto desta pergunta permanece na espera — não ALWAYS", () => {
@@ -992,7 +1020,7 @@ describe("processNode — match_reply", () => {
     expect(result).toMatchObject({ wake_status: "waiting_reply" });
   });
 
-  it("wokeEarly + save_to sem aresta Sempre usa o primeiro ramo que não é no_reply", () => {
+  it("wokeEarly + save_to sem aresta Sempre: classify para gravar, sem avançar no código", () => {
     const node = matchNode({ save_to: { kind: "contact_name" } });
     const soRamo = [
       edge({ source: "mr1", target: "no-sim", condition: { type: "branch", branch_id: "br_sim" } }),
@@ -1007,10 +1035,18 @@ describe("processNode — match_reply", () => {
       wokeEarly: true,
       lastInboundBody: "Ian",
     });
-    expect(result).toMatchObject({ kind: "advance", next_node_id: "no-sim" });
+    expect(result).toMatchObject({
+      kind: "enqueue_turn",
+      purpose: "classify",
+      wake_status: "waiting_reply",
+      classes: ["resposta_para_gravar"],
+    });
+    if (result.kind === "enqueue_turn") {
+      expect(result.hint).toContain("será gravada no campo configurado");
+    }
   });
 
-  it("wokeEarly + save_to: qualquer texto segue o Sempre (nome já na ficha não importa)", () => {
+  it("wokeEarly + save_to: qualquer texto vira classify para gravar (nome já na ficha não importa)", () => {
     const node = matchNode({ save_to: { kind: "contact_name" } });
     const result = processNode({
       node,
@@ -1022,7 +1058,35 @@ describe("processNode — match_reply", () => {
       wokeEarly: true,
       lastInboundBody: "Ian Couto",
     });
-    expect(result).toMatchObject({ kind: "advance", next_node_id: "escape" });
+    expect(result).toMatchObject({
+      kind: "enqueue_turn",
+      purpose: "classify",
+      wake_status: "waiting_reply",
+      classes: ["resposta_para_gravar"],
+    });
+  });
+
+  it("wokeEarly + save_to confirm com nome na ficha: classify confirmação × outro valor", () => {
+    const node = matchNode({ save_to: { kind: "contact_name" }, if_exists: "confirm" });
+    const result = processNode({
+      node,
+      edges,
+      enrollment: enrollment(),
+      lead: lead({ contact_name: "Ian" }),
+      clock,
+      waitElapsed: true,
+      wokeEarly: true,
+      lastInboundBody: "isso mesmo, pode deixar",
+    });
+    expect(result).toMatchObject({
+      kind: "enqueue_turn",
+      purpose: "classify",
+      wake_status: "waiting_reply",
+      classes: ["confirmou_o_dado_existente", "informou_outro_valor"],
+    });
+    if (result.kind === "enqueue_turn") {
+      expect(result.hint).toContain("confirmou esse dado ou informou outro valor");
+    }
   });
 
   it("if_exists skip: nome já na ficha avança na hora", () => {
@@ -1037,7 +1101,7 @@ describe("processNode — match_reply", () => {
     expect(result).toMatchObject({ kind: "advance", next_node_id: "escape" });
   });
 
-  it("if_exists confirm: nome já na ficha enfileira pergunta de confirmação", () => {
+  it("if_exists confirm: nome já na ficha enfileira objetivo de confirmação para o agente escrever", () => {
     const node = matchNode({ save_to: { kind: "contact_name" }, if_exists: "confirm" });
     const result = processNode({
       node,
@@ -1050,8 +1114,12 @@ describe("processNode — match_reply", () => {
     if (result.kind === "enqueue_turn") {
       expect(result.purpose).toBe("send_message");
       expect(result.wake_status).toBe("waiting_reply");
-      expect(result.fixed_body).toContain("Ian");
-      expect(result.fixed_body).toMatch(/SIM/i);
+      // Objetivo para o agente escrever a confirmação — nunca a frase pronta.
+      expect(result.prompt_hint).toContain("escrevendo com suas palavras");
+      expect(result.prompt_hint).toContain('"Ian"');
+      expect(result.prompt_hint).toContain("pode confirmar ou informar o valor correto");
+      expect(result.prompt_hint).toContain("Não copie esta orientação");
+      expect(result).not.toHaveProperty("fixed_body");
     }
   });
 
@@ -1088,7 +1156,7 @@ describe("processNode — match_reply", () => {
     expect(result).toMatchObject({ kind: "advance", next_node_id: "no-sem-resposta" });
   });
 
-  it("wokeEarly on first occupancy still matches instead of parking", () => {
+  it("wokeEarly on first occupancy still enqueues classify instead of parking", () => {
     const result = processNode({
       node: matchNode(),
       edges,
@@ -1099,7 +1167,12 @@ describe("processNode — match_reply", () => {
       wokeEarly: true,
       lastInboundBody: "sim",
     });
-    expect(result).toMatchObject({ kind: "advance", next_node_id: "no-sim" });
+    expect(result).toMatchObject({
+      kind: "enqueue_turn",
+      purpose: "classify",
+      wake_status: "waiting_reply",
+      classes: ["Sim", "Preço"],
+    });
   });
 });
 

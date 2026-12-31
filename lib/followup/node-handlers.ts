@@ -10,7 +10,6 @@ import { avaliarDataRelativa, ehOpDeData, type OpDeData } from "./condicao-por-d
 import { parseReplyCount } from "./parse-count";
 import { janelaDaEspera, primeiroInstanteNoHorario } from "./espera-no-horario";
 import { clampEspera, esperaPlanejadaDe, type EsperaAdaptativa } from "./timing-plan";
-import { fraseDeConfirmacao } from "./vocabulario";
 
 export type EnrollmentStatus =
   | "active"
@@ -142,7 +141,10 @@ export type NodeResult =
       kind: "enqueue_turn";
       purpose: "send_message" | "classify" | "plan_timing";
       wake_status: "active" | "waiting_reply";
-      fixed_body?: string;
+      /** Objetivo/fatos para o agente escrever ou interpretar; nunca corpo pronto. */
+      prompt_hint?: string;
+      classes?: string[];
+      hint?: string;
     }
   // action recheck: the send turn is already in flight; stay put WITHOUT re-enqueuing (anti-dup-send).
   | { kind: "recheck"; next_eval_at: Date }
@@ -793,10 +795,10 @@ export function processNode(input: {
               kind: "enqueue_turn",
               purpose: "send_message",
               wake_status: "waiting_reply",
-              fixed_body: fraseDeConfirmacao(
-                valor,
-                node.config.save_to.kind === "contact_name" ? "contact_name" : "lead_custom",
-              ),
+              prompt_hint:
+                `Confirme com a pessoa, escrevendo com suas palavras, se o dado já cadastrado continua certo. ` +
+                `Dado atual: ${JSON.stringify(valor)}. Campo: ${node.config.save_to.kind === "contact_name" ? "nome do contato" : node.config.save_to.key}. ` +
+                `Deixe claro que ela pode confirmar ou informar o valor correto. Não copie esta orientação.`,
             };
           }
         }
@@ -807,10 +809,10 @@ export function processNode(input: {
         };
       }
       if (wokeEarly) {
-        const body = (lastInboundBody ?? "").trim().toLowerCase();
+        const body = (lastInboundBody ?? "").trim();
         // inbound_woke sem texto desta pergunta (piso excluiu o "." que
-        // enfileirou o menu) NÃO é ALWAYS nem no_reply — senão o fluxo
-        // dispara o cardápio inteiro no mesmo request.
+        // enfileirou o menu) NÃO é resposta — senão o fluxo dispara o
+        // cardápio inteiro no mesmo request.
         if (!body) {
           if (!waitElapsed) {
             return {
@@ -820,28 +822,35 @@ export function processNode(input: {
             };
           }
         } else {
-          const hit =
-            node.config.save_to !== undefined
-              ? undefined
-              : node.config.branches.find((b) => {
-                  const needle = b.pattern.trim().toLowerCase();
-                  if (needle.length === 0) return false;
-                  return b.op === "eq" ? body === needle : body.includes(needle);
-                });
-          const edge = hit
-            ? selectEdge(edges, node.id, { type: "branch", branch_id: hit.id })
-            : selectEdge(edges, node.id, { type: "always" }) ??
-              (() => {
-                const ramo = node.config.branches.find((b) => b.id !== NO_REPLY_BRANCH_ID);
-                return ramo ? selectEdge(edges, node.id, { type: "branch", branch_id: ramo.id }) : null;
-              })();
-          if (!edge) {
-            return {
-              kind: "fail",
-              error: `match_reply node "${node.id}" has no edge for branch "${hit?.id ?? "else"}" (fallback also missing)`,
-            };
-          }
-          return { kind: "advance", next_node_id: edge.target, next_eval_at: clock() };
+          // Quem interpreta a resposta é o agente/modelo, nunca igualdade ou
+          // "contém" no código. Os padrões antigos entram só como pista
+          // semântica do ramo; a fala da pessoa pode vir com outras palavras.
+          const confirmando =
+            node.config.save_to !== undefined &&
+            destinoJaPreenchido(lead, node.config.save_to) &&
+            modoSeJaExiste(node) === "confirm";
+          const classes = confirmando
+            ? ["confirmou_o_dado_existente", "informou_outro_valor"]
+            : node.config.save_to !== undefined
+              ? ["resposta_para_gravar"]
+              : node.config.branches
+                  .filter((b) => b.id !== NO_REPLY_BRANCH_ID)
+                  .map((b) => b.label);
+          const hint = confirmando
+            ? "A pessoa foi perguntada se o dado já cadastrado continua certo. Classifique se ela confirmou esse dado ou informou outro valor."
+            : node.config.save_to !== undefined
+              ? "A resposta é o dado pedido neste passo do fluxo; ela será gravada no campo configurado."
+              : node.config.branches
+                  .filter((b) => b.id !== NO_REPLY_BRANCH_ID)
+                  .map((b) => `${b.label}: pista antiga ${JSON.stringify(b.pattern)} (${b.op === "eq" ? "resposta equivalente" : "resposta que contém esse sentido"})`)
+                  .join("; ");
+          return {
+            kind: "enqueue_turn",
+            purpose: "classify",
+            wake_status: "waiting_reply",
+            classes,
+            hint,
+          };
         }
       }
       const edge = selectEdge(edges, node.id, classEdgeMatch(node, NO_REPLY_BRANCH_ID));

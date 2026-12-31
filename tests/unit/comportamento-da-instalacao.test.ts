@@ -146,7 +146,7 @@ describe("comportamento da instalação", () => {
     const env = envDoMotor();
 
     const antes = turnKnobsFromEnv(env);
-    expect(antes.disclosureMode).toBe("inject");
+    expect(antes.disclosureMode).toBe("veto");
     expect(antes.promiseSemantic?.enabled).toBe(true);
 
     return carregarComportamento(async () => LINHA, pisoDoComportamentoDoMotor(env)).then(() => {

@@ -56,18 +56,15 @@ export interface DependenciasDaPonte {
   agora?: () => Date;
 }
 
-/** O toque vai para a fila B2B? Só `action`/`text` com UM texto fixo. */
+/** O toque vai para a fila B2B? Action de envio com objetivo, sem mídia. */
 export function deveIrParaFilaB2B(job: FollowupJobRequest): boolean {
   const p = job.payload;
   return (
     p.purpose === "send_message" &&
     p.node_type === "action" &&
-    typeof p.fixed_body === "string" &&
-    p.fixed_body.trim().length > 0 &&
-    !p.fixed_media_url &&
-    !p.template_id &&
-    !p.prompt_hint &&
-    !(p.fixed_variacoes && p.fixed_variacoes.length > 1)
+    typeof p.prompt_hint === "string" &&
+    p.prompt_hint.trim().length > 0 &&
+    !p.media_url
   );
 }
 
@@ -288,7 +285,7 @@ export function criarEnqueueJobFollowup(
       finalidade: "followup",
       nextSendAt: agora(),
       idempotencyKey,
-      textoFixo: job.payload.fixed_body!,
+      indicacao: { objetivo_passo: job.payload.prompt_hint! },
       followupEnrollmentId: enrollmentId,
       followupNodeId: job.payload.node_id,
     });

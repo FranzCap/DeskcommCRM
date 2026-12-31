@@ -11,7 +11,6 @@ import {
   type TickDeps,
 } from "@/lib/followup/engine";
 import { encerrarRoteirosVencidos } from "@/lib/followup/atendimento";
-import { enviarTextoFixoPendente } from "@/lib/followup/enviar-texto-fixo";
 import { criarEnqueueJobFollowup } from "@/lib/followup/enfileirar-na-fila-b2b";
 import type { EnrollmentRow } from "@/lib/followup/node-handlers";
 import { createSupabaseSilenceSweepDb, runSilenceSweep } from "@/lib/followup/silence-sweep";
@@ -179,8 +178,6 @@ export async function executarTickDoRelogio(): Promise<{
         error: err instanceof Error ? err.message : String(err),
       });
     }
-    const enviados = await enviarTextoFixoPendente(admin);
-    if (enviados > 0) mexeu = true;
     return summary;
   });
 

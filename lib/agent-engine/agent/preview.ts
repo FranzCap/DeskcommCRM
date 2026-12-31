@@ -232,7 +232,7 @@ export async function previewGateContext(
     },
     promise: { table: promise?.table ?? null },
     semanticPromise: null,
-    disclosure: { template: disclosure?.body ?? null, isFirstOutbound: first, mode: 'inject' },
+    disclosure: { template: disclosure?.body ?? null, isFirstOutbound: first, mode: 'veto' },
     lgpd: { ...p.context.lgpd, isFirstOutbound: first },
     casesEnabled: p.agent.casesEnabled,
     hasOpenCase:

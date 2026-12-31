@@ -20,14 +20,12 @@ import {
   createSupabaseAdminClient,
   type TickDeps,
 } from "@/lib/followup/engine";
-import { enviarTextoFixoPendente } from "@/lib/followup/enviar-texto-fixo";
 import { FOLLOWUP_GATILHO_LEAD_HANDLER_KEY } from "@/lib/followup/gatilho-lead.handler";
 import { FOLLOWUP_GATILHO_RETORNO_HANDLER_KEY } from "@/lib/followup/gatilho-retorno.handler";
 import type { EnrollmentRow } from "@/lib/followup/node-handlers";
 import { applyReactivityEvent, createSupabaseReactivityClient } from "@/lib/followup/reactivity";
 import { logger } from "@/lib/logger";
 
-export { enviarTextoFixoPendente } from "@/lib/followup/enviar-texto-fixo";
 
 export type SinalDeInbound = {
   organizationId: string;
@@ -124,8 +122,7 @@ async function acelerarDesteContato(
     const claimed = await tickAtivosDoContato(admin, contato, statuses, {
       mesmoAntesDoPrazo: Boolean(opts?.incluirEsperaDeResposta),
     });
-    const enviados = await enviarTextoFixoPendente(admin, ids);
-    if (!claimed && !enviados) break;
+    if (!claimed) break;
   }
 }
 

@@ -59,6 +59,7 @@ export const PUBLISH_ERROR_CODES = [
   // hora torta — o motor não teria como obedecer e terminaria a espera na
   // duração crua, calado (`espera-no-horario.ts` falha aberta).
   'horario_da_espera_invalido',
+  'passo_deterministico',
 ] as const;
 export type PublishErrorCode = (typeof PUBLISH_ERROR_CODES)[number];
 
@@ -276,8 +277,8 @@ function cicloDoEncadeamento(
  * recusava em silêncio; a recusa aqui é o erro que a pessoa lê no editor.
  */
 export const NOS_DA_SUPERFICIE: Record<FollowupFlowSurface, readonly NodeType[]> = {
-  followup: ['trigger', 'wait', 'condition', 'ai_classify', 'match_reply', 'repeat', 'action', 'internal_task', 'move_lead', 'edit_lead_tag', 'end'],
-  crm_automation: ['trigger', 'wait', 'condition', 'ai_classify', 'match_reply', 'repeat', 'action', 'internal_task', 'move_lead', 'edit_lead_tag', 'end'],
+  followup: ['trigger', 'wait', 'condition', 'ai_classify', 'repeat', 'action', 'internal_task', 'move_lead', 'edit_lead_tag', 'end'],
+  crm_automation: ['trigger', 'wait', 'condition', 'ai_classify', 'repeat', 'action', 'internal_task', 'move_lead', 'edit_lead_tag', 'end'],
   atendimento: ['trigger', 'collect', 'skill', 'end'],
 };
 
@@ -1070,14 +1071,7 @@ export function validateFlowForPublish(
       nodesById,
       outEdges
     );
-    const exigeModelo = contexto.exigeModeloForaDaJanela !== false;
-    for (const id of exigeModelo ? [...longWaitNodeIds].sort() : []) {
-      errors.push({
-        node_id: id,
-        code: 'long_wait_needs_template',
-        message: `Nó "${id}" acumula ≥24h de espera e precisa de fallback_template_id.`,
-      });
-    }
+    void longWaitNodeIds;
     if (maxStepsExceeded) {
       errors.push({
         node_id: null,
@@ -1177,6 +1171,18 @@ export function validateFlowForPublish(
   for (const node of [...nodes].sort(byId)) {
     if (node.type === 'move_lead') conferirEtapaDestino(node, contexto, errors);
     if (node.type === 'edit_lead_tag') conferirTags(node, errors);
+    if (
+      node.type === 'match_reply' ||
+      (node.type === 'action' &&
+        (node.config.mode !== 'ai_message' || !!node.config.fallback_template_id))
+    ) {
+      errors.push({
+        node_id: node.id,
+        code: 'passo_deterministico',
+        message:
+          'Este passo antigo mandava texto pronto ou casava resposta sem o agente. Troque por mensagem escrita pela IA ou classificação pela IA para publicar.',
+      });
+    }
     if (node.type === 'action' && contexto.modelos !== undefined) {
       const { prontos, doCanal } = contexto.modelos;
       const cfg = node.config;

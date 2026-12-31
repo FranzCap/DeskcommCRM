@@ -17,7 +17,7 @@
  * Falha do sweep NUNCA aborta a resposta do tick (try/catch isolado, só loga)
  * — o cron sempre devolve o resultado de `runFollowupTick`.
  *
- * No fim, drena texto fixo pendente (`enviarTextoFixoPendente`) — o mesmo
+ * Texto legado nunca é drenado como corpo pronto: vira turno do agente.
  * atalho do relógio HTTP. Onde não há `agent-worker` (instalação sem o
  * contêiner `worker`), sem isto o job `followup_turn` fica `pending` e o
  * no_reply nunca vira mensagem. O ledger (job_id, seq) impede envio em dobro no
@@ -41,7 +41,6 @@ import {
   type TickSummary,
 } from "@/lib/followup/engine";
 import { createSupabaseFollowupGateDb } from "@/lib/followup/agent-followup-gate";
-import { enviarTextoFixoPendente } from "@/lib/followup/enviar-texto-fixo";
 import { criarEnqueueJobFollowup } from "@/lib/followup/enfileirar-na-fila-b2b";
 import { encerrarRoteirosVencidos } from "@/lib/followup/atendimento";
 import { createSupabaseSilenceSweepDb, runSilenceSweep } from "@/lib/followup/silence-sweep";
@@ -220,21 +219,9 @@ async function handle(req: NextRequest): Promise<Response> {
     });
   }
 
-  // ponytail: instalação sem `agent-worker` (relógio HTTP, cron puro) não tem
-  // quem consuma a fila. Sem este dreno o no_reply avança o grafo e a mensagem
-  // seguinte fica pending. Teto: jobs sem fixed_body (mode ai_message) continuam
-  // precisando do worker.
-  if (filaLigada) {
-    try {
-      await enviarTextoFixoPendente(admin);
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      logger.error("[followup-flow-worker.cron] enviarTextoFixoPendente threw", {
-        error: detail,
-        requestId,
-      });
-    }
-  }
+  // Sem atalho inline: todo passo de envio é turno do agente no worker.
+  // Instalação sem worker espera o worker, nunca manda texto pronto.
+  void filaLigada;
 
   // Depois de TODAS as etapas que criam trabalho — varredura, tick e dreno —,
   // uma invalidação só cobre a batida inteira: a seguinte relê os recursos e

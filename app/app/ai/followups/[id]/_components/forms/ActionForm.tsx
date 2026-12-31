@@ -294,7 +294,7 @@ export function ActionForm({
   onChange: (c: ConfigOf<"action">) => void;
 }) {
   const t = useT();
-  const [mode, setMode] = useState(config.mode);
+  const [mode, setMode] = useState<ModoDaAcao>("ai_message");
   const [body, setBody] = useState(config.mode === "text" ? config.body : "");
   // #4429 — as OUTRAS redações do mesmo passo. A primeira continua sendo o
   // `body` acima; estas o motor alterna a cada envio. O estado local guarda a
@@ -302,7 +302,7 @@ export function ActionForm({
   const [variacoes, setVariacoes] = useState<string[]>(
     config.mode === "text" ? (config.variacoes ?? []) : [],
   );
-  const [promptHint, setPromptHint] = useState(config.mode === "ai_message" ? config.prompt_hint : "");
+  const [promptHint, setPromptHint] = useState(config.mode === "ai_message" ? config.prompt_hint : config.mode === "text" ? `Objetivo deste passo, migrado de texto antigo. Escreva com suas palavras: ${config.body}`.slice(0, 1000) : "Retome a conversa com suas palavras a partir do histórico e dos fatos reais.");
   const [fallbackTemplateId, setFallbackTemplateId] = useState(
     config.mode === "ai_message" ? (config.fallback_template_id ?? "") : "",
   );
@@ -316,7 +316,7 @@ export function ActionForm({
   // documento (#2972), o texto acima vira a LEGENDA. O upload pela tela ainda não
   // existe nesta fatia — o campo é a URL.
   const [mediaUrl, setMediaUrl] = useState(
-    config.mode === "text" ? (config.media_url ?? "") : "",
+    config.mode !== "template" ? (config.media_url ?? "") : "",
   );
   const [error, setError] = useState<string | null>(null);
 
@@ -353,7 +353,7 @@ export function ActionForm({
           ? {
               mode: "ai_message" as const,
               prompt_hint: next.promptHint,
-              ...(next.fallbackTemplateId.trim() ? { fallback_template_id: next.fallbackTemplateId } : {}),
+              ...(next.mediaUrl.trim() ? { media_url: next.mediaUrl.trim() } : {}),
             }
           : {
               mode: "template" as const,
@@ -388,7 +388,7 @@ export function ActionForm({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {opcoes(MODOS_DA_ACAO).map(({ valor, rotulo }) => (
+            {opcoes(MODOS_DA_ACAO).filter(({ valor }) => valor === "ai_message").map(({ valor, rotulo }) => (
               <SelectItem key={valor} value={valor}>
                 {t(rotulo)}
               </SelectItem>

@@ -92,19 +92,22 @@ export function montarEscada(spec: EscadaSpec): FlowGraph {
       type: "action",
       label: toque.rotulo,
       position: { x: x(), y: 0 },
-      config: { mode: "text", body: toque.texto },
+      config: { mode: "ai_message", prompt_hint: `Objetivo deste toque, escreva com suas palavras sem interpolar campo da ficha: ${toque.texto.replace(/\{\{[^}]*\}\}/g, "o dado confirmado na conversa")}`.slice(0, 1000) },
     });
     if (anterior) edges.push(aresta(anterior, msg));
 
     const resposta = `resposta-${n}`;
     nodes.push({
       id: resposta,
-      type: "match_reply",
+      type: "ai_classify",
       label: "Espera a resposta",
       position: { x: x(), y: 0 },
       config: {
-        branches: [{ id: "topou", label: spec.sim.rotulo, op: "contains", pattern: spec.sim.padrao }],
+        classes: [spec.sim.rotulo],
+        branches: [{ id: "topou", label: spec.sim.rotulo }],
         grace_timeout_ms: spec.prazoDeRespostaMs,
+        target: "last_reply",
+        hint: `Interprete o sentido da resposta; pista antiga: ${spec.sim.padrao}`.slice(0, 500),
       },
     });
     edges.push(aresta(msg, resposta));

@@ -26,7 +26,7 @@ import { etiquetasDoLead } from "./etiquetas-do-lead";
 import { flowGraphSchema } from "./graph-schema";
 import { EVENTO_ACAO_ADIADA, EVENTO_CLASSIFICACAO_ESPERANDO, classEdgeMatch, selectEdge, type EnrollmentRow } from "./node-handlers";
 import { coletarEsperasAdaptativas, montarTimingPlan, type PropostaDeEspera } from "./timing-plan";
-import { persistirRespostaFollowupPg } from "./persistir-resposta";
+import { interpolarDestino, persistirRespostaFollowupPg } from "./persistir-resposta";
 import { contextoDoContato } from "@/lib/automation/texto-do-followup";
 
 /** Superset de AdminClient: a ponte precisa do snapshot COMPLETO do enrollment
@@ -45,7 +45,7 @@ export interface TurnBridgeAdminClient extends AdminClient {
 export type TurnResult =
   | { kind: "sent" }
   | { kind: "skipped"; reason: string }
-  | { kind: "classified"; class: string }
+  | { kind: "classified"; class: string; reply_body?: string }
   /**
    * O turno de classificar não achou resposta ao envio do fluxo. Não é passo:
    * o enrollment segue esperando no nó. Ver `EVENTO_CLASSIFICACAO_ESPERANDO`.
@@ -233,8 +233,8 @@ export async function completeTurnForEnrollment(
     // carência já corre desde que o nó enfileirou o turno) e a chave não é a do
     // passo — `${nó}:${passo}` ocupada aqui faria o motor ler a espera como
     // "o turno já concluiu". Uma linha por job: o retry do mesmo job é no-op.
-    if (node.type !== "ai_classify") {
-      throw new Error(`completeTurnForEnrollment: resultado 'awaiting_reply' mas o nó "${node.id}" não é 'ai_classify'`);
+    if (node.type !== "ai_classify" && node.type !== "match_reply") {
+      throw new Error(`completeTurnForEnrollment: resultado 'awaiting_reply' mas o nó "${node.id}" não classifica resposta`);
     }
     await db.insertEnrollmentEvent({
       organization_id: orgId,
@@ -266,12 +266,31 @@ export async function completeTurnForEnrollment(
   }
 
   if (result.kind === "classified") {
-    if (node.type !== "ai_classify") {
-      throw new Error(`completeTurnForEnrollment: resultado 'classified' mas o nó "${node.id}" não é 'ai_classify'`);
+    if (node.type !== "ai_classify" && node.type !== "match_reply") {
+      throw new Error(`completeTurnForEnrollment: resultado 'classified' mas o nó "${node.id}" não classifica resposta`);
     }
-    const edge = selectEdge(graph.edges, node.id, classEdgeMatch(node, result.class));
+    const edge =
+      node.type === "match_reply" && node.config.save_to
+        ? selectEdge(graph.edges, node.id, { type: "always" }) ??
+          selectEdge(graph.edges, node.id, classEdgeMatch(node, result.class))
+        : selectEdge(graph.edges, node.id, classEdgeMatch(node, result.class));
     if (!edge) {
-      throw new Error(`ai_classify node "${node.id}" sem aresta pra classe "${result.class}" (fallback 'always' também ausente)`);
+      throw new Error(`nó de classificação "${node.id}" sem aresta pra classe "${result.class}" (fallback 'always' também ausente)`);
+    }
+    if (
+      node.type === "match_reply" &&
+      node.config.save_to &&
+      result.reply_body?.trim() &&
+      result.class !== "confirmou_o_dado_existente"
+    ) {
+      const events = await db.loadEnrollmentEvents(enrollmentId);
+      await db.assertServiceBoundary?.(enrollment);
+      await db.persistirRespostaFollowup({
+        organization_id: orgId,
+        contact_id: enrollment.contact_id,
+        save_to: interpolarDestino(node.config.save_to, events),
+        value: result.reply_body,
+      });
     }
     await applyStep(
       "ai_classified",

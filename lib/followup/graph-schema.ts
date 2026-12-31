@@ -309,6 +309,9 @@ export const actionConfigSchema = z.discriminatedUnion('mode', [
   z.strictObject({
     mode: z.literal('ai_message'),
     prompt_hint: z.string().min(1).max(1000),
+    /** Mídia do passo: fato para o agente enviar com legenda própria. */
+    media_url: z.string().url().max(2000).optional(),
+    /** Legado lido, nunca disparado: publish recusa e runtime ignora. */
     fallback_template_id: z.string().uuid().optional(),
   }),
   z.strictObject({

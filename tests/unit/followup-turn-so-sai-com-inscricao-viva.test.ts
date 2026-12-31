@@ -86,7 +86,7 @@ function job(): JobRow {
       node_id: NO,
       source_step_key: `${NO}:1`,
       purpose: "send_message",
-      fixed_body: "Oi! Passando para retomar.",
+      prompt_hint: "Retomar a conversa com suas palavras.",
       service_boundary: boundary,
     },
     status: "running",
@@ -218,8 +218,7 @@ describe("o turno de fluxo diante da inscrição que não está mais viva", () =
       { workerId: "w1" },
     );
 
-    expect(runBeforeSend).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(runAgentTurn).toHaveBeenCalledTimes(1);
     expect(completeFollowupTurn).toHaveBeenCalledTimes(1);
   });
 });
@@ -330,7 +329,7 @@ describe("#2262 — descarte durante a PAUSA grava turn_discarded; os demais des
       fakePool({ inscricao: { current_node_id: NO, status: "active" } }),
       { workerId: "w1" },
     );
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(runAgentTurn).toHaveBeenCalledTimes(1);
     expect(inserts).toHaveLength(0);
   });
 });

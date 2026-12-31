@@ -20,7 +20,6 @@ import {
   deveConsumirPorPausaDeBoasVindas,
   ehAbordagemInicialCentral,
   linhasDoEstadoReal,
-  mensagemFixaDaAbordagemInicial,
   tetoDeEnviosDoTurno,
   textoDoContextSnapshot,
 } from './abordagem-inicial-central';
@@ -203,38 +202,12 @@ describe('handler: pausa consome sem enviar e sem erro', () => {
   });
 });
 
-describe('mensagem pronta da abordagem inicial sai sem modelo', () => {
-  it('fixed_body da abordagem marcada é a bolha determinística', () => {
-    expect(
-      mensagemFixaDaAbordagemInicial({
-        central_92: true,
-        boas_vindas_inicial: true,
-        fixed_body: '  Oi! Sua conta está criada. Painel: https://exemplo.test/login  ',
-      }),
-    ).toBe('Oi! Sua conta está criada. Painel: https://exemplo.test/login');
-  });
-
-  it('sem marca, sem texto ou classify: segue pelo agente, como sempre', () => {
-    expect(mensagemFixaDaAbordagemInicial({ fixed_body: 'oi' })).toBeNull();
-    expect(mensagemFixaDaAbordagemInicial({ central_92: true })).toBeNull();
-    expect(mensagemFixaDaAbordagemInicial({ central_92: true, fixed_body: '  ' })).toBeNull();
-    expect(
-      mensagemFixaDaAbordagemInicial({
-        central_92: true,
-        purpose: 'classify',
-        fixed_body: 'oi',
-      }),
-    ).toBeNull();
-  });
-
-  it('o handler legado envia a mensagem pronta pela cadeia de guardrails', () => {
+describe('abordagem inicial nunca sai com texto pronto', () => {
+  it('handler não tem caminho de envio sem modelo para fixed_body legado', () => {
     const fonte = readFileSync(join(__dirname, 'followup-turn.ts'), 'utf8');
-    expect(fonte).toContain('const mensagemFixa = mensagemFixaDaAbordagemInicial(payload);');
-    expect(fonte).toContain('abordagem inicial enviada sem modelo (mensagem pronta do payload)');
-    // Texto de código para quem acabou de assinar não cai no gate de
-    // repetição (terceira parecida na janela = veto mass_identical + 1 h).
-    expect(fonte).toContain('{ semSpinning: true }');
-    expect(fonte).toContain('enforceSpinning: false as const');
+    expect(fonte).not.toContain('mensagemFixaDaAbordagemInicial');
+    expect(fonte).not.toContain('sendFixedOutbound');
+    expect(fonte).toContain('objetivoLegado');
   });
 });
 

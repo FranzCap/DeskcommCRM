@@ -2,10 +2,10 @@
  * FILA ÚNICA (PR 4) — a ponte do fluxo para a fila B2B.
  *
  * O que estes testes provam:
- *  1. só `action`/`text` com UM texto fixo vai para a fila — a confirmação do
- *     `match_reply` (também send_message+fixed_body), classify, template,
- *     mídia e variações seguem para `job_queue`;
- *  2. o item nasce com finalidade followup, texto fixo, vínculo
+ *  1. só `action`/`send_message` com objetivo (`prompt_hint`) e sem mídia vai
+ *     para a fila — a confirmação do `match_reply`, classify, mídia e passo
+ *     sem objetivo seguem para `job_queue`; texto pronto não é enviável;
+ *  2. o item nasce com finalidade followup, indicação de objetivo, vínculo
  *     inscrição/nó e chave de idempotência por passo (toques do mesmo nó em
  *     voltas diferentes não colidem);
  *  3. lead resolve inscrição → demanda da fronteira → card mais recente;
@@ -36,7 +36,7 @@ function job(overrides: Partial<FollowupJobRequest["payload"]> = {}): FollowupJo
       node_type: "action",
       source_step_key: "msg-1:4",
       purpose: "send_message",
-      fixed_body: "Oi! Conseguiu abrir a demonstração?",
+      prompt_hint: "Pergunte se a pessoa conseguiu abrir a demonstração e ajude no próximo passo.",
       ...overrides,
     },
   };
@@ -120,8 +120,8 @@ function montar(
   return { enqueueJob, enfileirar, completar, jobQueue };
 }
 
-describe("deveIrParaFilaB2B — só action/text com um texto fixo", () => {
-  it("action com fixed_body vai para a fila", () => {
+describe("deveIrParaFilaB2B — só action/send_message com objetivo e sem mídia", () => {
+  it("action com prompt_hint (objetivo para o agente escrever) vai para a fila", () => {
     expect(deveIrParaFilaB2B(job())).toBe(true);
   });
 
@@ -129,17 +129,18 @@ describe("deveIrParaFilaB2B — só action/text com um texto fixo", () => {
     expect(deveIrParaFilaB2B(job({ node_type: "match_reply" }))).toBe(false);
   });
 
-  it("classify, template, mídia, variações e ai_message ficam no job_queue", () => {
-    expect(deveIrParaFilaB2B(job({ purpose: "classify", fixed_body: undefined }))).toBe(false);
-    expect(deveIrParaFilaB2B(job({ template_id: "tpl-1" }))).toBe(false);
-    expect(deveIrParaFilaB2B(job({ fixed_media_url: "https://x/img.png" }))).toBe(false);
-    expect(deveIrParaFilaB2B(job({ fixed_variacoes: ["a", "b"] }))).toBe(false);
-    expect(deveIrParaFilaB2B(job({ fixed_body: undefined, prompt_hint: "insista" }))).toBe(false);
+  it("classify, mídia e passo sem objetivo ficam no job_queue", () => {
+    expect(deveIrParaFilaB2B(job({ purpose: "classify", prompt_hint: undefined }))).toBe(false);
+    expect(deveIrParaFilaB2B(job({ media_url: "https://x/img.png" }))).toBe(false);
+    // Sem objetivo não há o que o agente escrever — e texto pronto não entra
+    // no lugar: o payload nem carrega corpo enviável.
+    expect(deveIrParaFilaB2B(job({ prompt_hint: undefined }))).toBe(false);
+    expect(deveIrParaFilaB2B(job({ prompt_hint: "   " }))).toBe(false);
   });
 });
 
 describe("criarEnqueueJobFollowup — o toque nasce na fila B2B", () => {
-  it("enfileira com finalidade, texto fixo, vínculo e chave por passo; estaciona a inscrição", async () => {
+  it("enfileira com finalidade, objetivo (sem texto fixo), vínculo e chave por passo; estaciona a inscrição", async () => {
     const { enqueueJob, enfileirar, completar, jobQueue } = montar();
 
     const retorno = await enqueueJob(job());
@@ -160,10 +161,13 @@ describe("criarEnqueueJobFollowup — o toque nasce na fila B2B", () => {
       conversationId: "conv-1",
       finalidade: "followup",
       idempotencyKey: "followup-flow:82:enr-1:msg-1:4",
-      textoFixo: "Oi! Conseguiu abrir a demonstração?",
+      indicacao: {
+        objetivo_passo: "Pergunte se a pessoa conseguiu abrir a demonstração e ajude no próximo passo.",
+      },
       followupEnrollmentId: "enr-1",
       followupNodeId: "msg-1",
     });
+    expect(input).not.toHaveProperty("textoFixo");
     expect(input.nextSendAt).toEqual(AGORA);
     // Estacionamento: deferred na inscrição + adiarAte para o motor não
     // gastar rechecks enquanto o item espera a fila.
@@ -254,7 +258,7 @@ describe("criarEnqueueJobFollowup — o toque nasce na fila B2B", () => {
 
   it("classify segue para job_queue sem tocar na fila", async () => {
     const { enqueueJob, enfileirar, jobQueue } = montar();
-    await enqueueJob(job({ purpose: "classify", fixed_body: undefined, node_type: "ai_classify" }));
+    await enqueueJob(job({ purpose: "classify", prompt_hint: undefined, node_type: "ai_classify" }));
     expect(enfileirar).not.toHaveBeenCalled();
     expect(jobQueue).toHaveLength(1);
   });

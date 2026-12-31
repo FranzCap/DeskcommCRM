@@ -49,10 +49,8 @@ export function regraEmBranco(): RegraDeCondicao {
  * fixo, porque a saudação de quem voltou não pede o LLM (e duas vozes
  * nasceriam se o default fosse `ai_message` + o turno inbound).
  */
-export function configPadraoDaAcao(triggerKind?: string): FlowNode["config"] {
-  if (triggerKind === "inbound_after_silence") {
-    return { mode: "text", body: "Configure esta mensagem." };
-  }
+export function configPadraoDaAcao(_triggerKind?: string): FlowNode["config"] {
+  // Nó novo nasce sempre escrito pelo agente — texto pronto não é opção.
   return { mode: "ai_message", prompt_hint: "Configure esta etapa." };
 }
 

@@ -40,6 +40,8 @@ import { logger } from "@/lib/logger";
 import { autorizarContatoParaIA } from "@/lib/ai/elegibilidade/autorizacao";
 import { decidirPreGoLiveDoCanalViaSupabase } from "@/lib/ai/elegibilidade/consulta-pre-go-live";
 import { mensagemDeErro } from "@/lib/automation/actions/erro-legivel";
+import { classificarMidiaComLegenda, type TipoDeMidiaComLegenda } from "@/lib/messaging/media/midia-com-legenda";
+import { recusaDeMidiaForaDaJanela } from "@/lib/messaging/media/recusa-de-midia-fora-da-janela";
 import {
   comercialExigeHumanoViaSupabase,
   restricaoComercialBarra,
@@ -78,10 +80,10 @@ async function clienteEsperaResposta(ctx: ActionCtx, conversationId: string): Pr
  * Devolver `null` para "não é pulo" mantém os dois `catch` deste arquivo (o da
  * geração do texto e o do envio) com o desfecho que já tinham.
  */
-function puloPorAgenda(err: unknown): ActionResultDetail | null {
+function puloPorAgenda(err: unknown, tipo: string = TIPO): ActionResultDetail | null {
   if (!(err instanceof AgendaPuladoError)) return null;
   return {
-    type: TIPO,
+    type: tipo,
     status: "skipped",
     detail: { reason: MOTIVO_DO_PULO, appointment_id: err.protection.appointment_id },
   };
@@ -110,7 +112,12 @@ async function postponeUntil(ctx: ActionCtx, config: Record<string, unknown>): P
   return daily.allowed ? null : (daily.retry_at ?? null);
 }
 
-async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise<ActionResultDetail> {
+export async function executarMensagemEscritaPelaIA(
+  ctx: ActionCtx,
+  config: Record<string, unknown>,
+  tipoResultado: string = TIPO,
+): Promise<ActionResultDetail> {
+  const TIPO = tipoResultado;
   const sessionId = typeof config.channel_session_id === "string" ? config.channel_session_id : null;
   const agentId = typeof config.agent_id === "string" ? config.agent_id : null;
   const instrucao = typeof config.instruction === "string" ? config.instruction.trim() : "";
@@ -125,6 +132,14 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
   const guarda = checarGuardasDeContato(ctx);
   if (!guarda.ok) return { type: TIPO, status: "skipped", detail: { reason: guarda.reason } };
   const contact = guarda.contact;
+  const mediaUrl =
+    typeof config.media_url === "string" && config.media_url.trim() ? config.media_url.trim() : null;
+  let midia: { type: TipoDeMidiaComLegenda; mime: string } | null = null;
+  if (mediaUrl) {
+    const classificada = classificarMidiaComLegenda(mediaUrl);
+    if (!classificada.ok) return { type: TIPO, status: "failed", error: classificada.motivo };
+    midia = { type: classificada.type, mime: classificada.mime };
+  }
 
   // #3813 — a escolha do passo da regra, no MESMO objeto para a guarda daqui e
   // para a do handler de envio (escolha que vale só na primeira é desfeita pela
@@ -197,7 +212,7 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
     texto = gerado.texto;
   } catch (err) {
     // #3813 — pulo por compromisso (escolha `nao_enviar`) antes da causa genérica.
-    const pulo = puloPorAgenda(err);
+    const pulo = puloPorAgenda(err, TIPO);
     if (pulo) return pulo;
     // Teto de gasto atingido, credencial inválida, provider fora. A causa vai
     // inteira para o registro do run — é o que a tela mostra a quem pergunta
@@ -216,6 +231,14 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
   try {
     const conversationId = boundary.conversation_id;
     await assertServiceBoundarySupabase(ctx.admin, boundary);
+    if (midia) {
+      const recusa = await recusaDeMidiaForaDaJanela(ctx.admin, {
+        organizationId: ctx.organizationId,
+        conversationId,
+        agora: new Date(),
+      });
+      if (recusa) return { type: TIPO, status: "failed", error: recusa };
+    }
     // ELEGIBILIDADE: a IA vai FALAR com este contato agora, por decisão de uma
     // regra de automação (tipicamente o `lead.created` de um formulário). Isso o
     // torna elegível para a resposta dele ser atendida — sem isto, no gate
@@ -322,7 +345,7 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
           tentativaBarrada: primeira,
         });
       } catch (err) {
-        const pulo = puloPorAgenda(err);
+        const pulo = puloPorAgenda(err, TIPO);
         if (pulo) return pulo;
         return { type: TIPO, status: "failed", error: mensagemDeErro(err) };
       }
@@ -364,7 +387,15 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
         },
         requestId: `rule:${ctx.ruleId}`,
       },
-      { conversation_id: conversationId, type: "text", body: texto } as Parameters<
+      (midia
+        ? {
+            conversation_id: conversationId,
+            type: midia.type,
+            body: texto,
+            media_url: mediaUrl,
+            media_mime: midia.mime,
+          }
+        : { conversation_id: conversationId, type: "text", body: texto }) as Parameters<
         typeof sendMessageHandler
       >[2],
     );
@@ -384,7 +415,7 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
     };
     return desfecho;
   } catch (err) {
-    const pulo = puloPorAgenda(err);
+    const pulo = puloPorAgenda(err, TIPO);
     if (pulo) return pulo;
     return {
       type: TIPO,
@@ -394,4 +425,4 @@ async function execute(ctx: ActionCtx, config: Record<string, unknown>): Promise
   }
 }
 
-registerAction({ type: TIPO, postponeUntil, execute });
+registerAction({ type: TIPO, postponeUntil, execute: executarMensagemEscritaPelaIA });

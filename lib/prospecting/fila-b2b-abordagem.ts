@@ -108,6 +108,8 @@ export interface GerarAbordagemInput {
   diasDesdeAbordagem?: number;
   /** Indicação (origem contato_indicado): quem passou, de qual empresa, quem foi indicado. */
   indicacao?: IndicacaoParaBrief;
+  /** Objetivo do passo de fluxo; o agente escreve, nunca copia. */
+  objetivoPasso?: string | null;
   requestId: string;
 }
 
@@ -326,6 +328,12 @@ function montarBriefDaAbordagem(
     linhas.push(
       "Escreva a próxima mensagem do roteiro, trazendo um elemento novo, sem repetir a primeira.",
     );
+    if (input.objetivoPasso?.trim()) {
+      linhas.push(
+        `Objetivo deste passo do fluxo: ${input.objetivoPasso.trim()}`,
+        "Cumpra o objetivo escrevendo com suas palavras; a orientação não é texto para copiar.",
+      );
+    }
     if (dados.camposDoNegocio.length > 0) {
       linhas.push(
         "Use um fato real do card acima como elemento novo (nome, cidade, nota/reviews, serviço/categoria); concorrente só se estiver conferido no card. Sem link sem autorização.",

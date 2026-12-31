@@ -78,8 +78,8 @@ describe("catálogo de modelos de follow-up", () => {
     it("nenhum texto interpola campo da ficha — é o que impede dado de saúde de vazar na mensagem", () => {
       for (const no of modelo.grafo.nodes) {
         if (no.type !== "action") continue;
-        expect(no.config.mode).toBe("text");
-        const corpo = no.config.mode === "text" ? no.config.body : "";
+        expect(no.config.mode).toBe("ai_message");
+        const corpo = no.config.mode === "ai_message" ? no.config.prompt_hint : "";
         expect(corpo).not.toMatch(/\{\{/);
         expect(corpo.trim().length).toBeGreaterThan(20);
       }

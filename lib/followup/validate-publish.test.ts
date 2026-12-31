@@ -32,8 +32,14 @@ function classify(id: string, classes: string[], graceMs = 900_000): FlowNode {
     config: { classes, grace_timeout_ms: graceMs, target: 'last_reply' },
   };
 }
-function actionTemplate(id: string, templateId = TEMPLATE_ID): FlowNode {
-  return { id, type: 'action', label: id, position: pos, config: { mode: 'template', template_id: templateId } };
+function actionMensagem(id: string): FlowNode {
+  return {
+    id,
+    type: 'action',
+    label: id,
+    position: pos,
+    config: { mode: 'ai_message', prompt_hint: 'objetivo do toque: retomar a conversa' },
+  };
 }
 function actionAiMessage(id: string, opts: { fallback?: string } = {}): FlowNode {
   return {
@@ -100,7 +106,7 @@ describe('validateFlowForPublish', () => {
 
   it('flags no_end_path for reachable nodes that cannot reach an end', () => {
     const g = graph(
-      [trigger('t1'), end('e1'), actionTemplate('deadend')],
+      [trigger('t1'), end('e1'), actionMensagem('deadend')],
       [edge('t1', 'e1', always()), edge('t1', 'deadend', always())]
     );
     const result = validateFlowForPublish(g);
@@ -170,20 +176,17 @@ describe('validateFlowForPublish', () => {
     }
   });
 
-  it('flags long_wait_needs_template when accumulated wait reaches 24h before an ai_message action without fallback', () => {
+  it('espera acumulada ≥24h antes de ai_message publica sem fallback — quem escreve é o agente', () => {
     const g = graph(
       [trigger('t1'), wait('w1', { mode: 'fixed', duration_ms: 86_400_000 }), actionAiMessage('a1'), end('e1')],
       [edge('t1', 'w1', always()), edge('w1', 'a1', always()), edge('a1', 'e1', always())]
     );
-    const result = validateFlowForPublish(g);
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.errors.map((e) => e.code)).toEqual(['long_wait_needs_template']);
-      expect(result.errors[0]!.node_id).toBe('a1');
-    }
+    // Sem long_wait_needs_template: janela fechada é decisão do agente no
+    // turno, nunca texto pronto automático.
+    expect(validateFlowForPublish(g)).toEqual({ ok: true });
   });
 
-  it('does not flag long_wait_needs_template when a fallback_template_id is set', () => {
+  it('fallback_template_id é passo determinístico: publish recusa', () => {
     const g = graph(
       [
         trigger('t1'),
@@ -193,21 +196,53 @@ describe('validateFlowForPublish', () => {
       ],
       [edge('t1', 'w1', always()), edge('w1', 'a1', always()), edge('a1', 'e1', always())]
     );
-    expect(validateFlowForPublish(g).ok).toBe(true);
+    const result = validateFlowForPublish(g);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.map((e) => e.code)).toEqual(['passo_deterministico']);
+      expect(result.errors[0]!.node_id).toBe('a1');
+    }
   });
 
-  // Revisão do #1729: o plano B só sai com a janela de 24 h fechada, e o seletor
-  // dele só oferece modelo aprovado. Numa organização cujos canais não têm janela,
-  // exigi-lo travava o publish de "espera 1 dia -> IA escreve".
-  it('does not flag long_wait_needs_template when no channel of the org has a 24h window', () => {
+  // A janela de 24 h do canal não muda o publish: com ou sem canal que exige
+  // modelo, "espera 1 dia -> IA escreve" publica; fora da janela quem decide
+  // (modelo aprovado pela ferramenta própria ou esperar) é o agente no turno.
+  it('espera longa publica com e sem canal de janela de 24h', () => {
     const g = graph(
       [trigger('t1'), wait('w1', { mode: 'fixed', duration_ms: 90_000_000 }), actionAiMessage('a1'), end('e1')],
       [edge('t1', 'w1', always()), edge('w1', 'a1', always()), edge('a1', 'e1', always())]
     );
-    expect(validateFlowForPublish(g, { exigeModeloForaDaJanela: false }).ok).toBe(true);
-    const comJanela = validateFlowForPublish(g, { exigeModeloForaDaJanela: true });
-    expect(comJanela.ok).toBe(false);
-    if (!comJanela.ok) expect(comJanela.errors.map((e) => e.code)).toEqual(['long_wait_needs_template']);
+    expect(validateFlowForPublish(g, { exigeModeloForaDaJanela: false })).toEqual({ ok: true });
+    expect(validateFlowForPublish(g, { exigeModeloForaDaJanela: true })).toEqual({ ok: true });
+  });
+
+  it('action de texto pronto e de template são passo determinístico: publish recusa', () => {
+    const texto: FlowNode = {
+      id: 'a_texto',
+      type: 'action',
+      label: 'a_texto',
+      position: pos,
+      config: { mode: 'text', body: 'Oi! Tudo bem?' },
+    };
+    const modelo: FlowNode = {
+      id: 'a_modelo',
+      type: 'action',
+      label: 'a_modelo',
+      position: pos,
+      config: { mode: 'template', template_id: TEMPLATE_ID },
+    };
+    for (const acao of [texto, modelo]) {
+      const g = graph(
+        [trigger('t1'), acao, end('e1')],
+        [edge('t1', acao.id, always()), edge(acao.id, 'e1', always())]
+      );
+      const result = validateFlowForPublish(g);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errors.map((e) => e.code)).toEqual(['passo_deterministico']);
+        expect(result.errors[0]!.node_id).toBe(acao.id);
+      }
+    }
   });
 
   it('algumCanalExigeModeloForaDaJanela: só conta canal que EXIGE modelo e tem catálogo aprovado', () => {
@@ -353,7 +388,7 @@ describe('validateFlowForPublish', () => {
       let anterior = 't1';
       for (let i = 1; i <= n; i++) {
         const id = `a${i}`;
-        nodes.push(actionTemplate(id));
+        nodes.push(actionMensagem(id));
         edges.push(edge(anterior, id, always()));
         anterior = id;
       }
@@ -376,7 +411,7 @@ describe('validateFlowForPublish', () => {
       const edges: FlowEdge[] = [];
       let anterior = 't1';
       for (let toque = 1; toque <= 16; toque++) {
-        nodes.push(actionTemplate(`a${toque}`), wait(`w${toque}`, { mode: 'fixed', duration_ms: 300_000 }));
+        nodes.push(actionMensagem(`a${toque}`), wait(`w${toque}`, { mode: 'fixed', duration_ms: 300_000 }));
         edges.push(edge(anterior, `a${toque}`, always()), edge(`a${toque}`, `w${toque}`, always()));
         anterior = `w${toque}`;
       }
@@ -430,7 +465,7 @@ describe('validateFlowForPublish', () => {
       let anterior = 'filtro';
       for (let toque = 1; toque <= 7; toque++) {
         nodes.push(
-          actionTemplate(`msg${toque}`),
+          actionMensagem(`msg${toque}`),
           wait(`espera${toque}`, { mode: 'fixed', duration_ms: 300_000 }),
           confereEtapa(`confere${toque}`),
           marcar(`marca${toque}`, [`toque-${toque}`]),
@@ -509,7 +544,7 @@ describe('validateFlowForPublish', () => {
       let anterior = 't1';
       for (let i = 1; i <= n; i++) {
         nodes.push(
-          actionTemplate(`msg${i}`),
+          actionMensagem(`msg${i}`),
           marcar(`tag${i}a`, `a${i}`),
           marcar(`tag${i}b`, `b${i}`),
           wait(`espera${i}`, { mode: 'fixed', duration_ms: 300_000 })
@@ -584,7 +619,7 @@ describe('validateFlowForPublish', () => {
           [
             trigger('t1'),
             { id: 'r1', type: 'repeat', label: 'r1', position: pos, config: { max_count: maxCount } },
-            actionTemplate('msg1'),
+            actionMensagem('msg1'),
             wait('w1', { mode: 'fixed', duration_ms: 300_000 }),
             end('fim'),
           ],
@@ -609,7 +644,7 @@ describe('validateFlowForPublish', () => {
         const nodes: FlowNode[] = [
           trigger('t1'),
           { id: 'r1', type: 'repeat', label: 'r1', position: pos, config: { max_count: 1 } },
-          actionTemplate('msg1'),
+          actionMensagem('msg1'),
           wait('w1', { mode: 'fixed', duration_ms: 300_000 }),
         ];
         const edges: FlowEdge[] = [
@@ -621,7 +656,7 @@ describe('validateFlowForPublish', () => {
         let anterior = 'r1'; // o `done` do repeat é a porta da cauda
         for (let i = 1; i <= n; i++) {
           nodes.push(
-            actionTemplate(`cauda${i}`),
+            actionMensagem(`cauda${i}`),
             marcar(`tag${i}a`, `a${i}`),
             marcar(`tag${i}b`, `b${i}`),
             wait(`espera${i}`, { mode: 'fixed', duration_ms: 300_000 })
@@ -687,7 +722,7 @@ describe('validateFlowForPublish', () => {
           trigger('t1'),
           condition('c1'),
           { id: 'r1', type: 'repeat', label: 'r1', position: pos, config: { max_count: 3 } },
-          actionTemplate('msg1'),
+          actionMensagem('msg1'),
           wait('w1', { mode: 'fixed', duration_ms: 300_000 }),
         ];
         const edges: FlowEdge[] = [
@@ -702,7 +737,7 @@ describe('validateFlowForPublish', () => {
         let anterior = 'c1';
         for (let i = 1; i <= 13; i++) {
           nodes.push(
-            actionTemplate(`cauda${i}`),
+            actionMensagem(`cauda${i}`),
             marcar(`tag${i}a`, `a${i}`),
             marcar(`tag${i}b`, `b${i}`),
             wait(`espera${i}`, { mode: 'fixed', duration_ms: 300_000 })
@@ -778,9 +813,9 @@ describe('validateFlowForPublish', () => {
   // schema-legal 60-node graph, which silently truncated and could miss a
   // violation. The SCC-condensation sweep is O(V+E) regardless of path count,
   // so this must both finish fast and still catch the violator correctly.
-  it('flags long_wait_needs_template in a wide reconverging DAG without blowing up', () => {
+  it('valida DAG larga reconvergente sem explodir — espera longa não exige template', () => {
     // 27 wait layers + the action = 28 counted steps (#2896: the trigger and
-    // the end stopped counting), so this exercises long_wait_needs_template in
+    // the end stopped counting), so this exercises the long-wait sweep in
     // isolation without also crossing the (separately regression-tested)
     // max_steps_exceeded boundary.
     const LAYERS = 27;
@@ -802,14 +837,14 @@ describe('validateFlowForPublish', () => {
       }
     }
 
-    nodes.push(actionAiMessage('act_bad')); // violator: no fallback_template_id
-    nodes.push(actionTemplate('act_ok'));
+    nodes.push(actionAiMessage('act_ia')); // sem fallback: o agente escreve
+    nodes.push(actionMensagem('act_ok'));
     nodes.push(end('end_diamond'));
     for (const source of [layerId(LAYERS, 'a'), layerId(LAYERS, 'b')] as const) {
-      edges.push(edge(source, 'act_bad', always()));
+      edges.push(edge(source, 'act_ia', always()));
       edges.push(edge(source, 'act_ok', always()));
     }
-    edges.push(edge('act_bad', 'end_diamond', always()));
+    edges.push(edge('act_ia', 'end_diamond', always()));
     edges.push(edge('act_ok', 'end_diamond', always()));
 
     expect(nodes.length).toBe(58); // well within the schema's 60-node cap
@@ -819,11 +854,7 @@ describe('validateFlowForPublish', () => {
     const elapsedMs = performance.now() - start;
 
     expect(elapsedMs).toBeLessThan(1000); // polynomial, not exponential
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.errors.map((e) => e.code)).toEqual(['long_wait_needs_template']);
-      expect(result.errors[0]!.node_id).toBe('act_bad');
-    }
+    expect(result).toEqual({ ok: true });
   });
 
   it('passes a well-formed flow using all six node types', () => {
@@ -833,8 +864,8 @@ describe('validateFlowForPublish', () => {
         wait('w1', { mode: 'fixed', duration_ms: 300_000 }),
         condition('cond1'),
         classify('cl1', ['hot', 'cold']),
-        actionTemplate('a_hot'),
-        actionAiMessage('a_cold', { fallback: TEMPLATE_ID }),
+        actionMensagem('a_hot'),
+        actionAiMessage('a_cold'),
         end('end_won', 'converted'),
         end('end_lost', 'exhausted'),
       ],
@@ -1054,7 +1085,7 @@ describe('validateFlowForPublish — cobertura por ramo num match_reply', () => 
     );
   }
 
-  it('publica com uma aresta por ramo + no_reply + always', () => {
+  it('recusa publicar match_reply mesmo com uma aresta por ramo + no_reply + always', () => {
     const result = validateFlowForPublish(
       grafo([
         edge('mr1', 'fim', branch('br_sim')),
@@ -1063,7 +1094,16 @@ describe('validateFlowForPublish — cobertura por ramo num match_reply', () => 
         edge('mr1', 'fim', always()),
       ])
     );
-    expect(result).toEqual({ ok: true });
+    // Cobertura completa não salva: casar resposta sem o agente é passo
+    // determinístico e o nó saiu da superfície de follow-up — trocar por
+    // classificação pela IA para publicar.
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.map((e) => e.code)).toEqual([
+      'no_fora_da_superficie',
+      'passo_deterministico',
+    ]);
+    expect(result.errors.map((e) => e.node_id)).toEqual(['mr1', 'mr1']);
   });
 
   it('reprova ramo declarado sem saída', () => {
@@ -1079,6 +1119,7 @@ describe('validateFlowForPublish — cobertura por ramo num match_reply', () => 
     const semSaida = result.errors.filter((e) => e.code === 'missing_branch_edge');
     expect(semSaida).toHaveLength(1);
     expect(semSaida[0]!.branch_id).toBe('br_nao');
+    expect(result.errors.map((e) => e.code)).toContain('passo_deterministico');
   });
 });
 
