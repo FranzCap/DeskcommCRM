@@ -1,6 +1,6 @@
 -- manifest: follow-up sem texto determinístico — action text/template e match_reply viram mensagem/classificação do agente nos grafos gravados, jobs legados perdem corpo pronto e fila B2B perde texto_fixo
 -- ---------------------------------------------------------------------------
--- 9537: ordem do dono (31/dez/2026): nenhum agente manda texto pronto,
+-- 9538: ordem do dono (31/dez/2026): nenhum agente manda texto pronto,
 -- determinístico ou injetado. O runtime já converte legado em turno do
 -- agente; esta migration fecha o DADO para nenhum grafo/job/fila vivos
 -- carregarem corpo enviável sem modelo.

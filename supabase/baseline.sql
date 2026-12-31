@@ -94259,7 +94259,7 @@ revoke execute on function public.sdr_ab_queue_after_update() from public, anon,
 revoke execute on function public.sdr_ab_queue_before_insert() from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------------
--- 9537: ordem do dono (31/dez/2026): nenhum agente manda texto pronto,
+-- 9538: ordem do dono (31/dez/2026): nenhum agente manda texto pronto,
 -- determinístico ou injetado. O runtime já converte legado em turno do
 -- agente; esta migration fecha o DADO para nenhum grafo/job/fila vivos
 -- carregarem corpo enviável sem modelo.
