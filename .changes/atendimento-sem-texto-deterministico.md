@@ -17,3 +17,6 @@ se apresentar com as próprias palavras.
 
 Ação do operador: revisar fluxos migrados — o objetivo herdado do texto
 antigo pode precisar de ajuste fino na tela antes de republicar.
+Rótulo de quem fala (`Nome:` ou nome em negrito sozinho na primeira linha)
+também não abre mais mensagem de agente: o gate `prefixo_de_nome` veta e o
+agente reescreve começando pelo texto.

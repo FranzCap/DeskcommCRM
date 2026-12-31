@@ -811,6 +811,43 @@ export const internalVocabularyGate: Gate = {
 };
 
 /**
+ * Gate de PREFIXO DE NOME — barra a mensagem do agente que abre com rótulo de
+ * quem fala (`Lunyx:`, `*Franz*`, `Franz D Capeleto:`) antes do texto.
+ *
+ * Medido em produção (2026-12-31, tenant 6, follow-up à Dra. Romina): saiu uma
+ * bolha só com `Lunyx:` e depois a mensagem do Franz. Não era assinatura
+ * configurada (0 organizações com `assinatura_mensagens.ia` ligado), nem nome
+ * ou prompt do agente, nem template de disclosure (0 linhas) — o MODELO
+ * escreveu o rótulo e o divisor de bolhas o separou. Nome interno/assinatura
+ * nunca abre mensagem de agente: quem fala se apresenta no texto, com as
+ * próprias palavras. Sem flag de armar de propósito — vale para todo agente,
+ * em todo caminho que passa por esta cadeia (entrada, follow-up, disparo).
+ *
+ * Forma caçada, estreita: a PRIMEIRA linha é só um nome de 1 a 3 palavras
+ * (letras, iniciais maiúsculas), com `:` opcional e negrito opcional, e nada
+ * mais. Título de relatório (`*Relatório do dia — 22/dez*`), lista
+ * (`Horário: 8h às 18h` na mesma linha) e saudação não casam.
+ */
+const PREFIXO_DE_NOME =
+  /^\s*\*?\p{Lu}[\p{L}'’-]*(?:\s+(?:\p{Lu}[\p{L}'’-]*|de|da|do|das|dos)){0,2}\*?\s*:\s*(?:\n|$)|^\s*\*\p{Lu}[\p{L}'-]*(?:\s+(?:\p{Lu}[\p{L}'-]*|de|da|do|das|dos)){0,2}\*\s*(?:\n|$)/u;
+
+export const prefixoDeNomeGate: Gate = {
+  name: 'prefixo_de_nome',
+  evaluate: (ctx) => {
+    if (!PREFIXO_DE_NOME.test(ctx.body)) return { pass: true };
+    return {
+      pass: false,
+      code: 'name_prefix_leak',
+      reason:
+        'a mensagem abre com rótulo de quem fala (nome seguido de dois-pontos ou nome em ' +
+        'negrito sozinho na primeira linha). Nome interno e assinatura nunca abrem mensagem ' +
+        'de agente: reescreva começando direto pelo texto, apresentando-se na frase se precisar.',
+      detail: { leaked_kind: 'prefixo_de_nome' },
+    };
+  },
+};
+
+/**
  * Gate de AFIRMAÇÃO CLÍNICA — barra a mensagem em que o assistente diz o que a pessoa
  * tem, indica remédio ou dose, garante resultado ou afirma que uma lesão é câncer. Só
  * arma quando a organização ligou a camada `afirmacao_clinica` e o corpo é do modelo
@@ -1378,11 +1415,13 @@ const spinningGate: Gate = {
 // dia+horário escrito ao cliente só sai se uma ferramenta de agenda o devolveu neste turno.
 // v13: insere `concessaoSemLastroGate` entre `promise` e `semantic_promise` — valor afirmado
 // como condição da empresa que só aparece do lado do cliente. Desarmado por default.
+// v15: insere `prefixoDeNomeGate` logo depois do `internal_vocabulary` — rótulo de quem
+// fala (`Lunyx:` medido em produção 2026-12-31) nunca abre mensagem de agente, sem flag.
 // v14 (#4590): insere `tetoDeRespostasGate` entre `messaging_window` e `spinning` — N respostas
 // automáticas por CONVERSA numa janela. Fecha o pingue-pongue entre dois robôs (216 respostas em
 // 1 h para o mesmo contato), que nenhum gate de conteúdo pega porque cada resposta isolada é
 // legítima. Armado só pelo turno de entrada; disparo e follow-up não entram na conta.
-export const BEFORE_SEND_CHAIN_VERSION = 14;
+export const BEFORE_SEND_CHAIN_VERSION = 15;
 
 /**
  * Gate 6.3 — CONFERÊNCIA DE FATO (#2231): a afirmação de FATO da resposta
@@ -1433,6 +1472,8 @@ export const factualClaimGate: Gate = {
  *   (6.5) case_promise — anti-alucinação de casos humanos (spec 15 §10.2, Wave 4);
  *   (6.7) internal_vocabulary — vazamento de vocabulário interno ao cliente (doutrina
  *         `separacao-fala-e-operacao.md`); antes do disclosure porque ele pode emendar o corpo;
+ *   (6.75) prefixo_de_nome — rótulo de quem fala abrindo a mensagem do agente; sem flag,
+ *         todo agente, todo caminho desta cadeia;
  *   (6.8) clinical_claim — diagnóstico, prescrição, promessa de resultado ou afirmação de
  *         câncer escritos pelo modelo; só arma com a camada `afirmacao_clinica` ligada;
  *   (6.9) agenda_stall — "vou verificar/confirmar horário" sem ter chamado a ferramenta de
@@ -1456,6 +1497,7 @@ export const BEFORE_SEND_GATES: readonly Gate[] = [
   factualClaimGate,
   casePromiseGate,
   internalVocabularyGate,
+  prefixoDeNomeGate,
   clinicalClaimGate,
   commercialRestrictionGate,
   agendaStallGate,
