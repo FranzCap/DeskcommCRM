@@ -40,7 +40,7 @@ function conversa(sobrescreve: Partial<ConversaEmHandoff> = {}): ConversaEmHando
     assignee_kind: "user",
     assigned_to_user_id: null,
     assigned_at: null,
-    bot_silenced_until: "infinity",
+    bot_silenced_until: null,
     last_handoff_at: min(90),
     last_outbound_at: null,
     status_changed_at: min(90),
@@ -188,6 +188,23 @@ describe("avaliarDevolucao — quem vence", () => {
     expect(avaliarDevolucao(c, selecao(60))).toEqual({
       devolver: false,
       motivo: "nao_esta_com_humano",
+    });
+  });
+
+  it("trava 'infinity' NUNCA vence por prazo — manual só solta por #on/botão (30/dez/2026)", () => {
+    const c = conversa({ bot_silenced_until: "infinity", last_handoff_at: min(500) });
+    expect(avaliarDevolucao(c, selecao(60))).toEqual({
+      devolver: false,
+      motivo: "trava_humana_ativa",
+    });
+    expect(selecionarVencidas([c], selecao(60))).toEqual([]);
+  });
+
+  it("contato com trava humana (force_human) também nunca vence por prazo", () => {
+    const c = conversa({ contato_trava_humano: true, last_handoff_at: min(500) });
+    expect(avaliarDevolucao(c, selecao(60))).toEqual({
+      devolver: false,
+      motivo: "trava_humana_ativa",
     });
   });
 

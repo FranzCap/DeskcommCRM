@@ -54,7 +54,7 @@ export type ResultadoDoDestrave =
   | { destravou: false; motivo: MotivoSemDestrave };
 
 const COLUNAS_DA_CONVERSA =
-  "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, metadata";
+  "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, metadata, contato_trava_humano";
 
 export async function tentarDestravarHandoffVencido(
   db: Queryable,

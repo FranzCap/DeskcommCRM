@@ -335,7 +335,8 @@ describe("Ciclo de vida institucional (PR 02)", () => {
           assignee_kind: "user",
           assigned_to_user_id: "u-1",
           assigned_at: "2026-11-25T10:00:00.000Z",
-          bot_silenced_until: "infinity",
+          // Dono humano SEM trava: 'infinity' nunca vence por prazo (30/dez/2026).
+          bot_silenced_until: null,
           last_handoff_at: "2026-11-25T10:00:00.000Z",
           last_outbound_at: null,
           status_changed_at: "2026-11-25T10:00:00.000Z",

@@ -385,7 +385,15 @@ describe("devolver o atendimento ao agente", () => {
   it("devolução automática (prazo vencido): o rastro diz que foi o prazo, não uma pessoa", async () => {
     const cap = novaCaptura();
     const cron: Actor = { type: "webhook_source", id: "cron:handoff-devolucao" };
-    const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, { automatica: { minutos: 60 } });
+    const res = await retomar(
+      cenarioComAtendimentoHumano({
+        conversa: conversaPassadaAHumano({ bot_silenced_until: null }),
+        contato: { id: CONTATO, ai_opt_out: false, force_human: false },
+      }),
+      cap,
+      cron,
+      { automatica: { minutos: 60 } },
+    );
     expect(res.ok).toBe(true);
 
     // A autorização do contato entra como REGRA DE AUTOMAÇÃO, não como
@@ -525,7 +533,13 @@ describe("devolver o atendimento ao agente", () => {
 
   it("cron, conversa com dono: solta pelo release que confere dono E relógio sob o lock", async () => {
     const cap = novaCaptura();
-    const res = await retomarPeloCron(cenarioComAtendimentoHumano(), cap);
+    const res = await retomarPeloCron(
+      cenarioComAtendimentoHumano({
+        conversa: conversaPassadaAHumano({ bot_silenced_until: null }),
+        contato: { id: CONTATO, ai_opt_out: false, force_human: false },
+      }),
+      cap,
+    );
     expect(res.ok).toBe(true);
     expect(cap.rpc.filter((r) => r.fn.startsWith("fn_conversation_"))).toEqual([
       {
@@ -544,8 +558,9 @@ describe("devolver o atendimento ao agente", () => {
     const cap = novaCaptura();
     const res = await retomarPeloCron(
       cenarioComAtendimentoHumano({
+        conversa: conversaPassadaAHumano({ bot_silenced_until: null }),
         respostaDepoisDoCorte: true,
-        contato: { id: CONTATO, ai_opt_out: false, force_human: true },
+        contato: { id: CONTATO, ai_opt_out: false, force_human: false },
       }),
       cap,
     );
@@ -555,12 +570,15 @@ describe("devolver o atendimento ao agente", () => {
     expect(cap.rpc.some((r) => r.fn === "emit_event")).toBe(false);
     expect(cap.updates.filter((u) => u.tabela === "contacts")).toEqual([
       { tabela: "contacts", valores: { force_human: false } },
-      { tabela: "contacts", valores: { force_human: true } },
     ]);
   });
 
   it("cron, conversa sem dono: o relógio vai no UPDATE da devolução, e resposta depois do corte o recusa", async () => {
-    const semDono = conversaPassadaAHumano({ assigned_to_user_id: null, assignee_kind: null });
+    const semDono = conversaPassadaAHumano({
+      assigned_to_user_id: null,
+      assignee_kind: "user",
+      bot_silenced_until: null,
+    });
     const cap = novaCaptura();
     const res = await retomarPeloCron(cenarioComAtendimentoHumano({ conversa: semDono, respostaDepoisDoCorte: true }), cap);
     expect(res).toMatchObject({ ok: false, erro: "assignment_conflict" });
@@ -645,6 +663,37 @@ describe("devolver o atendimento ao agente", () => {
     if (!res.ok) expect(res.erro).toBe("contato_sempre_humano");
     expect(cap.updates).toEqual([]);
     expect(cap.rpc).toEqual([]);
+  });
+
+  it("AUTOMÁTICO não libera trava 'infinity' — recusa sem tocar em nada (30/dez/2026)", async () => {
+    const cap = novaCaptura();
+    const cron: Actor = { type: "webhook_source", id: "cron:handoff-devolucao" };
+    const res = await retomar(cenarioComAtendimentoHumano(), cap, cron, {
+      automatica: { minutos: 60 },
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.erro).toBe("trava_humana_ativa");
+    expect(cap.updates).toEqual([]);
+    expect(cap.inserts).toEqual([]);
+    expect(cap.rpc).toEqual([]);
+  });
+
+  it("AUTOMÁTICO não limpa force_human — e o manual (#on/botão) continua liberando", async () => {
+    const capAuto = novaCaptura();
+    const cron: Actor = { type: "webhook_source", id: "cron:handoff-devolucao" };
+    const cenario = () =>
+      cenarioComAtendimentoHumano({
+        conversa: conversaPassadaAHumano({ bot_silenced_until: null }),
+        contato: { id: CONTATO, ai_opt_out: false, force_human: true },
+      });
+    const auto = await retomar(cenario(), capAuto, cron, { automatica: { minutos: 60 } });
+    expect(auto.ok).toBe(false);
+    if (!auto.ok) expect(auto.erro).toBe("trava_humana_ativa");
+    expect(capAuto.updates).toEqual([]);
+
+    const capManual = novaCaptura();
+    const manual = await retomar(cenario(), capManual);
+    expect(manual.ok).toBe(true);
   });
 
   it("contato SEM a trava permanente continua sendo devolvido — o controle do mesmo cenário", async () => {
@@ -782,7 +831,14 @@ describe("a marca da retomada e a classificação da IA", () => {
   it("a devolução automática também marca — por `automatica` — e NÃO limpa a classificação", async () => {
     limparSetor.mockReset();
     const cap = novaCaptura();
-    await retomarComo(cenarioComAtendimentoHumano(), cap, { origem: { automatica: { minutos: 60 } } });
+    await retomarComo(
+      cenarioComAtendimentoHumano({
+        conversa: conversaPassadaAHumano({ bot_silenced_until: null }),
+        contato: { id: CONTATO, ai_opt_out: false, force_human: false },
+      }),
+      cap,
+      { origem: { automatica: { minutos: 60 } } },
+    );
     const metadata = cap.updates.find((u) => u.tabela === "conversations")?.valores.metadata as Record<
       string,
       unknown

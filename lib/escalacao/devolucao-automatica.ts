@@ -43,6 +43,12 @@
  *   `atendimento-manual.ts`): tem prazo próprio e vence sozinha. Aqui só entra
  *   quem está com humano de forma durável: `'infinity'`, `assignee_kind='user'`
  *   ou `assigned_to_user_id` preenchido.
+ * - **Trava humana ativa** (`bot_silenced_until = 'infinity'` ou
+ *   `contato_trava_humano`): NUNCA volta sozinha, nem vencido o prazo. Quem
+ *   respondeu manual pelo celular ou assumiu com trava durável só solta por
+ *   gesto da pessoa (`#on` pelo celular ou "devolver ao automático" na tela).
+ *   Medido em 30/dez/2026: manual às 16:55, retomada automática às 18:00
+ *   liberou o `infinity` e a IA falou por cima do dono às 18:01.
  * - **Conversa no modo "IA com o dono"** (#3967): ali a IA responde de
  *   propósito sem soltar o dono, então o "sinal humano" que este prazo espera
  *   nunca vem. Devolver seria justamente soltar quem ligou o modo para não
@@ -108,6 +114,12 @@ export interface ConversaEmHandoff {
    * devolver ao agente uma conversa que alguém ligou para a IA acompanhar.
    */
   metadata: unknown;
+  /**
+   * `conversations.contato_trava_humano` (= `contacts.force_human OR is_blocked`,
+   * mantida por gatilho). Trava ativa = automático nunca devolve. Opcional no
+   * tipo para construtores antigos; cron e destrava-no-turno selecionam a coluna.
+   */
+  contato_trava_humano?: boolean | null;
 }
 
 /**
@@ -211,6 +223,7 @@ export interface Selecao {
 
 export type MotivoDeNaoDevolver =
   | "sem_prazo"
+  | "trava_humana_ativa"
   | "ia_com_dono"
   | "nao_esta_com_humano"
   | "status_nao_devolvivel"
@@ -235,6 +248,14 @@ export function avaliarDevolucao(
   // modo para não soltá-lo. Sem dono, o modo é inerte: a conversa segue a régua
   // de sempre (e pode voltar ao rodízio como qualquer outra).
   if (emModoIaComDono(c)) return { devolver: false, motivo: "ia_com_dono" };
+  // TRAVA HUMANA ATIVA NUNCA VENCE POR PRAZO (30/dez/2026): `infinity` é a
+  // pausa durável de quem respondeu manual/assumiu, e `contato_trava_humano`
+  // é o `force_human` do contato. Prazo nenhum libera os dois — só `#on` pelo
+  // celular ou o botão "devolver ao automático". O automático só devolve dono
+  // humano SEM trava (silêncio finito/nulo e contato destravado).
+  if (c.bot_silenced_until === "infinity" || c.contato_trava_humano === true) {
+    return { devolver: false, motivo: "trava_humana_ativa" };
+  }
   if (!estaComHumanoDuravel(c)) return { devolver: false, motivo: "nao_esta_com_humano" };
   if (!STATUS_DEVOLVIVEIS.has(c.status ?? "")) {
     return { devolver: false, motivo: "status_nao_devolvivel" };

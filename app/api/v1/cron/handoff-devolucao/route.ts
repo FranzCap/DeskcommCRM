@@ -177,7 +177,7 @@ export async function devolverHandoffsVencidos(
   const { data, error } = await admin
     .from("conversations")
     .select(
-      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, metadata",
+      "id, organization_id, channel_session_id, status, assignee_kind, assigned_to_user_id, assigned_at, bot_silenced_until, last_handoff_at, last_outbound_at, status_changed_at, metadata, contato_trava_humano",
     )
     .in("organization_id", orgIds)
     .in("status", ["open", "pending", "claimed", "ai_handling"])
@@ -243,6 +243,16 @@ export async function devolverHandoffsVencidos(
     // cron reclamar a cada tick para sempre sobre um estado que a operação
     // pediu; não registrar nada esconderia a recusa — então ela vira linha de
     // log próprio e o shape do retorno fica igual.
+    if (r.erro === "trava_humana_ativa") {
+      // Trava manual/durável (`infinity`/`force_human`) nunca vence por prazo:
+      // recusa esperada da corrida, não falha da rodada.
+      logger.info("[handoff-devolucao] devolução recusada: trava humana ativa", {
+        conversation_id: conversa.id,
+        organization_id: conversa.organization_id,
+        requestId,
+      });
+      continue;
+    }
     if (r.erro === "contato_sempre_humano") {
       logger.info("[handoff-devolucao] devolução recusada: contato é sempre atendimento humano", {
         conversation_id: conversa.id,
