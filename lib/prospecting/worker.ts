@@ -63,7 +63,11 @@ import {
   TETO_DIARIO_DE_MIDIA_POR_NUMERO,
 } from "./midia-da-abordagem";
 import { OrgNaoOperanteError } from "@/lib/organizacao/operante";
-import { processarItemFilaB2BNoTick, varrerFollowUpsVencidosFilaB2B } from "./fila-b2b-store";
+import {
+  processarItemFilaB2BNoTick,
+  varrerFollowUpsVencidosFilaB2B,
+  varrerItensAntigosFilaB2B,
+} from "./fila-b2b-store";
 import {
   withProspectingLock,
   synchronizeSearch,
@@ -972,6 +976,23 @@ export function confereWhatsapp(
 }
 
 export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requestId?: string) {
+  // FILA SÓ DE LEAD NOVO (dono, 31/dez/2026): a varredura de lead antigo
+  // roda no tick GLOBAL, antes da seleção de organizações — item de org
+  // pausada/sem campanha também expira, fora da janela e sem sessão.
+  // Falha da varredura não para a prospecção: loga e segue.
+  try {
+    const varredura = await varrerItensAntigosFilaB2B(
+      pool,
+      requestId ?? randomUUID(),
+    );
+    if (varredura.cancelados > 0 || varredura.candidatosDescartados > 0) {
+      logger.info("[prospecting] lead antigo fora da fila", varredura);
+    }
+  } catch (error) {
+    logger.error("[prospecting] varredura de lead antigo falhou", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   // Organização parada (suspensa, redigida, arquivada) não prospecta: a busca é
   // paga e a abordagem sai para fora. O corte é no SQL, antes do `limit 20`:
   // a ordem é `min(updated_at)`, e a org pulada nunca toca `updated_at` —

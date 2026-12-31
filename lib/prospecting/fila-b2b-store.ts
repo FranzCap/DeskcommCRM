@@ -26,6 +26,9 @@ import {
   calcularProximoEnvioNaJanela,
   calcularFollowUpNaJanela,
   DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP,
+  MOTIVO_LEAD_ANTIGO,
+  VALIDADE_ABORDAGEM_DIAS,
+  itemAbordagemExpirado,
   garantirMinutoESegundoDiferentes,
   type ChannelKnobsJanela,
   type OrigemFilaB2B,
@@ -438,9 +441,9 @@ export async function enfileirarItemFilaB2B(
 
   // CHECAGEM NA INGESTÃO (H2O, Parte 4): telefone sem WhatsApp nem entra
   // na fila — recusado aqui, ANTES da transação, sem base legal e sem item.
-  // Decisão de produto: recusar, não criar como bloqueado/descartado — o
-  // lead sem WhatsApp não é um lead perdido, é um dado que o Caio valida
-  // (o fixo pode ter WhatsApp Business; só a pergunta ao canal diz).
+  // Decisão do dono (31/dez/2026): número sem WhatsApp é perdido
+  // definitivo. Recusa o item E avisa a FraLib pela ponte (lost +
+  // descartado) para o card não ficar pendente_wpp para sempre.
   // Fail-open: sem contato, sem telefone, sem sessão ou com a consulta
   // indisponível, o item segue como antes.
   if (input.contactId && input.channelSessionId) {
@@ -460,6 +463,12 @@ export async function enfileirarItemFilaB2B(
         duracao_ms: Date.now() - startedAt,
         status: "rejected_sem_whatsapp",
       });
+      void notificarEventoDaPonte(
+        pool,
+        input.organizationId,
+        { crmLeadId: input.leadId, contactId: input.contactId },
+        { tipo: "numero_sem_whatsapp" },
+      ).catch(() => {});
       return { created: false, queueItemId: null, legalBasisId: null, reason: "sem_whatsapp" };
     }
   }
@@ -1356,6 +1365,67 @@ export async function revogarBaseLegalPorOptOut(
   }
 }
 
+/**
+ * VARREDURA GLOBAL DE LEAD ANTIGO (dono, 31/dez/2026): fila só de lead
+ * novo, em TODOS os tenants. Item de abordagem inicial `pending` há
+ * mais que a validade, sem envio, sai como perdido antigo: cancela
+ * guardado (só `pending` sem external_id — item reservado é barrado na
+ * validação do envio), grava motivo e evento, e rotaciona a
+ * idempotency_key para um site regenerado do mesmo lead poder renascer
+ * na fila. Não envia nada, não revoga base legal (não é opt-out) e não
+ * depende de campanha rodando, janela ou sessão: roda no tick global
+ * antes da seleção de organizações, em lote limitado.
+ * A lista clássica (`prospecting_candidates` new/queued antiga) segue
+ * a mesma validade: vira `skipped` com o mesmo motivo.
+ */
+export async function varrerItensAntigosFilaB2B(
+  pool: pg.Pool,
+  requestId: string,
+  limite = 200,
+): Promise<{ cancelados: number; candidatosDescartados: number }> {
+  const corte = `now() - interval '${VALIDADE_ABORDAGEM_DIAS} days'`;
+  const cancelados = await pool.query<{ id: string; organization_id: string }>(
+    `WITH antigos AS (
+       SELECT id FROM public.prospecting_queue_items
+        WHERE status = 'pending'
+          AND finalidade = 'abordagem_inicial'
+          AND external_id IS NULL
+          AND created_at < ${corte}
+        ORDER BY created_at ASC
+        LIMIT $1
+        FOR UPDATE SKIP LOCKED
+     )
+     UPDATE public.prospecting_queue_items q
+        SET status = 'cancelled',
+            last_error = $2,
+            idempotency_key = q.idempotency_key || ':cancelado:' || q.id::text,
+            updated_at = now()
+       FROM antigos a
+      WHERE q.id = a.id AND q.status = 'pending'
+      RETURNING q.id, q.organization_id`,
+    [limite, MOTIVO_LEAD_ANTIGO],
+  );
+  for (const row of cancelados.rows) {
+    await pool.query(
+      `INSERT INTO public.prospecting_queue_events
+         (organization_id, queue_item_id, event_type, request_id, payload)
+       VALUES ($1, $2, 'cancelled', $3, $4::jsonb)`,
+      [row.organization_id, row.id, requestId,
+       JSON.stringify({ motivo: MOTIVO_LEAD_ANTIGO })],
+    );
+  }
+  const candidatos = await pool.query(
+    `UPDATE public.prospecting_candidates
+        SET status = 'skipped', error = $1, updated_at = now()
+      WHERE status IN ('new', 'queued') AND created_at < ${corte}`,
+    [MOTIVO_LEAD_ANTIGO],
+  );
+  return {
+    cancelados: cancelados.rowCount ?? 0,
+    candidatosDescartados: candidatos.rowCount ?? 0,
+  };
+}
+
 export async function marcarStatusFilaB2B(
   pool: pg.Pool,
   organizationId: string,
@@ -1424,6 +1494,12 @@ export async function validarEnvioItemFilaB2B(
   db: ReturnType<typeof createAdminClient>,
   item: ReservedQueueItem,
 ): Promise<void> {
+  // FILA SÓ DE LEAD NOVO (dono, 31/dez/2026): abordagem inicial que
+  // esperou mais que a validade não sai atrasada — cancela como
+  // perdido antigo (o catch do tick traduz, igual follow-up perdido).
+  if (item.finalidade === "abordagem_inicial" && itemAbordagemExpirado(item.created_at)) {
+    throw new ProspectingError(MOTIVO_LEAD_ANTIGO, 409, "candidato");
+  }
   if (!item.campaign_id || !item.contact_id || !item.conversation_id || !item.channel_session_id) {
     throw new ProspectingError("dados_de_envio_incompletos", 409);
   }
@@ -2260,7 +2336,9 @@ export async function processarItemFilaB2BNoTick(
       }
       if (
         err instanceof ProspectingError &&
-        (err.message === "followup_respondido" || err.message === "followup_lead_perdido")
+        (err.message === "followup_respondido" ||
+          err.message === "followup_lead_perdido" ||
+          err.message === MOTIVO_LEAD_ANTIGO)
       ) {
         // O lead respondeu (ou foi marcado perdido): o follow-up está obsoleto
         // e é CANCELADO, não falho — e não é erro do tick: retorna, sem relançar.

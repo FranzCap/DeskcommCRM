@@ -75,6 +75,30 @@ export function resolverAgenteDaFila(
   return agentePorOrigem(origin);
 }
 
+/**
+ * VALIDADE DA ABORDAGEM (dono, 31/dez/2026): fila só de lead novo.
+ * Item de abordagem inicial esperando mais de 7 dias sem envio sai da
+ * fila como perdido antigo — não aborda atrasado nem prende lead novo
+ * atrás dele. Com teto de 15/dia e janela seg-sáb, 7 dias são 5 dias
+ * de janela e até 75 vagas: fila saudável drena muito antes. A régua
+ * é o `created_at` do item (quando entrou na fila esperando abordagem).
+ * Follow-up não expira por esta regra: quem já foi abordado segue a
+ * cadência dele. Número sem WhatsApp é perdido definitivo em outro
+ * ponto (ingestão/envio), nunca regenera nem reaborda.
+ */
+export const VALIDADE_ABORDAGEM_DIAS = 7;
+export const MOTIVO_LEAD_ANTIGO = "lead_antigo_perdido";
+
+export function itemAbordagemExpirado(
+  criadoEm: string | Date | null | undefined,
+  agora: Date = new Date(),
+): boolean {
+  if (!criadoEm) return false;
+  const nasceu = new Date(criadoEm).getTime();
+  if (!Number.isFinite(nasceu)) return false;
+  return agora.getTime() - nasceu > VALIDADE_ABORDAGEM_DIAS * 24 * 3600_000;
+}
+
 /** Finalidade do item da fila: primeira abordagem ou follow-up dela. */
 export type FinalidadeFilaB2B = "abordagem_inicial" | "followup";
 

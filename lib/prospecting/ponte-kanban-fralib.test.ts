@@ -103,9 +103,10 @@ describe("mapearEventoParaStage", () => {
     expect(mapearEventoParaStage({ tipo: "avanço_do_lead_state", passo: "lost" })).toBeNull();
     expect(mapearEventoParaStage({ tipo: "avanço_do_lead_state", passo: "contacted" })).toBeNull();
   });
-  it("número sem WhatsApp (H2O, Parte 5) → sem_whatsapp", () => {
+  it("número sem WhatsApp → lost + descartado (perdido definitivo)", () => {
     expect(mapearEventoParaStage({ tipo: "numero_sem_whatsapp" })).toEqual({
-      stage: "sem_whatsapp",
+      stage: "lost",
+      status: "descartado",
     });
   });
 });
@@ -254,7 +255,7 @@ describe("notificarEventoDaPonte", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("numero_sem_whatsapp (H2O, Parte 5) → POST sem_whatsapp com o vínculo", async () => {
+  it("numero_sem_whatsapp → POST lost+descartado com o vínculo", async () => {
     const fetchImpl = vi.fn(async () => ({ ok: true, status: 200 }) as Response);
     const pool = poolCom((sql) => {
       if (sql.includes("fila_b2b_tenant_id")) return [{ fila_b2b_tenant_id: 2 }];
@@ -277,7 +278,11 @@ describe("notificarEventoDaPonte", () => {
     expect(fetchImpl).toHaveBeenCalledOnce();
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://fralib.test/api/leads/42/sdr-stage");
-    expect(JSON.parse(String(init.body))).toEqual({ tenant_id: 2, sdr_stage: "sem_whatsapp" });
+    expect(JSON.parse(String(init.body))).toEqual({
+      tenant_id: 2,
+      sdr_stage: "lost",
+      status: "descartado",
+    });
   });
 
   it("422 da FraLib (vocabulário ainda sem sem_whatsapp) → falha_http, nunca exceção", async () => {

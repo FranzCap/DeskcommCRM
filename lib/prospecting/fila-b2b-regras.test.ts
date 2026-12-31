@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  itemAbordagemExpirado,
   resolverAgenteDaFila,
+  VALIDADE_ABORDAGEM_DIAS,
   type OrigemFilaB2B,
 } from "./fila-b2b-regras";
 
@@ -30,5 +32,21 @@ describe("resolverAgenteDaFila", () => {
 
   it("origem sem entrada no mapa → null (fail-closed)", () => {
     expect(resolverAgenteDaFila(null, "boas_vindas" as OrigemFilaB2B)).toBeNull();
+  });
+});
+
+
+describe("itemAbordagemExpirado — fila só de lead novo", () => {
+  const agora = new Date("2026-12-31T21:00:00Z");
+  it("validade é 7 dias", () => {
+    expect(VALIDADE_ABORDAGEM_DIAS).toBe(7);
+  });
+  it("item de ontem não expirou; item de 8 dias expirou", () => {
+    expect(itemAbordagemExpirado("2026-12-30T21:00:00Z", agora)).toBe(false);
+    expect(itemAbordagemExpirado("2026-12-23T20:59:00Z", agora)).toBe(true);
+  });
+  it("sem data não expira por chute", () => {
+    expect(itemAbordagemExpirado(null, agora)).toBe(false);
+    expect(itemAbordagemExpirado("lixo", agora)).toBe(false);
   });
 });

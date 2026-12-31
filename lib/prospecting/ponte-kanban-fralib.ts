@@ -103,9 +103,9 @@ export interface StageParaEvento {
  * - opt-out explícito do lead → `lost` + status `descartado` (decisão: opt-out
  *   vai para PERDIDOS);
  * - handoff → `handoff`.
- * - envio falhou por número sem WhatsApp → `sem_whatsapp` (H2O, Parte 5).
- *   O stage só é aceito pela FraLib depois da PR do vocabulário no
- *   fralib-core; até lá a FraLib devolve 422 e a ponte só registra e segue.
+ * - número sem WhatsApp → `lost` + status `descartado` (dono,
+ *   31/dez/2026): perdido definitivo, nunca regenera nem reaborda o
+ *   mesmo número.
  * Evento sem stage correspondente → `null` (nada a notificar).
  */
 export function mapearEventoParaStage(evento: EventoDaPonte): StageParaEvento | null {
@@ -122,7 +122,7 @@ export function mapearEventoParaStage(evento: EventoDaPonte): StageParaEvento | 
     case "handoff":
       return { stage: "handoff" };
     case "numero_sem_whatsapp":
-      return { stage: "sem_whatsapp" };
+      return { stage: "lost", status: "descartado" };
   }
 }
 
