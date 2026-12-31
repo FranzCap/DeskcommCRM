@@ -47,7 +47,6 @@ import {
 import type { FinalidadeFilaB2B } from "./fila-b2b-regras";
 import { varianteDoPrompt } from "./experimento-sdr";
 import {
-  aberturaSdr,
   blocoDoAngulo,
   dividirEmBolhas,
   fatosDoBrief,
@@ -186,6 +185,9 @@ export async function lerDadosDoLeadParaAbordagem(
     const camposDoNegocio: { label: string; valor: string }[] = [];
     for (const campo of liberados) {
       if (campo.key === "concorrente" || campo.key === "tem_site") continue;
+      // Nota 0 / 0 avaliações é ausência de dado da fonte, nunca fato citável.
+      if (campo.key === "avaliacao" && fatosDoBrief(custom).nota === null) continue;
+      if (campo.key === "qtd_avaliacoes" && fatosDoBrief(custom).avaliacoes === null) continue;
       const valor = valorLegivel(campo, custom[campo.key]);
       if (valor !== null) camposDoNegocio.push({ label: campo.label, valor });
     }
@@ -402,43 +404,6 @@ export async function gerarAbordagemDaFila(
   }
 
   const variante = varianteDoPrompt(agent.systemPrompt);
-  // ABERTURA DO ROTEIRO (dono 22/dez): fato real primeiro, uma bolha só,
-  // texto do código, sem modelo e sem pitch de site/link/preço.
-  if (ehSdr && input.finalidade !== "followup") {
-    const empresa = input.indicacao?.empresa ?? dados.nomeEmpresa;
-    const textoAbertura = aberturaSdr(
-      empresa,
-      input.indicacao?.indicado_por_nome,
-      input.indicacao?.nome_indicado,
-      { ...dados.fatos, empresa },
-    );
-    const fatosCitados = tiposFatoCitados(textoAbertura, empresa, dados.fatos);
-    const agoraAbertura = new Date().toISOString();
-    return {
-      ok: true,
-      texto: textoAbertura,
-      anguloPatch: {
-        estado: 0,
-        abertura_em: agoraAbertura,
-        variante_sdr: variante,
-        ...(fatosCitados.length > 0
-          ? { fato_citado_em: agoraAbertura, fatos_citados: fatosCitados }
-          : {}),
-        ...(input.indicacao
-          ? {
-              indicado_por: input.indicacao.indicado_por_nome,
-              ...(input.indicacao.nome_indicado
-                ? {
-                    nome_indicado: input.indicacao.nome_indicado,
-                    dono_nome: input.indicacao.nome_indicado,
-                  }
-                : {}),
-              empresa_indicacao: input.indicacao.empresa,
-            }
-          : {}),
-      },
-    };
-  }
 
   // O bloco "CONFIGURACAO DO TENANT" e o nome template já vêm aplicados pelo
   // `loadPublishedAgentConfigById` — aqui só entra quando o loader não os
@@ -625,6 +590,32 @@ export async function gerarAbordagemDaFila(
           ...(candidato.includes(ctx.fatos.siteUrl ?? "\0") ? { link_enviado_em: agoraIso } : {}),
           ...(ctx.objecaoSuave ? { objecao_contornada_em: agoraIso } : {}),
         }
-      : { estado: 0 };
+      : {
+          estado: 0,
+          abertura_em: agoraIso,
+          variante_sdr: variante,
+          ...(() => {
+            const citados = tiposFatoCitados(
+              candidato,
+              input.indicacao?.empresa ?? dados.nomeEmpresa,
+              dados.fatos,
+            );
+            return citados.length > 0
+              ? { fato_citado_em: agoraIso, fatos_citados: citados }
+              : {};
+          })(),
+          ...(input.indicacao
+            ? {
+                indicado_por: input.indicacao.indicado_por_nome,
+                ...(input.indicacao.nome_indicado
+                  ? {
+                      nome_indicado: input.indicacao.nome_indicado,
+                      dono_nome: input.indicacao.nome_indicado,
+                    }
+                  : {}),
+                empresa_indicacao: input.indicacao.empresa,
+              }
+            : {}),
+        };
   return { ok: true, texto: candidato, anguloPatch };
 }

@@ -207,7 +207,7 @@ export interface EnqueueFilaB2BInput {
   indicacao?: Record<string, unknown> | null;
   /** Chave de idempotência explícita — a indicação usa a determinística `indicacao:{tenant}:{lead}:{telefone}`. */
   idempotencyKey?: string | null;
-  /** Fila única (PR 4): texto autoral do nó action/text do fluxo. Presente = o tick envia este texto, sem gerar via agente. */
+  /** Legado do fluxo: aceito por compatibilidade, nunca gravado/enviado/injetado. Quem escreve é o agente. */
   textoFixo?: string | null;
   followupEnrollmentId?: string | null;
   followupNodeId?: string | null;
@@ -410,10 +410,7 @@ export async function enfileirarItemFilaB2B(
     contactId: input.contactId ?? null,
     leadId: input.leadId,
   });
-  // Texto fixo do fluxo não precisa de agente para ESCREVER (só como ator do
-  // envio): se a origem não resolve agente, o agentId do chamador (fonte de
-  // fila/campanha) vale em vez de recusar o item.
-  const agentId = alocacao.agentId ?? (input.textoFixo ? (input.agentId ?? null) : null);
+  const agentId = alocacao.agentId;
   const varianteSdr = alocacao.variante;
   if (agentId === null) {
     logger.warn("[fila-b2b] origem sem agente; item recusado", {
@@ -618,7 +615,7 @@ export async function enfileirarItemFilaB2B(
         idempotencyKey,
         input.nextSendAt ? input.nextSendAt.toISOString() : null,
         input.indicacao ? JSON.stringify(input.indicacao) : null,
-        input.textoFixo ?? null,
+        null, // texto_fixo legado nunca vira corpo enviável
         input.followupEnrollmentId ?? null,
         input.followupNodeId ?? null,
       ],
@@ -1717,23 +1714,21 @@ export async function processarItemFilaB2BNoTick(
       // na campanha, cai para o mapa fixo por origem. O agent_id gravado no
       // item NÃO decide — os itens antigos carregam o 22222222 e se curam
       // sozinhos na próxima tentativa, sem conserto de dados.
-      // FILA ÚNICA (PR 4): item com texto fixo não precisa de agente para
-      // escrever nem das leituras do brief — o agente gravado no item (o da
-      // campanha, resolvido no enqueue) é o ator do envio.
-      const textoFixo = item.texto_fixo?.trim() ? item.texto_fixo : null;
-      const configCampanha =
-        !textoFixo && item.campaign_id
-          ? await lerConfigAgenteDaCampanha(pool, organizationId, item.campaign_id)
-          : { agentId: null, experimento: null };
+      // Atendimento é do agente (dono, 31/dez): `texto_fixo` legado/fluxo
+      // nunca é enviado nem injetado no brief. Ele só marca que houve um
+      // toque agendado; quem escreve é o agente da campanha, na hora.
+      const configCampanha = await lerConfigAgenteDaCampanha(
+        pool,
+        organizationId,
+        item.campaign_id,
+      );
       const agenteDaCampanha = configCampanha.agentId;
       const agenteResolvido = resolverAgenteDaFila(agenteDaCampanha, item.origin);
-      const agentId = textoFixo
-        ? (item.agent_id ?? agenteResolvido)
-        : agenteDoTick({
-            agenteGravado: item.agent_id,
-            agenteResolvido,
-            experimento: configCampanha.experimento,
-          });
+      const agentId = agenteDoTick({
+        agenteGravado: item.agent_id,
+        agenteResolvido,
+        experimento: configCampanha.experimento,
+      });
       if (agentId === null) {
         await marcarStatusFilaB2B(pool, organizationId, item.id, "failed", requestId, {
           erro: "origem_sem_agente",
@@ -1781,46 +1776,39 @@ export async function processarItemFilaB2BNoTick(
         return { processed: false, queueItemId: item.id, reason: "teto_diario_atingido" };
       }
 
-      // A MENSAGEM É ESCRITA PELO AGENTE NA HORA (rewire) — EXCEÇÃO
-      // DECLARADA (fila única, PR 4): item com `texto_fixo` (nó action/text
-      // do fluxo) envia o texto autoral do fluxo, sem modelo, sem agente
-      // publicado e sem as leituras do brief. O texto NÃO passa pelo strip
-      // de URL do texto gerado: é do dono do fluxo e pode citar link.
-      // Item sem texto fixo: se o modelo falhar, volta para pending e tenta
-      // em 15 min — nunca cai para o fallback genérico.
+      // A MENSAGEM É ESCRITA PELO AGENTE NA HORA, sempre. Sem modelo/API,
+      // nada sai: o item volta para pending e tenta em 15 min.
       const primeiraMensagem =
-        !textoFixo && item.finalidade === "followup"
+        item.finalidade === "followup"
           ? await lerUltimaMensagemEnviada(pool, organizationId, item.conversation_id)
           : null;
       // Item indicado: o brief leva quem passou, de qual empresa e quem foi
       // indicado — composto do jsonb do item + título do lead + nome do
       // contato. Sem contexto, o brief segue pelo ramo normal (o site).
       const indicacao =
-        !textoFixo && item.origin === "contato_indicado" && item.indicacao
+        item.origin === "contato_indicado" && item.indicacao
           ? await comporIndicacaoParaBrief(pool, organizationId, item)
           : null;
-      const abordagem = textoFixo
-        ? { ok: true as const, texto: textoFixo }
-        : await gerarAbordagemDaFila(pool, {
-            organizationId,
-            agentId,
-            contactId: item.contact_id,
-            leadId: item.lead_id,
-            finalidade: item.finalidade,
-            siteUrl: item.site_url,
-            primeiraMensagem,
-            ...(indicacao ? { indicacao } : {}),
-            ...(item.finalidade === "followup"
-              ? {
-                  diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(
-                    pool,
-                    organizationId,
-                    item.campaign_id,
-                  ),
-                }
-              : {}),
-            requestId,
-          });
+      const abordagem = await gerarAbordagemDaFila(pool, {
+        organizationId,
+        agentId,
+        contactId: item.contact_id,
+        leadId: item.lead_id,
+        finalidade: item.finalidade,
+        siteUrl: item.site_url,
+        primeiraMensagem,
+        ...(indicacao ? { indicacao } : {}),
+        ...(item.finalidade === "followup"
+          ? {
+              diasDesdeAbordagem: await lerFollowUpDiasDaCampanha(
+                pool,
+                organizationId,
+                item.campaign_id,
+              ),
+            }
+          : {}),
+        requestId,
+      });
       if (!abordagem.ok) {
         // SEM AGENTE PUBLICADO NA ORG: defeito de configuração, não
         // transitório — voltar para pending a cada 15 min nunca conserta
@@ -1913,7 +1901,7 @@ export async function processarItemFilaB2BNoTick(
       // bolha (`splitForSend`) — nada do texto se perde. A 1ª leva a
       // idempotência do item; as demais não repetem o id.
       const bolhasDaAbordagem =
-        !textoFixo && abordagem.ok && abordagem.anguloPatch
+        abordagem.ok && abordagem.anguloPatch
           ? splitForSend(abordagem.texto, true, Number.POSITIVE_INFINITY, 2)
           : [abordagem.texto];
       const itemIdEnvio = item.id;
@@ -2046,7 +2034,7 @@ export async function processarItemFilaB2BNoTick(
       await registrarEnvioAceitoFilaB2B(pool, organizationId, item.id, externalId, requestId);
       envioAceito = true;
       // Estado por desfecho do ângulo: só agora, com o envio aceito no canal.
-      if (!textoFixo && abordagem.ok && abordagem.anguloPatch) {
+      if (abordagem.ok && abordagem.anguloPatch) {
         // Indicado: estado no contato dele, não no card da empresa.
         if (item.origin === "contato_indicado" && item.contact_id) {
           await gravarEstadoAnguloContato(

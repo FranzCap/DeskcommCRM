@@ -213,6 +213,20 @@ describe("lerDadosDoLeadParaAbordagem", () => {
     ]);
   });
 
+  it("nota 0 com 0 avaliações é ausência: não entra no brief nem nos fatos", async () => {
+    mocks.leadCustomFields = { avaliacao: "0.0", qtd_avaliacoes: 0 };
+    mocks.pipelineSettings = {
+      fields: [
+        { key: "avaliacao", label: "Avaliação", type: "text", ia_pode_ler: true },
+        { key: "qtd_avaliacoes", label: "Quantidade de avaliações", type: "number", ia_pode_ler: true },
+      ],
+    };
+    const dados = await lerDadosDoLeadParaAbordagem(fakePool() as never, "org-1", "contact-1", "lead-1");
+    expect(dados.fatos.nota).toBeNull();
+    expect(dados.fatos.avaliacoes).toBeNull();
+    expect(dados.camposDoNegocio).toEqual([]);
+  });
+
   it("sem campos no card, o brief segue como era antes", async () => {
     mocks.leadCustomFields = {};
     mocks.pipelineSettings = {
@@ -224,15 +238,16 @@ describe("lerDadosDoLeadParaAbordagem", () => {
 });
 
 describe("gerarAbordagemDaFila", () => {
-  it("abertura do roteiro: uma bolha só, texto do código, sem modelo/link/pitch", async () => {
+  it("abertura inicial é escrita pelo agente/modelo, nunca texto do código", async () => {
+    mocks.modelText = "Olá, tudo bem? Falo com o responsável pela Energia Solar Ltda?";
     const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
     expect(res.ok).toBe(true);
     if (res.ok) {
-      expect(res.texto).toBe("Olá, tudo bem? Falo com o responsável pela Energia Solar Ltda?");
+      expect(res.texto.replace(/\n+/g, " ")).toBe("Olá, tudo bem? Falo com o responsável pela Energia Solar Ltda?");
       expect(res.anguloPatch?.estado).toBe(0);
       expect(res.anguloPatch?.abertura_em).toBeTruthy();
     }
-    expect(vi.mocked(runModelCall)).not.toHaveBeenCalled();
+    expect(vi.mocked(runModelCall)).toHaveBeenCalledTimes(1);
   });
 
   it("follow-up: o brief traz a primeira mensagem para não repetir", async () => {
@@ -289,7 +304,9 @@ describe("gerarAbordagemDaFila", () => {
     expect(brief).not.toContain("Avaliação:");
   });
 
-  it("contato_indicado: abertura cita quem indicou, sem link nem modelo", async () => {
+  it("contato_indicado: agente cita quem indicou, sem link", async () => {
+    mocks.modelText =
+      "Olá, João. Maria da Cross me passou seu contato e disse que é você quem decide sobre a Cross Experience. Posso te contar rapidinho o motivo?";
     const res = await gerarAbordagemDaFila(fakePool() as never, {
       ...entradaBase,
       indicacao: {
@@ -307,12 +324,12 @@ describe("gerarAbordagemDaFila", () => {
       expect(res.texto).not.toContain("http");
       expect(res.anguloPatch?.indicado_por).toBe("Maria da Cross");
     }
-    expect(vi.mocked(runModelCall)).not.toHaveBeenCalled();
+    expect(vi.mocked(runModelCall)).toHaveBeenCalledTimes(1);
   });
 
   it("modelo fora do ar: sem texto, nunca fallback fixo", async () => {
     mocks.modelThrows = new Error("503 do provedor");
-    const res = await gerarAbordagemDaFila(fakePool() as never, { ...entradaBase, finalidade: "followup" });
+    const res = await gerarAbordagemDaFila(fakePool() as never, entradaBase);
     expect(res).toEqual({ ok: false, reason: "modelo_indisponivel" });
   });
 

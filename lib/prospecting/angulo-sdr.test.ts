@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  aberturaSdr,
   blocoDoAngulo,
   classificarInboundAngulo,
   classificarRajadaAngulo,
@@ -10,7 +9,6 @@ import {
   inboundEhRoboAngulo,
   fatosDoBrief,
   linhasDeDadosReais,
-  mensagemSeguraAngulo,
   patchDoDesfecho,
   ultimaSaidaAntesDoInboundNovo,
   validarMensagemAngulo,
@@ -225,14 +223,37 @@ describe("roteiro do dono (15/dez)", () => {
   const agora = "2026-12-15T14:00:00.000Z";
   const fatos = fatosDoBrief(custom81);
 
-  it("abertura só pede o responsável pela empresa; indicado cita quem indicou", () => {
-    expect(aberturaSdr("Vidraçaria Exemplo")).toBe(
-      "Olá, tudo bem? Falo com o responsável pela Vidraçaria Exemplo?",
-    );
-    expect(aberturaSdr("Vidraçaria Exemplo", "Maria")).toContain("Maria me passou seu contato");
-    expect(aberturaSdr(null)).toBe("Olá, tudo bem? Falo com o responsável?");
-    expect(validarMensagemAngulo(aberturaSdr("Vidraçaria Exemplo"), ctx({ aberturaFria: true })).ok).toBe(true);
+  it("abertura escrita pelo agente só pede o responsável; indicado cita quem indicou", () => {
+    // Sem molde determinístico: a abertura é fala do modelo, e o
+    // validador aceita quando ela cita o fato real e só pede o
+    // responsável — link/pitch na abertura fria continua barrado.
+    const abertura =
+      "Olá, tudo bem? Vi a Vidraçaria Exemplo, vidraçaria em Curitiba, nota 4,8 com 132 avaliações no Google. Falo com o responsável pela Vidraçaria Exemplo?";
+    expect(validarMensagemAngulo(abertura, ctx({ aberturaFria: true })).ok).toBe(true);
+    const aberturaIndicado =
+      "Olá, tudo bem? A Maria me passou seu contato e disse que é você quem decide sobre a Vidraçaria Exemplo. Posso te contar rapidinho o motivo?";
+    expect(aberturaIndicado).toContain("Maria me passou seu contato");
+    expect(aberturaIndicado).not.toMatch(/falo com o responsável/i);
+    expect(validarMensagemAngulo(aberturaIndicado, ctx({ aberturaFria: true })).ok).toBe(true);
     expect(validarMensagemAngulo(`Olha: ${site}`, ctx({ aberturaFria: true })).ok).toBe(false);
+    // Card 0/0 (fonte aberta sem saber) não é fato: nota/contagem somem
+    // do brief e a abertura sem número passa; citar 0,0/0 barra.
+    const semFato = fatosDoBrief({ ...custom81, avaliacao: "0", qtd_avaliacoes: "0" });
+    expect(semFato.nota).toBeNull();
+    expect(semFato.avaliacoes).toBeNull();
+    expect(
+      validarMensagemAngulo(
+        "Olá, tudo bem? Vi a Vidraçaria Exemplo, vidraçaria em Curitiba, no Google. Falo com o responsável?",
+        ctx({ aberturaFria: true, fatos: semFato }),
+      ).ok,
+    ).toBe(true);
+    const citouZero = validarMensagemAngulo(
+      "Olá, tudo bem? Vi a Vidraçaria Exemplo, nota 0,0 com 0 avaliações no Google. Falo com o responsável?",
+      ctx({ aberturaFria: true, fatos: semFato }),
+    );
+    expect(citouZero.ok).toBe(false);
+    expect(citouZero.motivos.map((m) => m.codigo)).toContain("nota_fora_do_brief");
+    expect(citouZero.motivos.map((m) => m.codigo)).toContain("avaliacoes_fora_do_brief");
   });
 
   it("sou eu -> pergunta o nome; nome -> pesquisa com fato real, sem link", () => {
@@ -349,7 +370,7 @@ describe("roteiro do dono (15/dez)", () => {
   });
 });
 
-describe("cumprimento sozinho e versão segura (15/dez)", () => {
+describe("cumprimento sozinho barra; fala do agente avança (15/dez)", () => {
   it("cumprimento sozinho barra; cumprimento com pergunta passa", () => {
     const v = validarMensagemAngulo("Olá, tudo bem? Obrigado pela resposta!", ctx({ estado: 1 }));
     expect(v.ok).toBe(false);
@@ -357,22 +378,33 @@ describe("cumprimento sozinho e versão segura (15/dez)", () => {
     expect(validarMensagemAngulo("Obrigado pela resposta! Falo com o responsável?", ctx({ estado: 1 })).ok).toBe(true);
   });
 
-  it("versão segura avança e passa no validador em cada etapa", () => {
-    const fatos = fatosDoBrief(custom81);
+  it("fala escrita pelo agente avança e passa no validador em cada etapa", () => {
+    // Sem versão segura determinística: quem escreve é o modelo, e o
+    // validador aceita a fala dele em cada etapa do roteiro.
     const casos = [
-      { estado: { estado: 1 as const, dono_confirmado_em: "x" }, ctx: ctx({ estado: 1 }) },
-      { estado: { estado: 1 as const, dono_nome: "Carlos" }, ctx: ctx({ estado: 1 }) },
-      { estado: { estado: 2 as const, quer_ver_em: "x" }, ctx: ctx({ estado: 2 }) },
-      { estado: { estado: 0 as const }, ctx: ctx({ estado: 0, aberturaFria: false }) },
+      {
+        fala: "Prazer! Sou o Gabriel. Vi vidraçaria em Curitiba, nota 4,8 com 132 avaliações no Google.\n\nComo é o seu nome?",
+        ctx: ctx({ estado: 1 }),
+      },
+      {
+        fala: "Carlos, vi vidraçaria em Curitiba, nota 4,8 com 132 avaliações no Google, mas não achei site de vocês.\n\nÉ isso mesmo, vocês realmente não têm site?",
+        ctx: ctx({ estado: 1 }),
+      },
+      {
+        fala: `Claro, te mando para você ver sem custo:\n\n${site}\n\nMe conta com sinceridade: o que achou e o que mudaria?`,
+        ctx: ctx({ estado: 2 }),
+      },
+      {
+        fala: "Obrigado pela resposta! Falo com o responsável pela empresa?",
+        ctx: ctx({ estado: 0, aberturaFria: false }),
+      },
     ];
     for (const c of casos) {
-      const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: c.estado, fatos });
-      expect(segura.length).toBeGreaterThan(10);
-      expect(validarMensagemAngulo(segura, c.ctx).ok, segura).toBe(true);
+      expect(c.fala.length).toBeGreaterThan(10);
+      expect(validarMensagemAngulo(c.fala, c.ctx).ok, c.fala).toBe(true);
     }
-    const link = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: { estado: 2, quer_ver_em: "x" }, fatos });
-    expect(link).toContain(site);
-    const robo = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: { estado: 0 }, fatos, recadoParaResponsavel: true });
+    expect(casos[2]!.fala).toContain(site);
+    const robo = "Olá! Pode me passar o contato do responsável, por favor? Queria falar direto com ele.";
     expect(robo).not.toContain(site);
     expect(validarMensagemAngulo(robo, ctx({ recadoParaResponsavel: true })).ok).toBe(true);
   });
@@ -608,15 +640,11 @@ describe("quem pede recebe o link (Amízia, 29/dez)", () => {
       naoRepetirResponsavel: true,
       linkAutorizado: true,
     })).ok).toBe(true);
-    const segura = mensagemSeguraAngulo({
-      nomeAgente: "Gabriel",
-      estado,
-      fatos,
-      recadoParaResponsavel: true,
-    });
-    expect(segura).toContain(site);
-    expect(segura).toContain("o que achou");
-    expect(segura).not.toMatch(/responsável|perfil da empresa no Google/i);
+    // A fala do agente nesse estado é o link real + feedback, sem voltar
+    // a pedir responsável nem recado sobre o perfil.
+    expect(resposta).toContain(site);
+    expect(resposta).toContain("o que achou");
+    expect(resposta).not.toMatch(/responsável|perfil da empresa no Google/i);
   });
 
   it("sem pedido, pitch empurrado para atendente continua barrado", () => {
@@ -664,12 +692,21 @@ describe("quem pede recebe o link (Amízia, 29/dez)", () => {
 
 describe("vigia 09:27 — indicado, já se apresentou, atendente", () => {
   const fatos = fatosDoBrief(custom81);
-  it("abertura do indicado não re-pergunta responsável e usa o nome", () => {
-    const a = aberturaSdr("Oficina do Carlos", "Juliana", "Carlos Silva");
+  it("abertura do indicado escrita pelo agente não re-pergunta responsável e usa o nome", () => {
+    const a =
+      "Olá, Carlos, tudo bem? A Juliana me passou seu contato e disse que é você quem decide sobre a Oficina do Carlos. Posso te contar rapidinho o motivo?";
     expect(a).toContain("Carlos");
     expect(a).toContain("é você quem decide");
     expect(a).not.toMatch(/falo com o responsável/i);
-    expect(aberturaSdr("Oficina", "Juliana")).not.toMatch(/responsável\?/i);
+    expect(a).not.toMatch(/responsável\?/i);
+    expect(validarMensagemAngulo(a, ctx({ aberturaFria: true })).ok).toBe(true);
+    // O brief do indicado manda o mesmo: já se sabe quem decide.
+    const bloco = blocoDoAngulo({
+      nomeAgente: "Gabriel",
+      estado: { estado: 0, indicado_por: "Juliana", nome_indicado: "Carlos Silva" },
+      fatos,
+    });
+    expect(bloco).toContain("nunca pergunte pelo responsável");
   });
   it("classificador aceita nome/cargo/sim após abertura", () => {
     const aberto = { estado: 0 as const, abertura_em: "2026-12-16T12:00:00Z" };
@@ -692,7 +729,7 @@ describe("vigia 09:27 — indicado, já se apresentou, atendente", () => {
     expect(r.patch?.dono_nome).toBe("Carlos");
     expect(r.patch?.dono_confirmado_em).toBeTruthy();
   });
-  it("atendente: brief agradece e encerra, validador barra repetição, segura não pede", () => {
+  it("atendente: brief agradece e encerra, validador barra repetição, fala certa não pede", () => {
     const estado = { estado: 0 as const, recado_atendente_em: "2026-12-16T12:00:00Z" };
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(bloco).toContain("NUNCA peça de novo");
@@ -700,18 +737,29 @@ describe("vigia 09:27 — indicado, já se apresentou, atendente", () => {
       estado: 0, nomeAgente: "Gabriel", fatos, naoRepetirResponsavel: true,
     });
     expect(v.motivos.map((m) => m.codigo)).toContain("repetiu_responsavel");
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos, recadoParaResponsavel: true });
-    expect(segura).not.toMatch(/contato|responsável/i);
-    // 3 respostas seguidas sem repetir
-    for (let i = 0; i < 3; i++)
-      expect(mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos })).toBe("Obrigado! Fico no aguardo por aqui.");
+    // Fala do agente depois do recado pedido: agradece e encerra, sem
+    // pedir contato/responsável de novo — e passa no validador.
+    const fala = "Obrigado! Fico no aguardo por aqui.";
+    expect(fala).not.toMatch(/contato|responsável/i);
+    expect(
+      validarMensagemAngulo(fala, {
+        estado: 0, nomeAgente: "Gabriel", fatos,
+        recadoParaResponsavel: true, naoRepetirResponsavel: true,
+      }).ok,
+    ).toBe(true);
   });
-  it("indicado: brief e segura nunca pedem responsável", () => {
+  it("indicado: brief e fala do agente nunca pedem responsável", () => {
     const estado = { estado: 0 as const, indicado_por: "Juliana", nome_indicado: "Carlos", dono_nome: "Carlos" };
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(bloco).toContain("nunca pergunte pelo responsável");
-    expect(mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: { estado: 0, indicado_por: "Juliana" }, fatos }))
-      .not.toMatch(/falo com o responsável/i);
+    const fala =
+      "Obrigado pela resposta, Carlos! A Juliana me passou seu contato dizendo que é você quem decide. Posso te contar rapidinho o motivo?";
+    expect(fala).not.toMatch(/falo com o responsável/i);
+    expect(
+      validarMensagemAngulo(fala, {
+        estado: 0, nomeAgente: "Gabriel", fatos, naoRepetirResponsavel: true,
+      }).ok,
+    ).toBe(true);
   });
 });
 
@@ -871,17 +919,28 @@ describe("vigia 10:27 — cópia literal, bolha no título, atendente que trata"
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos });
     expect(bloco).toContain("se ofereceu para tratar");
     expect(bloco).toContain("NUNCA peça de novo");
-    // Segura: recado curto sobre o perfil, sem pitch e sem pedir contato.
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos, recadoParaResponsavel: true });
-    expect(segura).toContain("perfil da empresa no Google");
-    expect(segura).not.toMatch(/site|contato|chamar/i);
-    // Recado já deixado: segura encerra curto, não repete o recado.
-    const seguraDepois = mensagemSeguraAngulo({
-      nomeAgente: "Gabriel",
-      estado: { ...estado, recado_atendente_em: "2026-12-16T12:45:00Z" },
-      fatos,
-    });
-    expect(seguraDepois).not.toMatch(/recado|contato|chamar/i);
+    // Fala do agente: recado curto sobre o perfil, sem pitch e sem pedir
+    // contato — passa no validador nesse estado.
+    const fala =
+      "Perfeito, obrigado por tratar comigo! Deixo um recado curto: queria falar sobre o perfil da empresa no Google. Pode repassar, por favor?";
+    expect(fala).toContain("perfil da empresa no Google");
+    expect(fala).not.toMatch(/site|contato|chamar/i);
+    expect(
+      validarMensagemAngulo(fala, {
+        estado: 0, nomeAgente: "Gabriel", fatos,
+        donoConfirmado: false, atendenteQueTrata: true, recadoParaResponsavel: true,
+      }).ok,
+    ).toBe(true);
+    // Recado já deixado: a fala certa encerra curto, não repete o recado.
+    const falaDepois =
+      "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?";
+    expect(falaDepois).not.toMatch(/recado|contato|chamar/i);
+    expect(
+      validarMensagemAngulo(falaDepois, {
+        estado: 0, nomeAgente: "Gabriel", fatos,
+        donoConfirmado: false, atendenteQueTrata: true, recadoJaDeixado: true,
+      }).ok,
+    ).toBe(true);
   });
 
   it("atendente que trata: pitch de site e repetir pedido seguem barrados", () => {
@@ -941,10 +1000,13 @@ describe("vigia 13:27 — recado repetido, nome estranhado, site em criação", 
       "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?",
       base,
     ).ok).toBe(true);
-    // Segura com recado ao robô não deixa recado de novo.
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
-    expect(segura).not.toMatch(/deixo um recado|nota|avalia/i);
-    expect(segura).toContain("perfil da empresa no Google");
+    // Fala do agente com recado ao robô já deixado: não deixa recado de
+    // novo nem cita fato para ela — responde curto e passa.
+    const fala =
+      "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?";
+    expect(fala).not.toMatch(/deixo um recado|nota|avalia/i);
+    expect(fala).toContain("perfil da empresa no Google");
+    expect(validarMensagemAngulo(fala, base).ok).toBe(true);
   });
 
   it("nome estranhado: aceita correção, nunca insiste no nome do card", () => {
@@ -975,9 +1037,12 @@ describe("vigia 13:27 — recado repetido, nome estranhado, site em criação", 
       ctx({ nomeEstranhado: true }),
     );
     expect(insistiu.motivos.map((m) => m.codigo)).not.toContain("insistiu_nome_card");
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
-    expect(segura).toContain("Desculpa");
-    expect(segura).toContain("Auto Center Portosul");
+    // Fala do agente aceitando a correção: desculpa + nome certo dela.
+    const fala =
+      "Desculpa pela confusão! Então é a Auto Center Portosul, certo? É a mesma empresa do perfil no Google?";
+    expect(fala).toContain("Desculpa");
+    expect(fala).toContain("Auto Center Portosul");
+    expect(validarMensagemAngulo(fala, ctx({ nomeEstranhado: true })).ok).toBe(true);
   });
 
   it("site em criação não encerra nem dá saída fácil; site no ar segue parada", () => {
@@ -1007,9 +1072,15 @@ describe("vigia 13:27 — recado repetido, nome estranhado, site em criação", 
       ctx({ estado: 1, donoConfirmado: true }),
     );
     expect(saida.motivos.map((m) => m.codigo)).toContain("saida_facil");
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
-    expect(segura).toContain("Quando o de vocês entra no ar?");
-    expect(segura).not.toMatch(/não te incomodo/i);
+    // Fala do agente contornando: reconhece a criação, pergunta quando
+    // entra no ar e pede permissão sem link nem saída fácil.
+    const fala =
+      "Entendi, o site de vocês já está em criação. Quando o de vocês entra no ar?\n\nVi vidraçaria em Curitiba, nota 4,8 com 132 avaliações no Google. Posso te mostrar a versão pronta só como referência para o futuro, sem custo para ver? Se preferir, encerro por aqui.";
+    expect(fala).toContain("Quando o de vocês entra no ar?");
+    expect(fala).not.toMatch(/não te incomodo/i);
+    expect(
+      validarMensagemAngulo(fala, ctx({ estado: 1, donoConfirmado: true, objecaoSuave: true })).ok,
+    ).toBe(true);
   });
 });
 
@@ -1043,10 +1114,10 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     expect(bloco).toContain("responda a dúvida CURTO primeiro");
     const base = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, duvidaDoLead: true });
     expect(codigos("Como é seu nome?", base)).not.toContain("nome_sem_responder_duvida");
-    expect(validarMensagemAngulo("Boa pergunta! Sou o Gabriel, vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?", base).ok).toBe(true);
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
-    expect(segura).toContain("perfil da empresa");
-    expect(validarMensagemAngulo(segura, base).ok).toBe(true);
+    const fala =
+      "Boa pergunta! Sou o Gabriel, vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?";
+    expect(fala).toContain("perfil da empresa");
+    expect(validarMensagemAngulo(fala, base).ok).toBe(true);
     // Nome dado depois fecha a dúvida.
     const patch = patchDoDesfecho("nome_dono", estado, "2026-12-16T13:41:00Z", "Sou o Edison");
     expect(patch?.dono_nome).toBe("Edison");
@@ -1075,13 +1146,14 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     expect(inboundEhRoboAngulo({ desfecho: "robo", mensagemDoJobEhRobo: false, estado })).toBe(true);
     expect(inboundEhRoboAngulo({ desfecho: "robo_confirmacao", mensagemDoJobEhRobo: false, estado })).toBe(true);
     expect(inboundEhRoboAngulo({ desfecho: null, mensagemDoJobEhRobo: true, estado })).toBe(true);
-    // Validador: com dúvida, segundo_recado_robo não mata; segura responde
-    // curto e passa. Sem dúvida, robô segue barrado.
+    // Validador: com dúvida, segundo_recado_robo não mata; a fala do
+    // agente responde curto e passa. Sem dúvida, robô segue barrado.
     const base = ctx({ estado: 0, aberturaFria: false, donoConfirmado: false, recadoRoboDeixado: true, humanoRespondeuDepoisDoRecado: false, duvidaDoLead: true });
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: comDuvida, fatos });
-    expect(segura).toContain("perfil da empresa");
-    expect(codigos(segura, base)).not.toContain("segundo_recado_robo");
-    expect(validarMensagemAngulo(segura, base).ok).toBe(true);
+    const fala =
+      "Boa pergunta! Sou o Gabriel, vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?";
+    expect(fala).toContain("perfil da empresa");
+    expect(codigos(fala, base)).not.toContain("segundo_recado_robo");
+    expect(validarMensagemAngulo(fala, base).ok).toBe(true);
     expect(codigos("Obrigado pela ajuda!", { ...base, duvidaDoLead: false })).toContain("segundo_recado_robo");
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado: comDuvida, fatos });
     expect(bloco).toContain("responda a dúvida CURTO primeiro");
@@ -1094,18 +1166,24 @@ describe("vigia 14:27 — consultora atendente, dúvida antes do nome, fato com 
     expect(bloco).toContain("nota 4,8");
     const base = ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, etapaPesquisa: true });
     expect(codigos("Eduardo, vi o perfil de vocês bem avaliado, mas não achei o site. É isso mesmo?", base)).toContain("fato_fraco_sem_numero");
-    expect(validarMensagemAngulo("Eduardo, pesquisando vidraçaria em Curitiba, vi o perfil de vocês bem avaliado, nota 4,8 com 132 avaliações, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?", base).ok).toBe(true);
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
-    expect(segura).toContain("nota 4,8");
-    expect(validarMensagemAngulo(segura, base).ok).toBe(true);
+    const fala =
+      "Eduardo, pesquisando vidraçaria em Curitiba, vi o perfil de vocês bem avaliado, nota 4,8 com 132 avaliações, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?";
+    expect(fala).toContain("nota 4,8");
+    expect(validarMensagemAngulo(fala, base).ok).toBe(true);
     // Confirmou sem site: próxima etapa é dor, depois solução/link.
     const confirmou = { ...estado, pesquisa_mostrada_em: "x", confirmou_sem_site_em: "x" };
     expect(blocoDoAngulo({ nomeAgente: "Gabriel", estado: confirmou, fatos })).toContain("dor antes da solução");
     // Sem número no card, bem avaliado é fato fingido.
     const semNumero = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba", site_url: site });
     expect(codigos("Vi o perfil bem avaliado, mas não achei site.", ctx({ estado: 1, donoConfirmado: true, fatos: semNumero }))).toContain("fato_sem_numero_no_card");
-    const seguraSem = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: semNumero });
-    expect(seguraSem).not.toContain("bem avaliado");
+    // Sem número no card, a fala certa do agente não inventa reputação:
+    // só perfil no Google, sem "bem avaliado" — e passa.
+    const falaSem =
+      "Eduardo, vi o perfil de vocês no Google, oficina em Curitiba, mas não achei site.\n\nÉ isso mesmo, vocês realmente não têm site?";
+    expect(falaSem).not.toContain("bem avaliado");
+    expect(
+      validarMensagemAngulo(falaSem, ctx({ estado: 1, donoConfirmado: true, etapaPesquisa: true, fatos: semNumero })).ok,
+    ).toBe(true);
   });
 });
 
@@ -1197,25 +1275,29 @@ describe("objeção suave contorna, recusa seca para (dono 16/dez 14:45)", () =>
     ).toBe(true);
   });
 
-  it("mensagem segura contorna nos 4 tipos e passa no validador", () => {
+  it("fala do agente contorna nos 4 tipos e passa no validador", () => {
+    // Sem mensagem pronta: o contorno é fala do modelo — reconhecer,
+    // fato real, permissão sem link empurrado e saída respeitosa.
+    const reconhece = {
+      nao_precisa: "Entendo você dizer que não precisa.",
+      ja_tem_site: "Entendo, vocês já têm site.",
+      site_em_criacao: "Entendi, o site de vocês já está em criação. Quando o de vocês entra no ar?",
+      nao_quero: "Entendo você não querer agora.",
+    } as const;
     for (const tipo of ["nao_precisa", "ja_tem_site", "site_em_criacao", "nao_quero"] as const) {
-      const estado = { estado: 1 as const, objecao_em: agora, objecao_tipo: tipo };
-      const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos });
-      expect(segura, tipo).not.toContain(site);
-      expect(segura, tipo).toContain("sem custo");
-      expect(segura, tipo).toContain("nota 4,8");
-      expect(validarMensagemAngulo(segura, contornoCtx).ok, `${tipo}: ${segura}`).toBe(true);
+      const fala = `${reconhece[tipo]}\n\nVi vidraçaria em Curitiba, nota 4,8 com 132 avaliações no Google. Posso te mostrar a versão pronta só como referência para o futuro, sem custo para ver? Se preferir, encerro por aqui.`;
+      expect(fala, tipo).not.toContain(site);
+      expect(fala, tipo).toContain("sem custo");
+      expect(fala, tipo).toContain("nota 4,8");
+      expect(validarMensagemAngulo(fala, contornoCtx).ok, `${tipo}: ${fala}`).toBe(true);
     }
-    // Sem link real: segura não inventa link e ainda passa.
+    // Sem link real no card: a fala certa não inventa link e ainda passa.
     const semLink = fatosDoBrief({ segmento: "oficina", cidade: "Curitiba" });
-    const seguraSem = mensagemSeguraAngulo({
-      nomeAgente: "Gabriel",
-      estado: { estado: 1, objecao_em: agora, objecao_tipo: "nao_quero" },
-      fatos: semLink,
-    });
-    expect(seguraSem).not.toContain("http");
+    const falaSem =
+      "Entendo você não querer agora.\n\nVi oficina em Curitiba no Google. Posso te mostrar uma base pronta só como referência, sem custo para ver? Se preferir, encerro por aqui.";
+    expect(falaSem).not.toContain("http");
     expect(
-      validarMensagemAngulo(seguraSem, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: semLink })).ok,
+      validarMensagemAngulo(falaSem, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: semLink })).ok,
     ).toBe(true);
   });
 
@@ -1319,12 +1401,15 @@ describe("resposta vaga pós-pesquisa + card com site (Luiz, elétrica, 16/dez)"
     expect(bloco).toContain("nota 5,0");
     expect(bloco).not.toContain(linkLuiz);
     expect(bloco).not.toContain("mas não achei site");
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado: estadoNome, fatos: fatosLuiz });
-    expect(segura).toContain("já têm site");
-    expect(segura).not.toContain(linkLuiz);
-    expect(segura).not.toContain("não achei");
+    // Fala do agente na pesquisa: reconhece o site atual, sem negar o
+    // card e sem link nesta etapa — passa no validador.
+    const fala =
+      "Luiz, vi Eletricista em Campinas, nota 5,0 com 353 avaliações no Google, e vi que vocês já têm site.\n\nEle traz cliente novo pelo Google?";
+    expect(fala).toContain("já têm site");
+    expect(fala).not.toContain(linkLuiz);
+    expect(fala).not.toContain("não achei");
     expect(
-      validarMensagemAngulo(segura, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, fatos: fatosLuiz })).ok,
+      validarMensagemAngulo(fala, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, fatos: fatosLuiz })).ok,
     ).toBe(true);
   });
 
@@ -1339,25 +1424,32 @@ describe("resposta vaga pós-pesquisa + card com site (Luiz, elétrica, 16/dez)"
     expect(codigos("Perfeito, Luiz. Então não te incomodo mais.", contornoCtx)).toContain("aceitou_objecao");
   });
 
-  it("bloco e segura do contorno vago: fato, permissão, sem link", () => {
+  it("bloco e fala do contorno vago: fato, permissão, sem link", () => {
     const estado = { ...donoPesquisa, objecao_em: agora, objecao_tipo: "resposta_vaga" as const };
     const bloco = blocoDoAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosLuiz });
     expect(bloco).toContain("Não empurre link depois de objeção");
     expect(bloco).toContain("busca foi no Google");
     expect(bloco).toContain("reconheça o site atual");
     expect(bloco).not.toContain(linkLuiz);
-    const segura = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosLuiz });
-    expect(segura).toContain("já têm site");
-    expect(segura).toContain("nota 5,0");
-    expect(segura).toContain("sem custo");
-    expect(segura).not.toContain(linkLuiz);
+    // Fala do agente contornando a vaga: responde a busca, reconhece o
+    // site atual, cita o fato e pede permissão sem empurrar link.
+    const fala =
+      "Boa pergunta! A busca foi no Google por Eletricista em Campinas: vi nota 5,0 com 353 avaliações e vi que vocês já têm site.\n\nPosso te mostrar a versão pronta só como referência para o futuro, sem custo para ver? Se preferir, encerro por aqui.";
+    expect(fala).toContain("já têm site");
+    expect(fala).toContain("nota 5,0");
+    expect(fala).toContain("sem custo");
+    expect(fala).not.toContain(linkLuiz);
     expect(
-      validarMensagemAngulo(segura, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosLuiz })).ok,
+      validarMensagemAngulo(fala, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosLuiz })).ok,
     ).toBe(true);
     // Sem site no card, vaga também contorna sem inventar reconhecimento.
     const fatosSem = fatosDoBrief({ cidade: "campinas", segmento: "Eletricista", site_url: linkLuiz });
-    const seguraSem = mensagemSeguraAngulo({ nomeAgente: "Gabriel", estado, fatos: fatosSem });
-    expect(seguraSem).toContain("está tudo certo");
-    expect(seguraSem).not.toContain(linkLuiz);
+    const falaSem =
+      "Entendi, está tudo certo por aí.\n\nVi Eletricista em Campinas no Google. Posso te mostrar a versão pronta só como referência, sem custo para ver? Se preferir, encerro por aqui.";
+    expect(falaSem).toContain("está tudo certo");
+    expect(falaSem).not.toContain(linkLuiz);
+    expect(
+      validarMensagemAngulo(falaSem, ctx({ estado: 1, aberturaFria: false, donoConfirmado: true, objecaoSuave: true, fatos: fatosSem })).ok,
+    ).toBe(true);
   });
 });

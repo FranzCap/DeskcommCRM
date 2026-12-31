@@ -110,12 +110,10 @@ import {
   dividirEmBolhas,
   classificarRajadaAngulo,
   ehContextoSdr,
-  ehCopiaLiteralDaUltimaSaida,
   duvidaPendenteAngulo,
   ehPedidoDeRepeticao,
   gravarEstadoDoContexto,
   inboundEhRoboAngulo,
-  mensagemSeguraAngulo,
   tiposFatoCitados,
   ultimaSaidaAntesDoInboundNovo,
   validarMensagemAngulo,
@@ -5601,7 +5599,7 @@ async function executarTurnoDoAgente(
         // SDR: o código divide em bolhas curtas antes de validar/enviar —
         // parágrafo único do modelo não morre no validador nem sai numa
         // bolha só. Fora do SDR, corpo intacto.
-        let body =
+        const body =
           !preview && contextoAngulo
             ? dividirEmBolhas(formatarParaWhatsApp(corpoDoModelo), {
                 despedida:
@@ -5791,21 +5789,8 @@ async function executarTurnoDoAgente(
                 },
               ],
             });
-            if (vetosAnguloNoTurno === 1) {
-              return {
-                ok: false,
-                error: {
-                  code: 'validacao_angulo',
-                  message:
-                    'A mensagem foi barrada antes do envio: ' +
-                    veredito.motivos.map((m) => m.mensagem).join(' ') +
-                    ' Reescreva corrigindo isso e chame send_message de novo.',
-                },
-              };
-            }
-            // Silêncio para robô é a decisão certa (vigia 12:27): no 2º
-            // veto por segundo recado/confirmação automática, NADA sai —
-            // versão segura aqui seria falar com o robô de novo.
+            // Silêncio para robô é a decisão certa (vigia 12:27): veto por
+            // segundo recado/confirmação automática, NADA sai.
             if (codigos.includes('segundo_recado_robo') && inboundEhRobo && !duvidaPendenteAngulo(desfechoAngulo, estadoAng)) {
               runLog.warn('validador do ângulo: confirmação/robô sem resposta — silêncio, nada enviado', { codigos });
               return {
@@ -5818,38 +5803,19 @@ async function executarTurnoDoAgente(
                 },
               };
             }
-            // 2º veto NUNCA mata em silêncio (15/dez): sai a versão segura
-            // determinística da etapa, que avança sem mentira provada.
-            body = mensagemSeguraAngulo({
-              nomeAgente: nomeAgenteAngulo,
-              estado: estadoAng,
-              fatos: contextoAngulo.fatos,
-              recadoParaResponsavel,
-              despedida,
-              variante: varianteDoPrompt(agentConfig?.systemPrompt),
-            });
-            // Mas a segura também não pode ser cópia literal da última
-            // saída depois de o lead responder algo novo (vigia 10:27):
-            // duplicata não sai — mesmo padrão de ensino da duplicata no
-            // turno (near-dup logo abaixo): caminho novo ou encerra.
-            if (
-              ultimaSaida.leadRespondeu &&
-              !despedida &&
-              !repeticaoPedidaPeloLead &&
-              ehCopiaLiteralDaUltimaSaida(body, ultimaSaida.bolhas)
-            ) {
-              runLog.warn('validador do ângulo: segura seria cópia da última saída; duplicata não enviada', { codigos });
-              return {
-                ok: false,
-                error: {
-                  code: 'duplicate_suppressed',
-                  message:
-                    'A única versão segura desta etapa repetiria palavra por palavra a sua mensagem anterior, e ela NÃO foi reenviada. ' +
-                    'Responda ao que o lead acabou de dizer com um caminho novo, ou encerre o turno agora sem enviar.',
-                },
-              };
-            }
-            runLog.warn('validador do ângulo: 2º veto virou versão segura que avança', { codigos });
+            // Atendimento é do agente (dono, 31/dez): veto devolve o motivo
+            // para o MODELO reescrever. Código nunca troca a fala dele por
+            // versão segura, molde ou mensagem pronta — em nenhum veto.
+            return {
+              ok: false,
+              error: {
+                code: 'validacao_angulo',
+                message:
+                  'A mensagem foi barrada antes do envio: ' +
+                  veredito.motivos.map((m) => m.mensagem).join(' ') +
+                  ' Reescreva com suas palavras corrigindo isso e chame send_message de novo.',
+              },
+            };
           }
         }
         // DUPLICATA PRÓXIMA NO MESMO TURNO (near-dup): o corpo é quase idêntico a algo

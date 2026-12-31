@@ -995,12 +995,13 @@ describe("processarItemFilaB2BNoTick — pacing_ledger", () => {
 });
 
 /**
- * FILA ÚNICA (PR 4): o item do fluxo (texto fixo + vínculo) sai pela fila
- * sem gerar via agente, e o desfecho volta para a inscrição — sent avança,
+ * FILA ÚNICA: o item do fluxo (texto fixo legado + vínculo) sai pela fila
+ * escrito pelo agente — o texto fixo nunca é enviado — e o desfecho volta
+ * para a inscrição — sent avança,
  * deferred estaciona, skipped só na falha definitiva, e followup_respondido
  * NÃO chama o retorno (o inbound já move a inscrição).
  */
-describe("processarItemFilaB2BNoTick — fila única (texto fixo do fluxo)", () => {
+describe("processarItemFilaB2BNoTick — fila única (texto fixo legado ignorado)", () => {
   const itemDoFluxo = (overrides: Record<string, unknown> = {}) =>
     itemBase({
       origin: "site_gerado",
@@ -1013,7 +1014,7 @@ describe("processarItemFilaB2BNoTick — fila única (texto fixo do fluxo)", () 
       ...overrides,
     });
 
-  it("envia o texto exato sem chamar o modelo e devolve sent à inscrição", async () => {
+  it("ignora o texto fixo, chama o agente e devolve sent à inscrição", async () => {
     mocks.item = itemDoFluxo();
     // Inbound ANTIGO (antes do item nascer): o contato do fluxo de silêncio
     // falou um dia — isso não cancela o toque.
@@ -1028,9 +1029,10 @@ describe("processarItemFilaB2BNoTick — fila única (texto fixo do fluxo)", () 
     const res = await processarItemFilaB2BNoTick(fakePool() as never, "org-1", "req-1", AGORA);
 
     expect(res).toEqual({ processed: true, queueItemId: "q-1", status: "sent" });
-    expect(vi.mocked(gerarAbordagemDaFila)).not.toHaveBeenCalled();
+    expect(vi.mocked(gerarAbordagemDaFila)).toHaveBeenCalledTimes(1);
     const envio = vi.mocked(sendMessageHandler).mock.calls[0];
-    expect(envio?.[2]).toMatchObject({ body: "Oi! Conseguiu abrir a demonstração no celular?" });
+    expect(envio?.[2]).toMatchObject({ body: mocks.abordagemTexto });
+    expect(envio?.[2]).not.toMatchObject({ body: "Oi! Conseguiu abrir a demonstração no celular?" });
     expect(retornoAoFluxo.chamadas).toHaveLength(1);
     expect(retornoAoFluxo.chamadas[0]?.[1]).toBe("org-1");
     expect(retornoAoFluxo.chamadas[0]?.[2]).toBe("enr-1");

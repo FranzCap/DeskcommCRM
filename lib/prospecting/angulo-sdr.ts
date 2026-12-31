@@ -172,9 +172,22 @@ export function fatosDoBrief(
   const c = custom ?? {};
   const conferido = concorrenteConferido(c);
   const temSiteBruto = c.tem_site;
+  const notaBruta = texto(c.avaliacao);
+  const notaNumero = notaBruta === null ? NaN : Number(notaBruta.replace(",", "."));
+  const avaliacoesBrutas = texto(c.qtd_avaliacoes);
+  const avaliacoesNumero =
+    avaliacoesBrutas === null ? null : Number(avaliacoesBrutas.replace(/\D/g, ""));
+  // Fonte aberta grava 0/0 quando não sabe. Isso é ausência, não reputação:
+  // contagem zero derruba nota e contagem; sem contagem, nota positiva segue.
+  const contagemZero = avaliacoesNumero !== null && !(avaliacoesNumero > 0);
+  const notaValida =
+    !contagemZero &&
+    (Number.isFinite(notaNumero) ? notaNumero > 0 && notaNumero <= 5 : notaBruta !== null);
   return {
-    nota: texto(c.avaliacao),
-    avaliacoes: texto(c.qtd_avaliacoes),
+    nota: notaValida ? notaBruta : null,
+    avaliacoes: !contagemZero && avaliacoesNumero !== null && avaliacoesNumero > 0
+      ? avaliacoesBrutas
+      : null,
     concorrenteConferido: conferido,
     concorrenteNaoConferido: conferido ? null : texto(c.concorrente),
     siteUrl: texto(c.site_url) ?? siteUrlFallback ?? null,
@@ -219,6 +232,8 @@ export function linhasDeDadosReais(
         linhas.push({ chave, label: rotulo, valor: fatos.temSite ? "Sim" : "Não" });
       continue;
     }
+    if (chave === "avaliacao" && fatos.nota === null) continue;
+    if (chave === "qtd_avaliacoes" && fatos.avaliacoes === null) continue;
     const bruto = c[chave];
     const valor =
       typeof bruto === "boolean" ? (bruto ? "Sim" : "Não") : texto(bruto);
@@ -304,31 +319,6 @@ export function tiposFatoCitados(
   if (f.nota && t.includes(norm(f.nota))) tipos.push("nota");
   if (f.avaliacoes && t.includes(norm(f.avaliacoes))) tipos.push("reviews");
   return tipos;
-}
-
-/**
- * Abertura fria do roteiro: fato real primeiro, uma bolha, sem pitch de
- * site/link/preço. "Olá, tudo bem? Vi a {empresa}, {segmento} em {cidade},
- * nota X com Y avaliações no Google. Falo com o responsável?"
- */
-export function aberturaSdr(
-  empresa: string | null,
-  indicadoPor?: string | null,
-  nomeIndicado?: string | null,
-  fatos?: FatosDoBrief | null,
-): string {
-  const fato = fraseFatosReais(empresa, fatos);
-  // Indicado: já se sabe que é ele quem decide — abertura NUNCA re-pergunta
-  // o responsável (vigia 09:27).
-  if (indicadoPor?.trim()) {
-    const nome = nomeIndicado?.trim() ? `, ${nomeIndicado.trim().split(/\s+/)[0]}` : "";
-    const sobre = fato.texto ? ` sobre ${fato.texto}` : empresa?.trim() ? ` sobre a ${empresa.trim()}` : "";
-    return `Olá${nome}, tudo bem? ${indicadoPor.trim()} me passou seu contato e disse que é você quem decide${sobre}. Posso te contar rapidinho o motivo?`;
-  }
-  if (fato.texto && fato.tipos.length >= 2)
-    return `Olá, tudo bem? Vi ${fato.texto}. Falo com o responsável?`;
-  const alvo = empresa?.trim() ? `o responsável pela ${empresa.trim()}` : "o responsável";
-  return `Olá, tudo bem? Falo com ${alvo}?`;
 }
 
 /** Bloco do ângulo para o brief (abertura e turno): nome, estado e a regra do link. */
@@ -854,11 +844,11 @@ export function validarMensagemAngulo(
     );
 
   // Cópia literal da última saída depois de o lead responder algo novo
-  // (vigia 10:27): não sai — o turno reescreve UMA vez respondendo ao que
-  // ele disse; persistindo, vale o padrão do validador (versão segura, e
-  // se ela também for cópia o turno não envia duplicata). Despedida única
-  // e repetição pedida pelo lead (link de novo) não são barradas; sem
-  // resposta nova do lead entre as saídas, também não.
+  // (vigia 10:27): não sai — o veto devolve para o modelo reescrever
+  // respondendo ao que ele disse; nenhuma mensagem pronta substitui a
+  // fala do agente. Despedida única e repetição pedida pelo lead (link
+  // de novo) não são barradas; sem resposta nova do lead entre as
+  // saídas, também não.
   if (
     ctx.leadRespondeuDesdeUltimaSaida &&
     !ctx.despedida &&
@@ -1263,109 +1253,6 @@ export function validarMensagemAngulo(
   return { ok: filtrados.length === 0, motivos: filtrados };
 }
 
-/**
- * Versão segura que AVANÇA quando o modelo insiste no veto (2º veto nunca
- * mata em silêncio, 15/dez): texto determinístico da etapa, só fato do brief,
- * sem pitch para robô/recusa. Passa no próprio validador.
- */
-export function mensagemSeguraAngulo(input: {
-  nomeAgente: string | null;
-  estado: EstadoDesfechoAngulo | null;
-  fatos: FatosDoBrief;
-  recadoParaResponsavel?: boolean;
-  despedida?: boolean;
-  variante?: "A" | "B";
-}): string {
-  const variante = input.variante ?? input.estado?.variante_sdr ?? "A";
-  const fatoFrase = fraseFatosReais(input.fatos.empresa, input.fatos);
-  const e = input.estado;
-  const link = input.fatos.siteUrl;
-  if (e?.encerrado_em && !e?.recusou_em)
-    return "Entendido, obrigado pelo retorno. Tudo de bom para vocês!";
-  if (input.despedida || e?.recusou_em)
-    return "Entendido, obrigado pelo retorno. Não te chamo mais por aqui. Tudo de bom para vocês!";
-  // Quem pede recebe (29/dez): segura manda o link real mesmo para
-  // atendente/secretária que vai encaminhar; feedback depois do link.
-  if (e?.quer_ver_em && link && !e?.link_enviado_em)
-    return `Claro, te mando para você ver sem custo:\n\n${link}\n\nMe conta com sinceridade: o que achou e o que mudaria?`;
-  // Atendente que trata (vigia 10:27): aceita o caminho dela e deixa UM
-  // recado curto sobre o perfil no Google, sem pitch e sem pedir de novo
-  // para chamar o responsável nem o contato dele. Recado já deixado:
-  // agradece curto e encerra.
-  if (e?.nome_estranhado_em && !e?.dono_confirmado_em)
-    return e.nome_correto_empresa
-      ? `Desculpa pela confusão! Então é a ${e.nome_correto_empresa}, certo? É a mesma empresa do perfil no Google?`
-      : "Desculpa pela confusão! Como é o nome certo aí? É a mesma empresa do perfil no Google?";
-  // Contorno da primeira objeção suave (dono, 16/dez 14:45): reconhecer,
-  // dor, comparar sem custo, link real quando há (sem inventar quando não
-  // há) e próximo passo. Passa no validador com `objecaoSuave`.
-  if (
-    (e?.objecao_em || e?.ja_tem_site_em || e?.site_em_criacao_em) &&
-    !e?.objecao_contornada_em
-  ) {
-    const tipo = e?.objecao_tipo ?? (e?.ja_tem_site_em ? "ja_tem_site" : "site_em_criacao");
-    const reconhece =
-      tipo === "ja_tem_site"
-        ? "Entendo, vocês já têm site."
-        : tipo === "site_em_criacao"
-          ? "Entendi, o site de vocês já está em criação. Quando o de vocês entra no ar?"
-          : tipo === "nao_precisa"
-            ? "Entendo você dizer que não precisa."
-            : tipo === "resposta_vaga"
-              ? input.fatos.temSite === true
-                ? `Boa pergunta! ${fatoFrase.texto ? `Vi ${fatoFrase.texto}` : "Vi o perfil de vocês no Google"} e vi que vocês já têm site.`
-                : "Entendi, está tudo certo por aí."
-              : "Entendo você não querer agora.";
-    const fato = fatoFrase.texto ? `Vi ${fatoFrase.texto}. ` : "";
-    if (e?.link_enviado_em)
-      return `${reconhece}\n\n${fato}Compara sem custo no link que te mandei, sem compromisso de fechar. O que você achou?`;
-    return `${reconhece}\n\n${fato}Posso te mostrar a versão pronta só como referência para o futuro, sem custo para ver? Se preferir, encerro por aqui.`;
-  }
-  // Dúvida nunca fica sem resposta (vigia 16:27): segura responde curto
-  // mesmo depois do recado ao robô; nome já dado não é perguntado de novo.
-  if (e?.duvida_em && !e?.duvida_respondida_em)
-    return e.dono_nome
-      ? `Boa pergunta, ${e.dono_nome}! Sou ${input.nomeAgente ?? "o agente"}. Vi o perfil da empresa de vocês no Google e queria falar com você sobre isso.`
-      : `Boa pergunta! Sou ${input.nomeAgente ?? "o agente"}. Vi o perfil da empresa de vocês no Google e queria falar com o responsável sobre isso.\n\nComo é o seu nome?`;
-  if (e?.atendente_que_trata_em && !e?.dono_confirmado_em)
-    return e.recado_atendente_em || e.recado_robo_em
-      ? "Perfeito, obrigado! É sobre o perfil da empresa no Google. Qual o melhor horário para falar com o responsável?"
-      : "Perfeito, obrigado por tratar comigo! Deixo um recado curto: queria falar sobre o perfil da empresa no Google. Pode repassar, por favor?";
-  // Recado já pedido: segura agradece e encerra, nunca pede de novo.
-  if (e?.recado_atendente_em && !e?.dono_confirmado_em)
-    return "Obrigado! Fico no aguardo por aqui.";
-  if (input.recadoParaResponsavel)
-    return "Olá! Pode me passar o contato do responsável, por favor? Queria falar direto com ele.";
-  if ((e?.preco_pedido_em || e?.preco_insistido_em) && link && !e?.link_enviado_em)
-    return `Te mando primeiro para você ver sem custo:\n\n${link}\n\nUm site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros, e você só paga depois de aprovar do seu jeito. O que achou?`;
-  if (e?.dono_nome && !e?.pesquisa_mostrada_em) {
-    const fato = fatoFrase.texto ? `vi ${fatoFrase.texto}` : "vi o perfil de vocês no Google";
-    if (input.fatos.temSite === true)
-      return `${e.dono_nome}, ${fato} e vi que vocês já têm site.\n\nEle traz cliente novo pelo Google?`;
-    return `${e.dono_nome}, ${fato}, mas não achei site de vocês.\n\nÉ isso mesmo?`;
-  }
-  if (e?.confirmou_sem_site_em || e?.dor_confirmada_em || e?.solucao_apresentada_em) {
-    if (variante === "B")
-      return "Sei que oferta de site virou mensagem repetida. Por isso não vim vender promessa: montei uma versão com os dados de vocês para você julgar pronta.\n\nVer não custa. Só tem custo se decidir publicar. Posso te mostrar?";
-    if (e?.dor_confirmada_em || e?.solucao_apresentada_em)
-      return "Já deixei uma base pronta com os dados públicos de vocês, sem custo para ver e comparar.\n\nEla melhora com logo, cores e fotos de vocês. Posso te mandar o link?";
-    const servico = input.fatos.segmento ?? "esse serviço";
-    const cidade = input.fatos.cidade ? ` em ${input.fatos.cidade}` : "";
-    return `Quem procura ${servico}${cidade} no Google e não acha site de vocês não tem como chamar vocês.\n\nHoje cliente novo chega mais por indicação ou pelo Google?`;
-  }
-  if (e?.dono_confirmado_em && !e?.dono_nome)
-    return fatoFrase.texto
-      ? `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Vi ${fatoFrase.texto}.\n\nComo é o seu nome?`
-      : `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Como é o seu nome?`;
-  if ((e?.gostou_em || e?.preco_pedido_em) && e?.link_enviado_em)
-    return "Um site assim no mercado fica entre R$ 2.000 e R$ 2.500. Aqui é R$ 1.497 em até 12x sem juros ou 5% à vista no Pix, com domínio e hospedagem de 1 ano. Você só paga depois de deixar do seu jeito e aprovar.\n\nPrefere parcelado ou à vista?";
-  if (e?.indicado_por)
-    return `Obrigado pela resposta! ${e.indicado_por} me passou seu contato dizendo que é você quem decide. Posso te contar rapidinho o motivo?`;
-  if (e?.dono_confirmado_em || e?.dono_nome)
-    return `Prazer! Sou ${input.nomeAgente ?? "o agente"}. Posso te contar rapidinho o que eu vi do perfil de vocês no Google?`;
-  return "Obrigado pela resposta! Falo com o responsável pela empresa?";
-}
-
 // ─── Estado por desfecho: leitura/escrita e classificação do inbound ───────
 
 export interface ContextoAnguloLead {
@@ -1649,7 +1536,7 @@ function tipoObjecaoSuaveDePalavras(
  * Resposta vaga/estranhamento depois da pesquisa (Luiz, elétrica,
  * 16/dez): dono dentro, pesquisa mostrada e ele responde "não achou?",
  * "a sua busca foi por onde?" ou "está tudo certo sim" — classificava
- * null, o brief não mandava contornar e a segura voltava para trás.
+ * null, o brief não mandava contornar e a conversa voltava para trás.
  * É objeção suave: responder curto e contornar (dor, comparar sem
  * custo, link real uma vez). Guardas: só com dono dentro + pesquisa
  * mostrada; avanço na mesma mensagem (quer ver, preço, gostou, caro)
