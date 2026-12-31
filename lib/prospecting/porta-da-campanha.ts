@@ -24,7 +24,10 @@ import { canalDaCampanha } from "./canal-da-campanha";
  * - A porta confere, na hora de ligar: campanha não arquivada, canal
  *   existe, NÃO arquivado, `WORKING`, com telefone, telefone NÃO
  *   compartilhado com outra organização (número compartilhado nunca
- *   roda SDR — tenant 6 no número central é o caso medido) e nenhum
+ *   roda SDR — tenant 6 no número central é o caso medido; só conta
+ *   sessão VIVA da outra conta: WORKING/STARTING/SCAN_QR_CODE. Sessão
+ *   morta antiga do mesmo número, FAILED desde 14/dez, travou o
+ *   tenant 6 sem abordagem desde 28/dez mesmo com o 9684 WORKING) e nenhum
  *   outro `running` no mesmo canal.
  */
 
@@ -83,6 +86,7 @@ export async function motivoParaNaoLigar(
                  and outra.phone_number = s.phone_number
                  and outra.organization_id <> c.organization_id
                  and outra.archived_at is null
+                 and outra.status in ('WORKING', 'STARTING', 'SCAN_QR_CODE')
             ) as numero_compartilhado,
             exists (
               select 1 from prospecting_campaigns o

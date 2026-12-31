@@ -41,6 +41,16 @@ describe("motivoParaNaoLigar", () => {
     );
   });
 
+  it("sessão morta antiga de outra conta não conta como compartilhada (tenant 6, 31/dez)", async () => {
+    const db = banco(base) as unknown as { sqls: string[] };
+    expect(await motivoParaNaoLigar(db as never, "org", "c1")).toBeNull();
+    // Só sessão VIVA da outra conta barra: FAILED/STOPPED antiga do mesmo
+    // número (9684, morta desde 14/dez) travava o tenant 6 sem abordagem.
+    expect(db.sqls[0]).toContain(
+      "outra.status in ('WORKING', 'STARTING', 'SCAN_QR_CODE')",
+    );
+  });
+
   it("número compartilhado com outra organização não roda (tenant 6)", async () => {
     expect(
       await motivoParaNaoLigar(banco({ ...base, numero_compartilhado: true }), "org", "c1"),

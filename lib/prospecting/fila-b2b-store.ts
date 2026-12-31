@@ -1204,7 +1204,8 @@ export async function reservarProximoItemFilaB2B(
            -- CANAL ARQUIVADO NUNCA PASSA (28/dez): o JOIN antigo filtrava
            -- archived_at e a sessão arquivada caía no "s.id IS NULL" —
            -- passava como se não existisse. Agora arquivada barra, e
-           -- número compartilhado com outra organização também.
+           -- número compartilhado com outra organização também (só
+           -- sessão VIVA da outra conta conta; morta antiga não barra).
            AND (q.channel_session_id IS NULL
                 OR (s.id IS NOT NULL AND s.archived_at IS NULL
                     AND s.status = 'WORKING'
@@ -1214,6 +1215,7 @@ export async function reservarProximoItemFilaB2B(
                          AND outra.phone_number = s.phone_number
                          AND outra.organization_id <> q.organization_id
                          AND outra.archived_at IS NULL
+                         AND outra.status IN ('WORKING', 'STARTING', 'SCAN_QR_CODE')
                     )))
            -- NUNCA OS DOIS NO MESMO DIA (fila única, item 3): se o contato
            -- já recebeu o OUTRO tipo hoje (abordagem ou follow-up), o item

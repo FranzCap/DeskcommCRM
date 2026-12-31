@@ -218,6 +218,20 @@ describe("pausarCampanhasSemWhatsapp", () => {
     expect(estado.sqls.some((s) => s.includes("pausada_por_falta_de_whatsapp=true"))).toBe(true);
   });
 
+  it("sessão morta antiga de outra conta não pausa como compartilhada (tenant 6, 31/dez)", async () => {
+    estado.sessoes = [{ id: "s-ok", status: "WORKING", archived: false }];
+    estado.campanhas = [campanha({ id: "c-ok", channel_session_id: "s-ok" })];
+
+    const pausadas = await pausarCampanhasSemWhatsapp(banco(), ORG);
+
+    expect(pausadas).toEqual([]);
+    expect(
+      estado.sqls.some((s) =>
+        s.includes("outra.status in ('WORKING', 'STARTING', 'SCAN_QR_CODE')"),
+      ),
+    ).toBe(true);
+  });
+
   it("sem campanha running com sessão caída, não pausa nada", async () => {
     estado.sessoes = [{ id: "s-ok", status: "WORKING", archived: false }];
     estado.campanhas = [campanha({ id: "c-ok", channel_session_id: "s-ok" })];

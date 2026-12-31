@@ -234,5 +234,10 @@ describe("validarEnvioItemFilaB2B — filtro de tenant (blindagem Passo 4)", () 
     const store = fs.readFileSync(path.join(process.cwd(), "lib/prospecting/fila-b2b-store.ts"), "utf8");
     expect(store).toContain('new ProspectingError("tenant_divergente", 409, "candidato")');
     expect(store).toContain('.eq("fila_b2b_campaign_id", item.campaign_id)');
+    // Sessão morta antiga de outra conta não barra a reserva como número
+    // compartilhado (tenant 6, 31/dez): só sessão viva conta.
+    expect(store).toContain(
+      "AND outra.status IN ('WORKING', 'STARTING', 'SCAN_QR_CODE')",
+    );
   });
 });

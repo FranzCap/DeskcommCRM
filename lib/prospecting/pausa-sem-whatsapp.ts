@@ -82,7 +82,9 @@ export async function pausarCampanhasSemWhatsapp(
   // Canal arquivado e número compartilhado com outra organização
   // também pausam (porta única, 28/dez): arquivado nunca envia e
   // número de outra conta nunca roda SDR — a marca fica, então ao
-  // conectar número próprio a porta religa sozinha.
+  // conectar número próprio a porta religa sozinha. Só conta sessão
+  // VIVA da outra conta (WORKING/STARTING/SCAN_QR_CODE): sessão morta
+  // antiga do mesmo número não é compartilhamento (tenant 6, 31/dez).
   const { rows } = await db.query<LinhaComSessao & { motivo: string | null }>(
     `select c.id, c.name, s.status,
             case
@@ -93,6 +95,7 @@ export async function pausarCampanhasSemWhatsapp(
                    and outra.phone_number = s.phone_number
                    and outra.organization_id <> c.organization_id
                    and outra.archived_at is null
+                   and outra.status in ('WORKING', 'STARTING', 'SCAN_QR_CODE')
               ) then 'numero_compartilhado'
               else null
             end as motivo
