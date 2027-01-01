@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  elegibilidadeWhatsappFila,
   itemAbordagemExpirado,
   resolverAgenteDaFila,
   VALIDADE_ABORDAGEM_DIAS,
@@ -48,5 +49,47 @@ describe("itemAbordagemExpirado — fila só de lead novo", () => {
   it("sem data não expira por chute", () => {
     expect(itemAbordagemExpirado(null, agora)).toBe(false);
     expect(itemAbordagemExpirado("lixo", agora)).toBe(false);
+  });
+});
+
+describe("elegibilidadeWhatsappFila — fila só de WhatsApp confirmado", () => {
+  const base = {
+    tenantId: 6,
+    finalidade: "abordagem_inicial" as const,
+    telefone: "5541999998888",
+    phoneWhatsapp: "sim",
+  };
+  it("confirmado é elegível; nao_sei não aborda; nao descarta", () => {
+    expect(elegibilidadeWhatsappFila(base)).toBe("elegivel");
+    expect(elegibilidadeWhatsappFila({ ...base, phoneWhatsapp: "nao_sei" })).toBe(
+      "nao_confirmado",
+    );
+    expect(elegibilidadeWhatsappFila({ ...base, phoneWhatsapp: null })).toBe(
+      "nao_confirmado",
+    );
+    expect(elegibilidadeWhatsappFila({ ...base, phoneWhatsapp: "nao" })).toBe(
+      "sem_whatsapp",
+    );
+  });
+  it("sem telefone é perdido definitivo em qualquer tenant/finalidade", () => {
+    expect(elegibilidadeWhatsappFila({ ...base, telefone: null })).toBe("sem_telefone");
+    expect(
+      elegibilidadeWhatsappFila({ ...base, tenantId: 2, telefone: "  " }),
+    ).toBe("sem_telefone");
+    expect(
+      elegibilidadeWhatsappFila({ ...base, finalidade: "followup", telefone: "" }),
+    ).toBe("sem_telefone");
+  });
+  it("follow-up já abordado e tenant 2 preservado só exigem telefone", () => {
+    expect(
+      elegibilidadeWhatsappFila({
+        ...base,
+        finalidade: "followup",
+        phoneWhatsapp: "nao_sei",
+      }),
+    ).toBe("elegivel");
+    expect(
+      elegibilidadeWhatsappFila({ ...base, tenantId: 2, phoneWhatsapp: "nao_sei" }),
+    ).toBe("elegivel");
   });
 });

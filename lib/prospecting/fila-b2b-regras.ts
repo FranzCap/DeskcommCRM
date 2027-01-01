@@ -88,6 +88,42 @@ export function resolverAgenteDaFila(
  */
 export const VALIDADE_ABORDAGEM_DIAS = 7;
 export const MOTIVO_LEAD_ANTIGO = "lead_antigo_perdido";
+export const MOTIVO_SEM_TELEFONE = "sem_telefone_descartado";
+export const MOTIVO_SEM_WHATSAPP = "numero_sem_whatsapp";
+export const MOTIVO_WHATSAPP_NAO_CONFIRMADO = "whatsapp_nao_confirmado";
+
+/**
+ * FILA SÓ DE WHATSAPP CONFIRMADO (dono, 01/jan/2027): abordagem
+ * inicial só é elegível com telefone presente e WhatsApp confirmado
+ * (`contacts.phone_whatsapp='sim'`, gravado pela checagem ao vivo na
+ * ingestão/varredura). Sem telefone = perdido definitivo
+ * (`lost`/`descartado`), sai da fila e o próximo avança sozinho, sem
+ * travar Muse nem Deskcomm. `nao` idem. Não confirmado
+ * (`nao_sei`/nulo) não aborda nem bloqueia: fica fora da reserva até
+ * a varredura confirmar. Follow-up já foi abordado: só exige
+ * telefone. Tenant 2 preservado como antes (fora da reconciliação
+ * global), exceto sem telefone, que não tem como abordar.
+ */
+export type ElegibilidadeWhatsappFila =
+  | "elegivel"
+  | "sem_telefone"
+  | "sem_whatsapp"
+  | "nao_confirmado";
+
+export function elegibilidadeWhatsappFila(input: {
+  tenantId: number;
+  finalidade: FinalidadeFilaB2B;
+  telefone: string | null | undefined;
+  phoneWhatsapp: string | null | undefined;
+}): ElegibilidadeWhatsappFila {
+  const digitos = (input.telefone ?? "").replace(/\D/g, "");
+  if (!digitos) return "sem_telefone";
+  if (input.finalidade === "followup") return "elegivel";
+  if (input.tenantId === 2) return "elegivel";
+  if (input.phoneWhatsapp === "sim") return "elegivel";
+  if (input.phoneWhatsapp === "nao") return "sem_whatsapp";
+  return "nao_confirmado";
+}
 
 export function itemAbordagemExpirado(
   criadoEm: string | Date | null | undefined,

@@ -109,6 +109,12 @@ describe("mapearEventoParaStage", () => {
       status: "descartado",
     });
   });
+  it("sem telefone → lost + descartado (perdido definitivo)", () => {
+    expect(mapearEventoParaStage({ tipo: "numero_sem_telefone" })).toEqual({
+      stage: "lost",
+      status: "descartado",
+    });
+  });
 });
 
 describe("extrairFralibLeadId (o vínculo da ingestão)", () => {

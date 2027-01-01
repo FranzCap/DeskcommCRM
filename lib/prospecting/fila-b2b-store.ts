@@ -27,6 +27,10 @@ import {
   calcularFollowUpNaJanela,
   DIAS_ENTRE_ABORDAGEM_E_FOLLOWUP,
   MOTIVO_LEAD_ANTIGO,
+  MOTIVO_SEM_TELEFONE,
+  MOTIVO_SEM_WHATSAPP,
+  MOTIVO_WHATSAPP_NAO_CONFIRMADO,
+  elegibilidadeWhatsappFila,
   VALIDADE_ABORDAGEM_DIAS,
   itemAbordagemExpirado,
   garantirMinutoESegundoDiferentes,
@@ -272,11 +276,12 @@ export interface SendBatchState {
  * O Caio qualifica e valida se o número fixo tem ou não WhatsApp; o hunter
  * traz dados brutos — e o número que não tem WhatsApp nem entra na fila.
  * Pergunta ao canal (`numeroTemConta`, tri-state) pelo telefone de
- * `contacts.phone_number` e pela sessão do item. Tri-state com fail-open:
- * `false` é resposta ("não tem"), `null` é "não deu para saber"
- * (transporte fora, sessão caindo, sem telefone) — e `null` NUNCA recusa.
- * Sem contato ou sem sessão, nem pergunta: o item segue como antes e o
- * canal decide no envio.
+ * `contacts.phone_number` e pela sessão do item. Fila só de WhatsApp
+ * confirmado (dono, 01/jan/2027): `true` grava
+ * `contacts.phone_whatsapp='sim'` (elegível), `false` grava `'nao'` e
+ * recusa como perdido definitivo, sem telefone recusa como perdido
+ * definitivo, e `null` ("não deu para saber") entra `nao_sei` mas NÃO
+ * é reservado — a varredura confirma depois, sem travar os próximos.
  *
  * A pergunta sai pela porta do seam (`consultaPelaConexao`, em
  * `./whatsapp`): ela carrega a sessão da org pelo id, resolve o
@@ -285,27 +290,56 @@ export interface SendBatchState {
  * adapter). De quebra, corrige o `sessionRef`: antes ia o id da sessão
  * (UUID), que o canal não conhece — agora vai o nome da sessão resolvido.
  */
-async function telefoneDoContatoTemWhatsapp(
+interface ChecagemWhatsappContato {
+  telefone: string | null;
+  phoneWhatsapp: string | null;
+  temConta: boolean | null;
+  /** Leitura do contato falhou: não é "sem telefone", é inconclusivo. */
+  erroLeitura?: boolean;
+}
+
+async function checarWhatsappDoContato(
   pool: pg.Pool,
   organizationId: string,
   contactId: string,
-  channelSessionId: string,
-): Promise<boolean | null> {
+  channelSessionId: string | null,
+): Promise<ChecagemWhatsappContato> {
   try {
-    const contato = await pool.query<{ phone_number: string | null }>(
-      `SELECT phone_number FROM public.contacts
+    const contato = await pool.query<{
+      phone_number: string | null;
+      phone_whatsapp: string | null;
+    }>(
+      `SELECT phone_number, phone_whatsapp FROM public.contacts
         WHERE organization_id = $1 AND id = $2 LIMIT 1`,
       [organizationId, contactId],
     );
     const telefone = contato.rows[0]?.phone_number?.trim() || null;
-    if (!telefone) return null;
+    const phoneWhatsapp = contato.rows[0]?.phone_whatsapp ?? null;
+    if (!telefone || !channelSessionId) {
+      return { telefone, phoneWhatsapp, temConta: null };
+    }
     const consultar = await consultaPelaConexao(pool, organizationId, channelSessionId);
-    if (!consultar) return null;
-    return await consultar(telefone);
+    if (!consultar) return { telefone, phoneWhatsapp, temConta: null };
+    return { telefone, phoneWhatsapp, temConta: await consultar(telefone) };
   } catch {
     // Transporte fora ou contato ilegível: "não deu para saber", nunca "não tem".
-    return null;
+    return { telefone: null, phoneWhatsapp: null, temConta: null, erroLeitura: true };
   }
+}
+
+async function gravarPhoneWhatsapp(
+  pool: pg.Pool,
+  organizationId: string,
+  contactId: string,
+  valor: "sim" | "nao" | "nao_sei",
+): Promise<void> {
+  await pool
+    .query(
+      `UPDATE public.contacts SET phone_whatsapp = $3, updated_at = now()
+        WHERE organization_id = $1 AND id = $2`,
+      [organizationId, contactId, valor],
+    )
+    .catch(() => {});
 }
 
 /**
@@ -439,21 +473,64 @@ export async function enfileirarItemFilaB2B(
     });
   }
 
-  // CHECAGEM NA INGESTÃO (H2O, Parte 4): telefone sem WhatsApp nem entra
-  // na fila — recusado aqui, ANTES da transação, sem base legal e sem item.
-  // Decisão do dono (31/dez/2026): número sem WhatsApp é perdido
-  // definitivo. Recusa o item E avisa a FraLib pela ponte (lost +
-  // descartado) para o card não ficar pendente_wpp para sempre.
-  // Fail-open: sem contato, sem telefone, sem sessão ou com a consulta
-  // indisponível, o item segue como antes.
-  if (input.contactId && input.channelSessionId) {
-    const temConta = await telefoneDoContatoTemWhatsapp(
+  // CHECAGEM NA INGESTÃO — FILA SÓ DE WHATSAPP CONFIRMADO (dono,
+  // 01/jan/2027): sem contato/sem telefone e número sem WhatsApp são
+  // perdido definitivo — recusados aqui, ANTES da transação, sem base
+  // legal e sem item, com aviso à FraLib pela ponte (lost +
+  // descartado). Confirmado grava phone_whatsapp='sim' (elegível).
+  // Inconclusivo (consulta indisponível/sem sessão) entra 'nao_sei'
+  // mas a reserva só pega 'sim': não aborda nem trava os próximos, e
+  // a varredura confirma depois.
+  if (!input.contactId) {
+    logger.warn("[fila-b2b] item sem contato; recusado na ingestão", {
+      request_id: input.requestId,
+      tenant_id: input.tenantId,
+      organization_id: input.organizationId,
+      origin: input.origin,
+      etapa: "ingestao",
+      duracao_ms: Date.now() - startedAt,
+      status: "rejected_sem_telefone",
+    });
+    void notificarEventoDaPonte(
+      pool,
+      input.organizationId,
+      { crmLeadId: input.leadId },
+      { tipo: "numero_sem_telefone" },
+    ).catch(() => {});
+    return { created: false, queueItemId: null, legalBasisId: null, reason: "sem_telefone" };
+  }
+  {
+    const checagem = await checarWhatsappDoContato(
       pool,
       input.organizationId,
       input.contactId,
-      input.channelSessionId,
+      input.channelSessionId ?? null,
     );
-    if (temConta === false) {
+    if (!checagem.erroLeitura && !checagem.telefone?.replace(/\D/g, "")) {
+      logger.warn("[fila-b2b] contato sem telefone; item recusado na ingestão", {
+        request_id: input.requestId,
+        tenant_id: input.tenantId,
+        organization_id: input.organizationId,
+        origin: input.origin,
+        etapa: "ingestao",
+        duracao_ms: Date.now() - startedAt,
+        status: "rejected_sem_telefone",
+      });
+      void notificarEventoDaPonte(
+        pool,
+        input.organizationId,
+        { crmLeadId: input.leadId, contactId: input.contactId },
+        { tipo: "numero_sem_telefone" },
+      ).catch(() => {});
+      return { created: false, queueItemId: null, legalBasisId: null, reason: "sem_telefone" };
+    }
+    if (checagem.temConta === true) {
+      await gravarPhoneWhatsapp(pool, input.organizationId, input.contactId, "sim");
+    } else if (
+      checagem.temConta === false ||
+      (!input.channelSessionId && checagem.phoneWhatsapp === "nao")
+    ) {
+      await gravarPhoneWhatsapp(pool, input.organizationId, input.contactId, "nao");
       logger.warn("[fila-b2b] telefone sem WhatsApp; item recusado na ingestão", {
         request_id: input.requestId,
         tenant_id: input.tenantId,
@@ -470,6 +547,8 @@ export async function enfileirarItemFilaB2B(
         { tipo: "numero_sem_whatsapp" },
       ).catch(() => {});
       return { created: false, queueItemId: null, legalBasisId: null, reason: "sem_whatsapp" };
+    } else if (checagem.phoneWhatsapp !== "sim") {
+      await gravarPhoneWhatsapp(pool, input.organizationId, input.contactId, "nao_sei");
     }
   }
 
@@ -1200,7 +1279,18 @@ export async function reservarProximoItemFilaB2B(
            ON c.id = q.campaign_id AND c.organization_id = q.organization_id
          LEFT JOIN public.channel_sessions s
            ON s.id = q.channel_session_id AND s.organization_id = q.organization_id
+         LEFT JOIN public.contacts ct
+           ON ct.id = q.contact_id AND ct.organization_id = q.organization_id
          WHERE q.organization_id = $1
+           -- FILA SÓ DE WHATSAPP CONFIRMADO (dono, 01/jan/2027): sem
+           -- telefone nunca reserva; abordagem inicial (fora do
+           -- tenant 2 preservado) só reserva com phone_whatsapp='sim'.
+           -- Não confirmado fica pending sem travar os próximos: a
+           -- varredura confirma/descarta e a fila avança sozinha.
+           AND ct.id IS NOT NULL
+           AND coalesce(regexp_replace(ct.phone_number, '\\D', '', 'g'), '') <> ''
+           AND (q.finalidade = 'followup' OR q.tenant_id = 2
+                OR ct.phone_whatsapp = 'sim')
            AND q.status = 'pending'
            AND q.external_id IS NULL
            AND b.revoked_at IS NULL
@@ -1426,6 +1516,128 @@ export async function varrerItensAntigosFilaB2B(
   };
 }
 
+/**
+ * VARREDURA GLOBAL DE WHATSAPP CONFIRMADO (dono, 01/jan/2027): fila
+ * só de elegível confirmado, em TODOS os tenants (tenant 2
+ * preservado). Item de abordagem inicial `pending` sem telefone ou
+ * com `phone_whatsapp='nao'` sai como perdido definitivo: cancela
+ * guardado, grava motivo/evento, rotaciona a idempotency_key e avisa
+ * a FraLib pela ponte (`lost`/`descartado`). Não confirmado
+ * (`nao_sei`) é checado ao vivo pela sessão do item: confirmou grava
+ * `sim` e vira elegível; sem WhatsApp descarta igual; inconclusivo
+ * adia 1h sem travar os próximos (a reserva só pega `sim`). Roda no
+ * tick global, em lote limitado, sem depender de campanha/janela.
+ */
+export async function varrerItensSemWhatsappConfirmadoFilaB2B(
+  pool: pg.Pool,
+  requestId: string,
+  limite = 20,
+): Promise<{ descartados: number; confirmados: number; inconclusivos: number }> {
+  const candidatos = await pool.query<{
+    id: string;
+    organization_id: string;
+    tenant_id: number;
+    lead_id: string;
+    contact_id: string | null;
+    channel_session_id: string | null;
+    phone_number: string | null;
+    phone_whatsapp: string | null;
+  }>(
+    `SELECT q.id, q.organization_id, q.tenant_id, q.lead_id, q.contact_id,
+            q.channel_session_id, ct.phone_number, ct.phone_whatsapp
+       FROM public.prospecting_queue_items q
+       LEFT JOIN public.contacts ct
+         ON ct.id = q.contact_id AND ct.organization_id = q.organization_id
+      WHERE q.status = 'pending'
+        AND q.finalidade = 'abordagem_inicial'
+        AND q.external_id IS NULL
+        AND q.tenant_id <> 2
+        AND (q.next_send_at IS NULL OR q.next_send_at <= now())
+        AND (ct.id IS NULL
+             OR coalesce(regexp_replace(ct.phone_number, '\\D', '', 'g'), '') = ''
+             OR ct.phone_whatsapp IS DISTINCT FROM 'sim')
+      ORDER BY q.created_at ASC
+      LIMIT $1
+      FOR UPDATE OF q SKIP LOCKED`,
+    [limite],
+  );
+  let descartados = 0;
+  let confirmados = 0;
+  let inconclusivos = 0;
+
+  const descartar = async (
+    item: (typeof candidatos.rows)[number],
+    motivo: string,
+    tipoPonte: "numero_sem_telefone" | "numero_sem_whatsapp",
+  ) => {
+    const cancelado = await pool.query(
+      `UPDATE public.prospecting_queue_items q
+          SET status = 'cancelled',
+              last_error = $2,
+              idempotency_key = q.idempotency_key || ':cancelado:' || q.id::text,
+              updated_at = now()
+        WHERE q.id = $1 AND q.status = 'pending'`,
+      [item.id, motivo],
+    );
+    if ((cancelado.rowCount ?? 0) === 0) return;
+    descartados += 1;
+    await pool.query(
+      `INSERT INTO public.prospecting_queue_events
+         (organization_id, queue_item_id, event_type, request_id, payload)
+       VALUES ($1, $2, 'cancelled', $3, $4::jsonb)`,
+      [item.organization_id, item.id, requestId, JSON.stringify({ motivo })],
+    );
+    void notificarEventoDaPonte(
+      pool,
+      item.organization_id,
+      { crmLeadId: item.lead_id, contactId: item.contact_id, queueItemId: item.id },
+      { tipo: tipoPonte },
+    ).catch(() => {});
+  };
+
+  for (const item of candidatos.rows) {
+    const elegibilidade = elegibilidadeWhatsappFila({
+      tenantId: item.tenant_id,
+      finalidade: "abordagem_inicial",
+      telefone: item.phone_number,
+      phoneWhatsapp: item.phone_whatsapp,
+    });
+    if (elegibilidade === "sem_telefone") {
+      await descartar(item, MOTIVO_SEM_TELEFONE, "numero_sem_telefone");
+      continue;
+    }
+    if (elegibilidade === "sem_whatsapp") {
+      await descartar(item, MOTIVO_SEM_WHATSAPP, "numero_sem_whatsapp");
+      continue;
+    }
+    if (elegibilidade === "elegivel" || !item.contact_id) continue;
+    const checagem = await checarWhatsappDoContato(
+      pool,
+      item.organization_id,
+      item.contact_id,
+      item.channel_session_id,
+    );
+    if (checagem.temConta === true) {
+      await gravarPhoneWhatsapp(pool, item.organization_id, item.contact_id, "sim");
+      confirmados += 1;
+    } else if (checagem.temConta === false) {
+      await gravarPhoneWhatsapp(pool, item.organization_id, item.contact_id, "nao");
+      await descartar(item, MOTIVO_SEM_WHATSAPP, "numero_sem_whatsapp");
+    } else {
+      inconclusivos += 1;
+      await pool.query(
+        `UPDATE public.prospecting_queue_items
+            SET next_send_at = now() + interval '1 hour',
+                last_error = $2,
+                updated_at = now()
+          WHERE id = $1 AND status = 'pending'`,
+        [item.id, MOTIVO_WHATSAPP_NAO_CONFIRMADO],
+      );
+    }
+  }
+  return { descartados, confirmados, inconclusivos };
+}
+
 export async function marcarStatusFilaB2B(
   pool: pg.Pool,
   organizationId: string,
@@ -1514,7 +1726,7 @@ export async function validarEnvioItemFilaB2B(
         .maybeSingle(),
       db
         .from("contacts")
-        .select(COLUNAS_DO_CONTATO)
+        .select(`${COLUNAS_DO_CONTATO},phone_number,phone_whatsapp`)
         .eq("organization_id", item.organization_id)
         .eq("id", item.contact_id)
         .maybeSingle(),
@@ -1560,6 +1772,26 @@ export async function validarEnvioItemFilaB2B(
     !conversation.data
   ) {
     throw new ProspectingError("campanha_pausada_ou_dados_indisponiveis", 409);
+  }
+
+  // FILA SÓ DE WHATSAPP CONFIRMADO (segunda rede, no envio): item
+  // reservado antes do gate ou com contato alterado não sai sem
+  // telefone/confirmação — cancela como candidato e o próximo avança.
+  const elegibilidade = elegibilidadeWhatsappFila({
+    tenantId: item.tenant_id,
+    finalidade: item.finalidade,
+    telefone: (contact.data as { phone_number?: string | null }).phone_number,
+    phoneWhatsapp: (contact.data as { phone_whatsapp?: string | null })
+      .phone_whatsapp,
+  });
+  if (elegibilidade === "sem_telefone") {
+    throw new ProspectingError(MOTIVO_SEM_TELEFONE, 409, "candidato");
+  }
+  if (elegibilidade === "sem_whatsapp") {
+    throw new ProspectingError(MOTIVO_SEM_WHATSAPP, 409, "candidato");
+  }
+  if (elegibilidade === "nao_confirmado") {
+    throw new ProspectingError(MOTIVO_WHATSAPP_NAO_CONFIRMADO, 409, "candidato");
   }
 
   if (
@@ -2336,15 +2568,49 @@ export async function processarItemFilaB2BNoTick(
       }
       if (
         err instanceof ProspectingError &&
+        err.message === MOTIVO_WHATSAPP_NAO_CONFIRMADO
+      ) {
+        // Não confirmado não aborda nem morre: volta a pending adiado
+        // para a varredura confirmar, sem travar os próximos.
+        await devolverItemSemQueimarTentativa(
+          pool,
+          organizationId,
+          item.id,
+          new Date(agora.getTime() + 3600_000),
+        ).catch(() => {});
+        return {
+          processed: false,
+          queueItemId: item.id,
+          reason: MOTIVO_WHATSAPP_NAO_CONFIRMADO,
+        };
+      }
+      if (
+        err instanceof ProspectingError &&
         (err.message === "followup_respondido" ||
           err.message === "followup_lead_perdido" ||
-          err.message === MOTIVO_LEAD_ANTIGO)
+          err.message === MOTIVO_LEAD_ANTIGO ||
+          err.message === MOTIVO_SEM_TELEFONE ||
+          err.message === MOTIVO_SEM_WHATSAPP)
       ) {
         // O lead respondeu (ou foi marcado perdido): o follow-up está obsoleto
         // e é CANCELADO, não falho — e não é erro do tick: retorna, sem relançar.
+        // Sem telefone/sem WhatsApp idem: perdido definitivo, próximo avança.
         await marcarStatusFilaB2B(pool, organizationId, item.id, "cancelled", requestId, {
           motivo: err.message,
         }).catch(() => {});
+        if (err.message === MOTIVO_SEM_TELEFONE || err.message === MOTIVO_SEM_WHATSAPP) {
+          void notificarEventoDaPonte(
+            pool,
+            organizationId,
+            { crmLeadId: item.lead_id, contactId: item.contact_id, queueItemId: item.id },
+            {
+              tipo:
+                err.message === MOTIVO_SEM_TELEFONE
+                  ? "numero_sem_telefone"
+                  : "numero_sem_whatsapp",
+            },
+          ).catch(() => {});
+        }
         return {
           processed: true,
           queueItemId: item.id,

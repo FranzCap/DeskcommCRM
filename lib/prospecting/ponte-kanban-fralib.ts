@@ -86,7 +86,9 @@ export type EventoDaPonte =
   | { tipo: "optout_explicito" }
   | { tipo: "handoff" }
   /** H2O, Parte 5 — o envio falhou porque o número não tem WhatsApp. */
-  | { tipo: "numero_sem_whatsapp" };
+  | { tipo: "numero_sem_whatsapp" }
+  /** Sem telefone nenhum: perdido definitivo, fila avança sozinha. */
+  | { tipo: "numero_sem_telefone" };
 
 export interface StageParaEvento {
   stage: SdrStageCanonica;
@@ -122,6 +124,7 @@ export function mapearEventoParaStage(evento: EventoDaPonte): StageParaEvento | 
     case "handoff":
       return { stage: "handoff" };
     case "numero_sem_whatsapp":
+    case "numero_sem_telefone":
       return { stage: "lost", status: "descartado" };
   }
 }

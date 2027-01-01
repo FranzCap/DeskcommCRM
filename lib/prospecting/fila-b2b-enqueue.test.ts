@@ -91,8 +91,15 @@ function fakePool(): unknown {
   });
   // A checagem da ingestão (H2O, Parte 4) lê o telefone no pool, antes da transação.
   const queryPool = vi.fn(async (sql: string) => {
+    if (String(sql).includes("UPDATE public.contacts")) {
+      return { rows: [] };
+    }
     if (String(sql).includes("FROM public.contacts")) {
-      return { rows: h.telefoneDoContato ? [{ phone_number: h.telefoneDoContato }] : [] };
+      return {
+        rows: h.telefoneDoContato
+          ? [{ phone_number: h.telefoneDoContato, phone_whatsapp: "nao_sei" }]
+          : [],
+      };
     }
     // A sessão do canal, carregada pela porta do seam (`consultaPelaConexao`):
     // provider capaz de perguntar, com o ref que o adapter usa.
@@ -370,7 +377,7 @@ describe("enfileirarItemFilaB2B — checagem na ingestão (H2O, Parte 4)", () =>
     expect(h.insertsBaseLegal).toBe(1);
   });
 
-  it("consulta indisponível (null) → fail-open, enfileira como antes", async () => {
+  it("consulta indisponível (null) → enfileira nao_sei, reserva só pega confirmado", async () => {
     h.temConta = null;
 
     const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
@@ -388,23 +395,26 @@ describe("enfileirarItemFilaB2B — checagem na ingestão (H2O, Parte 4)", () =>
     expect(h.chamadasNumeroTemConta).toBe(0);
   });
 
-  it("sem contato → nem pergunta, enfileira", async () => {
+  it("sem contato → recusado sem_telefone, perdido definitivo", async () => {
     h.temConta = false;
 
     const res = await enfileirarItemFilaB2B(fakePool() as never, entrada({ contactId: null }));
 
-    expect(res.created).toBe(true);
+    expect(res).toMatchObject({ created: false, reason: "sem_telefone" });
     expect(h.chamadasNumeroTemConta).toBe(0);
+    expect(h.insertsNaFila).toBe(0);
+    expect(h.insertsBaseLegal).toBe(0);
   });
 
-  it("contato sem telefone → fail-open, enfileira sem perguntar", async () => {
+  it("contato sem telefone → recusado sem_telefone sem perguntar", async () => {
     h.temConta = false;
     h.telefoneDoContato = null;
 
     const res = await enfileirarItemFilaB2B(fakePool() as never, entrada());
 
-    expect(res.created).toBe(true);
+    expect(res).toMatchObject({ created: false, reason: "sem_telefone" });
     expect(h.chamadasNumeroTemConta).toBe(0);
+    expect(h.insertsNaFila).toBe(0);
   });
 });
 

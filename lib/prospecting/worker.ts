@@ -67,6 +67,7 @@ import {
   processarItemFilaB2BNoTick,
   varrerFollowUpsVencidosFilaB2B,
   varrerItensAntigosFilaB2B,
+  varrerItensSemWhatsappConfirmadoFilaB2B,
 } from "./fila-b2b-store";
 import {
   withProspectingLock,
@@ -990,6 +991,26 @@ export async function tickProspecting(pool: pg.Pool, admin: SupabaseClient, requ
     }
   } catch (error) {
     logger.error("[prospecting] varredura de lead antigo falhou", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  // FILA SÓ DE WHATSAPP CONFIRMADO (dono, 01/jan/2027): sem
+  // telefone/sem WhatsApp sai como perdido e o próximo avança;
+  // não confirmado é checado e só vira elegível com `sim`.
+  try {
+    const varreduraWhatsapp = await varrerItensSemWhatsappConfirmadoFilaB2B(
+      pool,
+      requestId ?? randomUUID(),
+    );
+    if (
+      varreduraWhatsapp.descartados > 0 ||
+      varreduraWhatsapp.confirmados > 0 ||
+      varreduraWhatsapp.inconclusivos > 0
+    ) {
+      logger.info("[prospecting] fila só de WhatsApp confirmado", varreduraWhatsapp);
+    }
+  } catch (error) {
+    logger.error("[prospecting] varredura de WhatsApp confirmado falhou", {
       error: error instanceof Error ? error.message : String(error),
     });
   }
